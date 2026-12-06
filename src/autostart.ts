@@ -46,9 +46,8 @@ export interface DesktopLaunch {
    */
   readonly hiddenStart?: { readonly dshHome: string }
   /**
-   * macOS and Windows: pass `--inspect=127.0.0.1:<port>` (via `open --args` on macOS, or directly on Windows),
-   * patch `BrowserWindow`/`BaseWindow.prototype.show` over loopback CDP to swallow the first top-level
-   * resizable window's `show()`, then close the inspector.
+   * macOS: pass `--inspect=127.0.0.1:<port>` via `open --args`, patch `BrowserWindow`/`BaseWindow.prototype.show`
+   * over loopback CDP to swallow the first top-level resizable window's `show()`, then close the inspector.
    */
   readonly inspectorHiddenStart?: boolean
 }

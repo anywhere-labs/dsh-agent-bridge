@@ -41,8 +41,8 @@ test('official launch does not force a second instance or pass Next flags; each 
   assert.equal(b.inspectorHiddenStart, undefined)
   assert.equal(applicationLaunch(next, 'darwin')?.inspectorHiddenStart, undefined)
   assert.deepEqual(applicationLaunch(official, 'win32')?.args, [])
-  assert.equal(applicationLaunch(official, 'win32')?.hiddenStart, undefined)
-  assert.equal(applicationLaunch(official, 'win32')?.inspectorHiddenStart, true, 'on Windows official uses ephemeral inspector hidden start')
+  assert.deepEqual(applicationLaunch(official, 'win32')?.hiddenStart, { dshHome: official.dshHome }, 'on Windows explorer starts it hidden')
+  assert.equal(applicationLaunch(official, 'win32')?.inspectorHiddenStart, undefined)
   assert.equal(applicationLaunch(official, 'darwin')?.hiddenStart, undefined)
   for (const background of [next, beta]) {
     const launch = applicationLaunch(background, 'win32')!
