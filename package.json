@@ -77,10 +77,14 @@
     "prepare": "node scripts/clean.ts && tsdown && node scripts/verify-client-externals.mjs",
     "dev": "tsdown --watch",
     "typecheck": "tsc -p tsconfig.host.json && tsc -p tsconfig.test.json && tsc -p tsconfig.panel.json",
-    "test": "tsx --test tests/unit/*.test.ts tests/integration/*.test.ts",
+    "test:unit": "tsx --test tests/unit/*.test.ts",
+    "test:smoke": "tsx --test tests/integration/aap-core.test.ts tests/integration/aap-meshcall.test.ts tests/integration/autostart.test.ts tests/integration/management.test.ts",
+    "test:integration": "tsx --test tests/integration/*.test.ts",
+    "test": "pnpm run test:unit && pnpm run test:smoke",
     "check": "pnpm run typecheck && pnpm run build && pnpm run test",
+    "check:full": "pnpm run typecheck && pnpm run build && pnpm run test:unit && pnpm run test:integration",
     "smoke": "tsx scripts/smoke.ts",
-    "prepublishOnly": "pnpm run check"
+    "prepublishOnly": "pnpm run check:full"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.0.4 || ~4.1.0 || ~4.2.0-alpha.1",

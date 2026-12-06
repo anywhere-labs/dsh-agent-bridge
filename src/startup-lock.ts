@@ -23,11 +23,18 @@ async function readLock(path: string): Promise<{ id: string, text: string } | un
   } catch { return undefined /* Just released. */ }
 }
 
-export async function withStartupLock<T>(home: string, timeoutMs: number, run: () => Promise<T>, name = 'startup.lock'): Promise<T> {
+export async function withStartupLock<T>(
+  home: string,
+  timeoutMs: number,
+  run: () => Promise<T>,
+  name = 'startup.lock',
+  ownerlessMs = OWNERLESS_MS,
+): Promise<T> {
   await mkdir(home, { recursive: true, mode: 0o700 })
   const path = join(home, name)
   const owner = JSON.stringify({ pid: process.pid, id: randomUUID() })
   const deadline = Date.now() + timeoutMs
+  const pollMs = Math.min(100, Math.max(10, Math.floor(ownerlessMs / 5)))
   let ownerless: { id: string, since: number } | undefined
   for (;;) {
     try { await writeFile(path, owner, { flag: 'wx', mode: 0o600 }); break }
@@ -36,12 +43,12 @@ export async function withStartupLock<T>(home: string, timeoutMs: number, run: (
     if (lock) {
       const pid = ownerPid(lock.text)
       if (pid === undefined && ownerless?.id !== lock.id) ownerless = { id: lock.id, since: Date.now() }
-      const abandoned = pid === undefined ? Date.now() - ownerless!.since >= OWNERLESS_MS : !processAlive(pid)
+      const abandoned = pid === undefined ? Date.now() - ownerless!.since >= ownerlessMs : !processAlive(pid)
       // Recheck that it is still the same lock before removing it.
       if (abandoned && (await readLock(path))?.id === lock.id) await rm(path, { force: true }).catch(() => undefined)
     }
     if (Date.now() >= deadline) throw new Error('Another editor is still starting DSH. Wait and reconnect.')
-    await delay(100)
+    await delay(pollMs)
   }
   try { return await run() }
   finally { if (await readFile(path, 'utf8').catch(() => '') === owner) await rm(path, { force: true }) }
