@@ -153,6 +153,9 @@ test('AAP selections cascade (model -> effort + input_image), preset locking aft
     const initialPreset = session.selections.find(s => s.id === OPTION.preset)
     assert.ok(initialPreset)
     assert.notEqual(initialPreset.disabled, true)
+    assert.ok(initialPreset.options && initialPreset.options.length > 1)
+    assert.ok(initialPreset.options.some(o => o.value === 'standard'))
+    assert.ok(initialPreset.options.some(o => o.value === 'minimal'))
 
     const afterPreset = await handler.setSelections({ session_id: sid, values: { [OPTION.preset]: 'minimal' } }, {})
     assert.equal(afterPreset.selections.find(s => s.id === OPTION.preset)?.value, 'minimal')
@@ -218,7 +221,10 @@ test('AAP selections cascade (model -> effort + input_image), preset locking aft
     await waitFor(async () => (await handler.getSession({ session_id: sid }, {})).session.status === 'idle')
 
     const lockedSession = (await handler.getSession({ session_id: sid }, {})).session
-    assert.equal(lockedSession.selections.find(s => s.id === OPTION.preset)?.disabled, true)
+    const lockedPreset = lockedSession.selections.find(s => s.id === OPTION.preset)
+    assert.equal(lockedPreset?.disabled, true)
+    assert.equal(lockedPreset?.value, 'minimal')
+    assert.deepEqual(lockedPreset?.options?.map(o => o.value), ['minimal'])
     await assert.rejects(
       () => handler.setSelections({ session_id: sid, values: { [OPTION.preset]: 'standard' } }, {}),
       (err: unknown) => err instanceof AapError && err.code === 'invalid_argument',

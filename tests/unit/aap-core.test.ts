@@ -90,6 +90,8 @@ test('AAP selections cascade model -> effort and lock agent preset after first t
   const initial = buildSelections(base)
   for (const s of initial) SelectionSchema.parse(s)
   assert.equal(initial.find(s => s.id === OPTION.effort), undefined)
+  const unlockedPreset = initial.find(s => s.id === OPTION.preset)
+  assert.deepEqual(unlockedPreset?.options?.map(o => o.value), ['standard', 'minimal'])
 
   const drafted = resolveDraftState(base, { [OPTION.model]: modelValue({ provider: 'demo', model: 'thinking' }) })
   const cascaded = buildSelections(drafted)
@@ -100,7 +102,17 @@ test('AAP selections cascade model -> effort and lock agent preset after first t
 
   const locked = buildSelections({ ...base, preset: { ...base.preset, locked: true } })
   const presetSel = locked.find(s => s.id === OPTION.preset)
-  assert.equal(presetSel?.disabled, true)
+  assert.ok(presetSel)
+  SelectionSchema.parse(presetSel)
+  assert.equal(presetSel.disabled, true)
+  assert.equal(presetSel.value, 'standard')
+  assert.deepEqual(presetSel.options, [{ value: 'standard', label: '标准', short_label: '标准' }])
+
+  const lockedCustom = buildSelections({ ...base, preset: { ...base.preset, current: 'custom-legacy', locked: true } })
+  const customPresetSel = lockedCustom.find(s => s.id === OPTION.preset)
+  assert.equal(customPresetSel?.disabled, true)
+  assert.equal(customPresetSel?.value, 'custom-legacy')
+  assert.deepEqual(customPresetSel?.options, [{ value: 'custom-legacy', label: 'custom-legacy', short_label: 'custom-legacy' }])
 
   const commands = buildCommands([
     { name: 'compact', description: 'Compact context', source: 'command', inputHint: '<note>' },

@@ -134,7 +134,11 @@ export function buildSelections(state: AapSelectionState): Selection[] {
 
   if (state.preset?.choices.length) {
     const current = state.preset.current
-    const options: SelectionOption[] = state.preset.choices.map(item => ({
+    const locked = Boolean(state.preset.locked)
+    const sourceChoices = locked
+      ? state.preset.choices.filter(item => item.id === current)
+      : state.preset.choices
+    const options: SelectionOption[] = sourceChoices.map(item => ({
       value: item.id,
       label: item.name,
       short_label: item.name,
@@ -149,7 +153,7 @@ export function buildSelections(state: AapSelectionState): Selection[] {
       role: 'mode',
       label: 'Agent 模式',
       placement: 'overflow',
-      ...(state.preset.locked ? { disabled: true, disabled_reason: '只能在发送第一条消息前选择。' } : {}),
+      ...(locked ? { disabled: true, disabled_reason: '只能在发送第一条消息前选择。' } : {}),
       value: current,
       options,
     })
