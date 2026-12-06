@@ -4,7 +4,10 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { methods } from '@agentclientprotocol/sdk'
 import { applicationId, registerApplication, type Application } from '../../src/applications.js'
-import { CONNECTIONS_PATH, MANAGEMENT_PATH, type ConnectionState, type ManagementState } from '../../src/management-contract.js'
+import {
+  CONNECTIONS_PATH, DEFAULT_PLACEMENT_SETTINGS, MANAGEMENT_PATH, PLACEMENT_PATH,
+  type ConnectionState, type ManagementState, type PlacementSettings,
+} from '../../src/management-contract.js'
 import { interactionPeer } from '../../src/host/interaction-stream.js'
 import { launcherPath } from '../../src/paths.js'
 import { readRecords } from '../../src/endpoint.js'
@@ -239,5 +242,31 @@ test('management detectApplications and removeApplication prune stale entries, r
     assert.deepEqual(afterRemove.applications?.map(a => a.id), [app1.id])
     assert.equal(afterRemove.settings.defaultApp, app1.id)
     assert.equal(afterRemove.applicationDetection, undefined)
+  } finally { await host.close() }
+})
+
+test('management reads and persists UI entry placement settings', { timeout: 60_000 }, async () => {
+  const host = await startHost()
+  try {
+    const handler = host.ctx.connection.createSharedFetchHandler('/api')
+    const request = (body?: unknown) => handler.fetch(new Request(`http://localhost${PLACEMENT_PATH}`, body === undefined
+      ? {}
+      : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+    interactionPeer(host.ctx.connection))
+
+    const initial = await request()
+    assert.equal(initial.status, 200)
+    assert.deepEqual(await initial.json() as PlacementSettings, DEFAULT_PLACEMENT_SETTINGS)
+
+    const updated = await request({ conversation: false })
+    assert.equal(updated.status, 200)
+    assert.deepEqual(await updated.json() as PlacementSettings, { sidebar: true, conversation: false })
+    assert.deepEqual(JSON.parse(await readFile(join(host.acpHome, 'placement.json'), 'utf8')), {
+      sidebar: true,
+      conversation: false,
+    })
+
+    const invalid = await request({ sidebar: 'nope' })
+    assert.equal(invalid.status, 400)
   } finally { await host.close() }
 })

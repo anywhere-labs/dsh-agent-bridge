@@ -12,8 +12,12 @@ import { applications, defaultApplication, detectApplications, removeApplication
 import { desktopLaunch } from './autostart.js'
 import { bundledCli, exists, listProfiles, checkProfile } from './cli-launch.js'
 import { processAlive, readRecords } from './endpoint.js'
-import { CONNECTIONS_PATH, DEFAULT_ROUTER_SETTINGS, DEFAULT_STARTUP, MANAGEMENT_PATH, type ApplicationDetectionSummary, type ManagementState } from './management-contract.js'
+import {
+  CONNECTIONS_PATH, DEFAULT_PLACEMENT_SETTINGS, DEFAULT_ROUTER_SETTINGS, DEFAULT_STARTUP, MANAGEMENT_PATH,
+  PLACEMENT_PATH, type ApplicationDetectionSummary, type ManagementState,
+} from './management-contract.js'
 import { launcherPath } from './paths.js'
+import { readPlacementSettings, writePlacementSettings } from './placement-settings.js'
 import { readRouterSettings, writeRouterSettings } from './router-settings.js'
 import { parseStartup, readStartup, writeStartup } from './startup-settings.js'
 
@@ -122,6 +126,22 @@ export function installManagement(ctx: Context, bridge: AcpBridge, home: string,
           cancel() { stop(false) },
         })
         return new Response(body, { headers: { ...headers, 'content-type': 'application/x-ndjson' } })
+      },
+    })
+    inner.connection.fetch.register({ path: PLACEMENT_PATH, methods: ['GET', 'POST'], requestBody: 'buffered',
+      fetch: async (request: Request) => {
+        const headers = { 'cache-control': 'no-store' }
+        try {
+          if (request.method !== 'POST') {
+            return Response.json(await readPlacementSettings(home).catch(() => ({ ...DEFAULT_PLACEMENT_SETTINGS })), { headers })
+          }
+          const body: unknown = JSON.parse((await request.text()) || '{}')
+          const operation = saves.then(() => writePlacementSettings(home, body))
+          saves = operation.catch(() => {})
+          return Response.json(await operation, { headers })
+        } catch (error) {
+          return Response.json({ error: error instanceof Error ? error.message : 'Placement settings failed' }, { status: 400, headers })
+        }
       },
     })
     inner.connection.fetch.register({ path: MANAGEMENT_PATH, methods: ['GET', 'POST'], requestBody: 'buffered',

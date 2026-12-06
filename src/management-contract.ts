@@ -1,6 +1,15 @@
 /** JSON-only contract shared by the panel and Host. No endpoint tokens or credentials. */
 export const MANAGEMENT_PATH = '/api/agents-anywhere/agent-bridge'
 export const CONNECTIONS_PATH = `${MANAGEMENT_PATH}/connections`
+export const PLACEMENT_PATH = `${MANAGEMENT_PATH}/placement`
+export interface PlacementSettings {
+  sidebar: boolean
+  conversation: boolean
+}
+export const DEFAULT_PLACEMENT_SETTINGS: PlacementSettings = {
+  sidebar: true,
+  conversation: true,
+}
 export interface ConnectionDetails {
   id: string
   connectedAt: string
