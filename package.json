@@ -12,6 +12,7 @@
     "agent-bridge"
   ],
   "license": "MIT",
+  "author": "Agents Anywhere",
   "homepage": "https://github.com/anywhere-labs/dsh-agent-bridge#readme",
   "bugs": {
     "url": "https://github.com/anywhere-labs/dsh-agent-bridge/issues"
