@@ -165,6 +165,13 @@ export class AcpBridge implements AcpServer {
     }
   }
 
+  get currentApplicationId(): string | undefined { return this.applicationId }
+
+  async ensureApplicationRegistered(): Promise<Application | undefined> {
+    if (!this.launcher || this.closed) return undefined
+    return this.register(this.launcher.target)
+  }
+
   async repairLauncher(): Promise<void> {
     if (!this.launcher || !this.ready) throw new Error('Bridge is not ready')
     await writeLauncher(this.options.home, this.launcher.target)

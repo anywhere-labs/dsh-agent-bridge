@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import { methods } from '@agentclientprotocol/sdk'
+import { applicationId, registerApplication, type Application } from '../../src/applications.js'
 import { CONNECTIONS_PATH, MANAGEMENT_PATH, type ConnectionState, type ManagementState } from '../../src/management-contract.js'
 import { interactionPeer } from '../../src/host/interaction-stream.js'
 import { launcherPath } from '../../src/paths.js'
@@ -160,5 +161,83 @@ test('management exposes connector state and persists connectorToggle cleanly', 
     const afterToggleOff = await toggleOffRes.json() as ManagementState
     assert.equal(afterToggleOff.connector?.ownership, 'disabled')
     assert.equal(afterToggleOff.connector?.settings.enabled, false)
+  } finally { await host.close() }
+})
+
+test('management detectApplications and removeApplication prune stale entries, report issues, and update startup settings', { timeout: 60_000 }, async () => {
+  const host = await startHost()
+  try {
+    const handler = host.ctx.connection.createSharedFetchHandler('/api')
+    const request = (body?: object) => handler.fetch(new Request(`http://localhost${MANAGEMENT_PATH}`, body
+      ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}), interactionPeer(host.ctx.connection))
+
+    const sharedScript = launcherPath(host.acpHome)
+    const runtime1 = join(host.root, 'App1.app', 'Contents', 'MacOS', 'Electron')
+    const runtime2 = join(host.root, 'App2.app', 'Contents', 'MacOS', 'Electron')
+    const profile1 = join(host.root, 'profile-1')
+    const profileMissing = join(host.root, 'profile-missing')
+    await mkdir(join(runtime1, '..'), { recursive: true })
+    await mkdir(join(runtime2, '..'), { recursive: true })
+    await mkdir(profile1, { recursive: true })
+    await writeFile(runtime1, '')
+    await writeFile(runtime2, '')
+
+    const app1: Application = {
+      id: applicationId(runtime1, join(host.root, 'dsh1'), profile1),
+      kind: 'next',
+      bundleId: 'test.next',
+      name: 'DSH NEXT',
+      version: '1.0.0',
+      bridgeVersion: '1.0.0',
+      dshHome: join(host.root, 'dsh1'),
+      profileDirectory: profile1,
+      profile: '1',
+      background: true,
+      registeredAt: '2026-12-01T00:00:00Z',
+      launcher: { runtime: runtime1, script: sharedScript, electron: true, dshHome: join(host.root, 'dsh1') },
+    }
+    const app2: Application = {
+      id: applicationId(runtime2, join(host.root, 'dsh2'), profileMissing),
+      kind: 'beta',
+      bundleId: 'test.beta',
+      name: 'Electron',
+      version: '1.0.0',
+      bridgeVersion: '1.0.0',
+      dshHome: join(host.root, 'dsh2'),
+      profileDirectory: profileMissing,
+      profile: 'missing',
+      background: true,
+      registeredAt: '2026-12-01T01:00:00Z',
+      launcher: { runtime: runtime2, script: sharedScript, electron: true, dshHome: join(host.root, 'dsh2') },
+    }
+    await registerApplication(host.acpHome, app1)
+    await registerApplication(host.acpHome, app2)
+    await writeFile(join(host.acpHome, 'apps', `${'f'.repeat(24)}.json`), '{broken')
+
+    // Invalid removeApplication payload returns 400.
+    const badRemove = await request({ action: 'removeApplication', applicationId: 'bad-id' })
+    assert.equal(badRemove.status, 400)
+
+    // detectApplications prunes broken registration and flags missing profile on app2.
+    const detectRes = await request({ action: 'detectApplications' })
+    assert.equal(detectRes.status, 200)
+    const detectedState = await detectRes.json() as ManagementState
+    assert.equal(detectedState.applicationDetection?.pruned, 1)
+    assert.deepEqual(detectedState.applications?.map(a => a.id).sort(), [app1.id, app2.id].sort())
+    const check1 = detectedState.applicationDetection?.results.find(r => r.id === app1.id)
+    const check2 = detectedState.applicationDetection?.results.find(r => r.id === app2.id)
+    assert.equal(check1?.ok, true)
+    assert.equal(check2?.ok, false)
+    assert.deepEqual(check2?.issues, [{ code: 'missing-profile', path: profileMissing }])
+
+    // Set app2 as default, then remove app2 -> defaultApp falls back to app1.
+    const setDefaultRes = await request({ action: 'save', settings: { enabled: true, mode: 'desktop', timeoutSeconds: 90, profile: '', defaultApp: app2.id } })
+    assert.equal(setDefaultRes.status, 200)
+    const removeRes = await request({ action: 'removeApplication', applicationId: app2.id })
+    assert.equal(removeRes.status, 200)
+    const afterRemove = await removeRes.json() as ManagementState
+    assert.deepEqual(afterRemove.applications?.map(a => a.id), [app1.id])
+    assert.equal(afterRemove.settings.defaultApp, app1.id)
+    assert.equal(afterRemove.applicationDetection, undefined)
   } finally { await host.close() }
 })

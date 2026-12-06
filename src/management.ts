@@ -8,15 +8,21 @@ import { fileURLToPath } from 'node:url'
 import type { AcpBridge } from './bridge.js'
 import { readConnectorSettings } from './connector-settings.js'
 import type { ConnectorSupervisor } from './connector-supervisor.js'
-import { applications, defaultApplication } from './applications.js'
+import { applications, defaultApplication, detectApplications, removeApplication } from './applications.js'
 import { desktopLaunch } from './autostart.js'
 import { bundledCli, exists, listProfiles, checkProfile } from './cli-launch.js'
-import { CONNECTIONS_PATH, DEFAULT_ROUTER_SETTINGS, DEFAULT_STARTUP, MANAGEMENT_PATH, type ManagementState } from './management-contract.js'
+import { processAlive, readRecords } from './endpoint.js'
+import { CONNECTIONS_PATH, DEFAULT_ROUTER_SETTINGS, DEFAULT_STARTUP, MANAGEMENT_PATH, type ApplicationDetectionSummary, type ManagementState } from './management-contract.js'
 import { launcherPath } from './paths.js'
 import { readRouterSettings, writeRouterSettings } from './router-settings.js'
 import { parseStartup, readStartup, writeStartup } from './startup-settings.js'
 
-export async function managementState(bridge: AcpBridge, home: string, connector?: ConnectorSupervisor): Promise<ManagementState> {
+export async function managementState(
+  bridge: AcpBridge,
+  home: string,
+  connector?: ConnectorSupervisor,
+  applicationDetection?: ApplicationDetectionSummary,
+): Promise<ManagementState> {
   const info = bridge.info()
   const desktop = desktopLaunch(process.execPath, process.platform, Boolean(process.versions.electron))
   const cli = bundledCli(process.execPath, process.platform)
@@ -50,7 +56,10 @@ export async function managementState(bridge: AcpBridge, home: string, connector
   const selectedApp = defaultApplication(apps, settings.defaultApp)
   const live = bridge.connectionState()
   const aapEndpoint = bridge.aapEndpointInfo()
-  return { applications: apps, ...(selectedApp ? { defaultApp: selectedApp.id } : {}), live, ready: live.ready, connections: live.connections, sessions: live.sessions, bridgeVersion: info.bridgeVersion,
+  return { applications: apps, ...(selectedApp ? { defaultApp: selectedApp.id } : {}),
+    ...(bridge.currentApplicationId ? { currentApp: bridge.currentApplicationId } : {}),
+    ...(applicationDetection ? { applicationDetection } : {}),
+    live, ready: live.ready, connections: live.connections, sessions: live.sessions, bridgeVersion: info.bridgeVersion,
     ...(info.runtimeVersion ? { runtimeVersion: info.runtimeVersion } : {}), profile: basename(process.cwd()), host: desktop?.name ?? 'DSH CLI', platform: process.platform, launcher,
     settings, routerSettings, ...(bridge.routerPortOverridden ? { routerPortOverridden: true } : {}), desktopAvailable: Boolean(desktop),
     cliAvailable: Boolean(process.versions.electron && cli && await exists(cli)), profiles: await listProfiles(resolveDshHome()), checks,
@@ -121,11 +130,13 @@ export function installManagement(ctx: Context, bridge: AcpBridge, home: string,
         try {
           // The first diagnostics request can arrive while the launcher is still being written.
           await started
+          let applicationDetection: ApplicationDetectionSummary | undefined
           if (request.method === 'POST') {
             const body = await request.json() as {
               action?: unknown
               settings?: unknown
               routerSettings?: unknown
+              applicationId?: unknown
               enabled?: unknown
               serverUrl?: unknown
               mode?: unknown
@@ -140,7 +151,24 @@ export function installManagement(ctx: Context, bridge: AcpBridge, home: string,
             }
             const operation = saves.then(async () => {
               if (body.action === 'repair') await bridge.repairLauncher()
-              else if (body.action === 'saveRouter') await writeRouterSettings(home, body.routerSettings)
+              else if (body.action === 'detectApplications') {
+                await bridge.ensureApplicationRegistered()
+                const liveRecords = (await readRecords(home)).map(s => s.record).filter(r => processAlive(r.pid))
+                const detected = await detectApplications(home, {
+                  currentAppId: bridge.currentApplicationId,
+                  platform: process.platform,
+                  liveRecords,
+                })
+                applicationDetection = detected.detection
+              } else if (body.action === 'removeApplication') {
+                if (typeof body.applicationId !== 'string' || !/^[a-f0-9]{24}$/u.test(body.applicationId)) {
+                  throw new Error('Invalid application ID')
+                }
+                if (bridge.currentApplicationId && body.applicationId === bridge.currentApplicationId) {
+                  throw new Error('Cannot remove the currently running application')
+                }
+                await removeApplication(home, body.applicationId)
+              } else if (body.action === 'saveRouter') await writeRouterSettings(home, body.routerSettings)
               else if (body.action === 'connectorToggle') {
                 if (typeof body.enabled !== 'boolean') throw new Error('Invalid connector enabled flag')
                 await requireConnector().setEnabled(body.enabled)
@@ -200,7 +228,7 @@ export function installManagement(ctx: Context, bridge: AcpBridge, home: string,
             saves = operation.catch(() => {})
             await operation
           }
-          return Response.json(await managementState(bridge, home, connector), { headers })
+          return Response.json(await managementState(bridge, home, connector, applicationDetection), { headers })
         } catch (error) {
           return Response.json({ error: error instanceof Error ? error.message : 'ACP management failed' }, { status: 400, headers })
         }

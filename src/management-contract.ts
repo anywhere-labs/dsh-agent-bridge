@@ -96,9 +96,27 @@ export interface StartupSettings {
 }
 export const DEFAULT_STARTUP: StartupSettings = { enabled: true, mode: 'desktop', timeoutSeconds: 90, profile: '' }
 export interface ProfileCheck { name: string; valid: boolean; reason: string }
+export type ApplicationIssue =
+  | { code: 'missing-profile'; path: string }
+  | { code: 'invalid-launch' }
+  | { code: 'invalid-cli-profile'; reason: string }
+export interface ApplicationCheck {
+  id: string
+  ok: boolean
+  running: boolean
+  current: boolean
+  issues: ApplicationIssue[]
+}
+export interface ApplicationDetectionSummary {
+  checkedAt: string
+  pruned: number
+  results: ApplicationCheck[]
+}
 export interface ManagementState {
   applications?: import('./applications.js').Application[]
   defaultApp?: string
+  currentApp?: string
+  applicationDetection?: ApplicationDetectionSummary
   live: ConnectionState
   ready: boolean
   connections: number

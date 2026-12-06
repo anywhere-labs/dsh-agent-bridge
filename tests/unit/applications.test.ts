@@ -5,7 +5,8 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { applicationId, applications, registerApplication, unregisterApplication, defaultApplication, selectApplication, orderedInstances, applicationLaunch, parseTasklistCsv, hasOtherWindowsProcess, runningApplications, type Application } from '../../src/applications.js'
+import { applicationId, applications, registerApplication, unregisterApplication, removeApplication, detectApplications, defaultApplication, selectApplication, orderedInstances, applicationLaunch, parseTasklistCsv, hasOtherWindowsProcess, runningApplications, type Application } from '../../src/applications.js'
+import { DEFAULT_STARTUP } from '../../src/management-contract.js'
 import { readStartup, writeStartup } from '../../src/startup-settings.js'
 import type { EndpointRecord } from '../../src/endpoint.js'
 function app(kind: Application['kind'], root = '/apps'): Application {
@@ -210,4 +211,186 @@ test('Windows tasklist fast-path skips PowerShell when no other matching exe is 
     })
     assert.equal(psFallback, 1)
   }
+})
+
+test('removeApplication deletes registration and reconciles startup settings safely', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'acp-remove-'))
+  try {
+    const a1 = app('official', home)
+    const a2 = app('next', home)
+    for (const a of [a1, a2]) {
+      await mkdir(join(a.launcher.runtime, '..'), { recursive: true })
+      await writeFile(a.launcher.runtime, '')
+      await writeFile(a.launcher.script, '')
+    }
+
+    // Absent startup.json stays absent when removing a registered app.
+    await registerApplication(home, a1)
+    await rm(join(home, 'startup.json'), { force: true })
+    await removeApplication(home, a1.id)
+    assert.equal((await applications(home)).length, 0)
+    await assert.rejects(() => readStartup(home).then(() => { throw new Error('expected ENOENT check') }), /expected ENOENT check/u)
+    // Verify startup.json was not created on disk.
+    const { access } = await import('node:fs/promises')
+    await assert.rejects(() => access(join(home, 'startup.json')))
+
+    // Rejects invalid IDs.
+    await assert.rejects(() => removeApplication(home, 'not-a-valid-id'), /Invalid application ID/u)
+
+    // Re-register both apps, set defaultApp + per-app config, then remove defaultApp -> falls back to remaining app and cleans applications map.
+    await registerApplication(home, a1)
+    await registerApplication(home, a2)
+    await writeStartup(home, {
+      ...DEFAULT_STARTUP,
+      defaultApp: a1.id,
+      applications: {
+        [a1.id]: { mode: 'cli', profile: 'work', dshHome: a1.dshHome },
+        [a2.id]: { mode: 'cli', profile: 'play', dshHome: a2.dshHome },
+      },
+    })
+    await removeApplication(home, a1.id)
+    const afterFirst = await readStartup(home)
+    assert.equal(afterFirst.defaultApp, a2.id)
+    assert.equal(afterFirst.applications?.[a1.id], undefined)
+    assert.equal(afterFirst.applications?.[a2.id]?.profile, 'play')
+
+    // Remove the last remaining app -> clears defaultApp and deletes empty applications map.
+    await removeApplication(home, a2.id)
+    const afterLast = await readStartup(home)
+    assert.equal(afterLast.defaultApp, undefined)
+    assert.equal(afterLast.applications, undefined)
+
+    // Damaged startup.json is left untouched by removeApplication.
+    await registerApplication(home, a1)
+    await writeFile(join(home, 'startup.json'), '{broken')
+    await removeApplication(home, a1.id)
+    const { readFile } = await import('node:fs/promises')
+    assert.equal(await readFile(join(home, 'startup.json'), 'utf8'), '{broken')
+  } finally { await rm(home, { recursive: true, force: true }) }
+})
+
+test('detectApplications prunes stale files, flags issues, and isolates running state per profile', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'acp-detect-'))
+  try {
+    const validProfile = join(home, 'profile-valid')
+    const missingProfile = join(home, 'profile-missing')
+    await mkdir(validProfile, { recursive: true })
+
+    const sharedRuntime = join(home, 'Shared.app', 'Contents', 'MacOS', 'Electron')
+    const sharedScript = join(home, 'shared-stdio.js')
+    await mkdir(join(sharedRuntime, '..'), { recursive: true })
+    await writeFile(sharedRuntime, '')
+    await writeFile(sharedScript, '')
+
+    const appOk: Application = {
+      id: applicationId(sharedRuntime, join(home, 'dsh'), validProfile),
+      kind: 'official',
+      bundleId: 'test.official',
+      name: 'Electron',
+      version: '1',
+      bridgeVersion: '1',
+      dshHome: join(home, 'dsh'),
+      profileDirectory: validProfile,
+      profile: 'valid',
+      background: false,
+      registeredAt: '2026-11-20T00:00:00Z',
+      launcher: { runtime: sharedRuntime, script: sharedScript, electron: true, dshHome: join(home, 'dsh') },
+    }
+    const appMissingProfile: Application = {
+      ...appOk,
+      id: applicationId(sharedRuntime, join(home, 'dsh'), missingProfile),
+      profileDirectory: missingProfile,
+      profile: 'missing',
+    }
+    const nonElectronRuntime = join(home, 'plain-node')
+    await writeFile(nonElectronRuntime, '')
+    const appInvalidLaunch: Application = {
+      ...appOk,
+      id: applicationId(nonElectronRuntime, join(home, 'dsh2'), validProfile),
+      kind: 'other',
+      name: 'Node',
+      dshHome: join(home, 'dsh2'),
+      profileDirectory: validProfile,
+      profile: 'valid',
+      launcher: { runtime: nonElectronRuntime, script: sharedScript, electron: false, dshHome: join(home, 'dsh2') },
+    }
+    const staleMissingRuntime: Application = {
+      ...appOk,
+      id: applicationId(join(home, 'gone'), join(home, 'dsh'), validProfile),
+      launcher: { runtime: join(home, 'gone'), script: sharedScript, electron: true, dshHome: join(home, 'dsh') },
+    }
+
+    await registerApplication(home, appOk)
+    await registerApplication(home, appMissingProfile)
+    await registerApplication(home, appInvalidLaunch)
+    await mkdir(join(home, 'apps'), { recursive: true })
+    await writeFile(join(home, 'apps', `${staleMissingRuntime.id}.json`), JSON.stringify(staleMissingRuntime))
+    await writeFile(join(home, 'apps', `${'a'.repeat(24)}.json`), '{corrupt')
+    await writeFile(join(home, 'apps', `${'b'.repeat(24)}.json`), JSON.stringify({ ...appOk, id: 'c'.repeat(24) }))
+    // Non-matching filename should be ignored, not pruned.
+    await writeFile(join(home, 'apps', 'notes.txt'), 'keep')
+
+    await writeStartup(home, {
+      ...DEFAULT_STARTUP,
+      defaultApp: staleMissingRuntime.id,
+      applications: {
+        [staleMissingRuntime.id]: { mode: 'desktop', profile: '', dshHome: staleMissingRuntime.dshHome },
+        [appOk.id]: { mode: 'desktop', profile: '', dshHome: appOk.dshHome },
+      },
+    })
+
+    const checkedProcessIds: string[] = []
+    const detected = await detectApplications(home, {
+      currentAppId: appOk.id,
+      platform: 'darwin',
+      liveRecords: [{
+        instance_id: 'live-1',
+        pid: process.pid,
+        started_at: '2026-11-20T00:00:00Z',
+        v: 1,
+        protocol: 'meshcall',
+        router_url: 'ws://127.0.0.1:1',
+        http_url: 'http://127.0.0.1:2',
+        token: 'mk_client_' + '0'.repeat(32),
+        services: ['aap.v1.Agents'],
+        aap_protocol_version: '0.1',
+        bridge_version: '1',
+        profile_directory: validProfile,
+        application: appOk,
+        launcher: appOk.launcher,
+      }],
+      runningProcesses: async apps => {
+        checkedProcessIds.push(...apps.map(a => a.id))
+        return []
+      },
+    })
+
+    assert.equal(detected.detection.pruned, 3)
+    assert.deepEqual(detected.applications.map(a => a.id).sort(), [appInvalidLaunch.id, appMissingProfile.id, appOk.id].sort())
+    // Sibling profile sharing sharedRuntime must NOT be passed to runningProcesses or marked running.
+    assert.deepEqual(checkedProcessIds, [appInvalidLaunch.id])
+
+    const byId = new Map(detected.detection.results.map(r => [r.id, r]))
+    assert.deepEqual(byId.get(appOk.id), { id: appOk.id, ok: true, running: true, current: true, issues: [] })
+    assert.deepEqual(byId.get(appMissingProfile.id), {
+      id: appMissingProfile.id,
+      ok: false,
+      running: false,
+      current: false,
+      issues: [{ code: 'missing-profile', path: missingProfile }],
+    })
+    assert.deepEqual(byId.get(appInvalidLaunch.id), {
+      id: appInvalidLaunch.id,
+      ok: false,
+      running: false,
+      current: false,
+      issues: [{ code: 'invalid-launch' }],
+    })
+
+    // Reconciled startup settings removed the pruned app and reassigned defaultApp.
+    const reconciled = await readStartup(home)
+    assert.notEqual(reconciled.defaultApp, staleMissingRuntime.id)
+    assert.equal(reconciled.applications?.[staleMissingRuntime.id], undefined)
+    assert.ok(reconciled.applications?.[appOk.id])
+  } finally { await rm(home, { recursive: true, force: true }) }
 })

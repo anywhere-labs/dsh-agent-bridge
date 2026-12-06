@@ -5,20 +5,24 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Button, DisclosureRow, IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconCopyOutlineRegular, IconRefreshOutlineRegular,
-  SettingsForm, SettingsValueField, StateDot, Switch, useClipboardCopy,
+  IconTrashOutlineRegular, SettingsForm, SettingsValueField, StateDot, Switch, Tag, useClipboardCopy,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import nextIcon from './icons/next.png'
 import betaIcon from './icons/beta.png'
 import officialIcon from './icons/official.png'
 import { cua, detail, field } from './official-styles.js'
-import { CONNECTIONS_PATH, type ConnectionState, type ManagementState, type StartupSettings } from '../management-contract.js'
+import {
+  CONNECTIONS_PATH, type ApplicationDetectionSummary, type ConnectionState,
+  type ManagementState, type StartupSettings,
+} from '../management-contract.js'
 import { callManagement, ManagementError, managementErrorText, readManagementWhenReady } from './management-client.js'
 import { latestConnectionState, watchConnections, type LiveStatus } from './connections.js'
+import { applicationDisplay, applicationTooltip, formatApplicationIssue, formatDetectionSummary } from './applications-view.js'
 import { ConnectorSection } from './connector-section.js'
 
 type Translate = (zh: string, en: string) => string
 /** Each action marks only its own control busy. */
-type Action = 'check' | 'save' | 'saveRouter' | 'repair' | 'preference' | 'application'
+type Action = 'check' | 'save' | 'saveRouter' | 'repair' | 'preference' | 'application' | 'detectApplications' | 'removeApplication'
 
 const applicationIcons = { next: nextIcon, beta: betaIcon, official: officialIcon, other: undefined }
 
@@ -47,6 +51,8 @@ export function Panel({ language }: { language: string }) {
   const [routerSaveError, setRouterSaveError] = useState('')
   const [preferenceError, setPreferenceError] = useState('')
   const [applicationError, setApplicationError] = useState('')
+  const [detection, setDetection] = useState<ApplicationDetectionSummary>()
+  const [removingId, setRemovingId] = useState<string>()
   const [pendingEnabled, setPendingEnabled] = useState<boolean>()
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false)
   const [live, setLive] = useState<ConnectionState>()
@@ -109,24 +115,36 @@ export function Panel({ language }: { language: string }) {
       if (mounted.current) setRefreshing(false)
     }
   }
-  async function act(action: Action, settings?: StartupSettings) {
+  async function act(action: Action, settings?: StartupSettings, applicationId?: string) {
     // Serialize management reads and writes so a late check cannot overwrite a saved preference.
     if (running.current.size > 0) return
     running.current.add(action)
     setBusy(new Set(running.current))
     const setActionError = action === 'preference' ? setPreferenceError
-      : action === 'application' ? setApplicationError : action === 'save' ? setSaveError
-        : action === 'saveRouter' ? setRouterSaveError : setError
+      : action === 'application' || action === 'detectApplications' || action === 'removeApplication' ? setApplicationError
+        : action === 'save' ? setSaveError
+          : action === 'saveRouter' ? setRouterSaveError : setError
     setActionError('')
     if (action === 'preference') setPendingEnabled(settings?.enabled)
+    if (action === 'removeApplication') setRemovingId(applicationId)
     const autosave = action === 'preference' || action === 'application'
     try {
       const value = await callManagement(action === 'check' ? undefined
-        : action === 'saveRouter' ? { action: 'saveRouter', routerSettings: { port: validPortInput(routerPortText).port } }
-          : action === 'save' || autosave ? { action: 'save', settings: settings ?? draft } : { action })
+        : action === 'detectApplications' ? { action: 'detectApplications' }
+          : action === 'removeApplication' ? { action: 'removeApplication', applicationId }
+            : action === 'saveRouter' ? { action: 'saveRouter', routerSettings: { port: validPortInput(routerPortText).port } }
+              : action === 'save' || autosave ? { action: 'save', settings: settings ?? draft } : { action })
       if (!mounted.current) return
       managementLoaded.current = true
       setState(value)
+      if (action === 'detectApplications') {
+        setDetection(value.applicationDetection)
+      } else if (action === 'removeApplication' && applicationId) {
+        setDetection(previous => previous ? { ...previous, results: previous.results.filter(result => result.id !== applicationId) } : undefined)
+      } else if (action === 'check') {
+        const present = new Set((value.applications ?? []).map(app => app.id))
+        setDetection(previous => previous ? { ...previous, results: previous.results.filter(result => present.has(result.id)) } : undefined)
+      }
       if (action === 'saveRouter') {
         setRouterPortText(value.routerSettings.port === 0 ? '' : String(value.routerSettings.port))
       }
@@ -144,6 +162,7 @@ export function Panel({ language }: { language: string }) {
       running.current.delete(action)
       if (mounted.current) {
         setPendingEnabled(undefined)
+        setRemovingId(undefined)
         setBusy(new Set(running.current))
       }
     }
@@ -170,14 +189,28 @@ export function Panel({ language }: { language: string }) {
   const selected = state.profiles.find(profile => profile.name === draft.profile)
   const applications = state.applications ?? []
   const selectedApp = applications.find(app => app.id === state.settings.defaultApp) ?? applications.find(app => app.id === state.defaultApp)
+  const detectionById = new Map(detection?.results.map(result => [result.id, result]) ?? [])
+  const detectionSummary = detection ? formatDetectionSummary(detection, language) : undefined
   const renderApplication = (app: typeof applications[number]) => {
-    const sameName = applications.filter(other => other.name === app.name)
-    const profile = sameName.length > 1 ? ` · ${app.profile}` : ''
-    const directory = sameName.some(other => other.id !== app.id && other.profile === app.profile) ? ` · ${app.dshHome}` : ''
+    const display = applicationDisplay(app, applications)
     const icon = applicationIcons[app.kind]
-    return <span className={`${cua.application} ${field.label}`}>
+    const isCurrent = state.currentApp === app.id
+    const check = detectionById.get(app.id)
+    return <span className={cua.application} style={{ minWidth: 0 }} title={applicationTooltip(app, language)}>
       {icon ? <img src={icon} width={32} height={32} alt="" draggable={false} /> : <span className={cua.iconPlaceholder} aria-hidden />}
-      <span>{app.name}{profile}{directory}</span>
+      <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+        <span style={{ display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, minWidth: 0 }}>
+          <span className={field.label}>{display.title}</span>
+          {isCurrent && <Tag tone="info" className={detail.statusTag}>{t('当前', 'Current')}</Tag>}
+          {check && (!check.ok
+            ? <Tag tone="danger" className={detail.statusTag}>{t('不可用', 'Unavailable')}</Tag>
+            : <Tag tone="success" className={detail.statusTag}>{check.running ? t('运行中', 'Running') : t('可用', 'Available')}</Tag>)}
+        </span>
+        {display.disambiguator && <span className={detail.subjectSpec}>{display.disambiguator}</span>}
+        {check && !check.ok && check.issues.length > 0 && <span className={detail.reason}>
+          {check.issues.map(issue => formatApplicationIssue(issue, language)).join(zh ? '；' : '; ')}
+        </span>}
+      </span>
     </span>
   }
   const launchable = Boolean(selectedApp) || (draft.mode === 'desktop' ? state.desktopAvailable : state.cliAvailable && selected?.valid === true)
@@ -266,22 +299,38 @@ export function Panel({ language }: { language: string }) {
     <fieldset className={detail.detailSection} aria-label={t('启动配置', 'Startup')} disabled={!autoStartEnabled}
       style={{ border: 0, margin: 0, padding: 0, minWidth: 0,
         opacity: autoStartEnabled ? undefined : 0.55, filter: autoStartEnabled ? undefined : 'grayscale(1)' }}>
-      <div className={detail.sectionHead}><h4 className={detail.sectionTitle}>{t('启动配置', 'Startup')}</h4></div>
+      <div className={detail.sectionHead}>
+        <h4 className={detail.sectionTitle}>{t('启动配置', 'Startup')}</h4>
+        {applications.length > 0 && <span className={detail.sectionCount}>{count(applications.length, '配置', 'config')}</span>}
+        <span className={detail.versionSpacer} />
+        <Button variant="primary" size="sm" icon={<IconRefreshOutlineRegular size={13} />} disabled={managing}
+          onClick={() => { void act('detectApplications') }}>
+          {busy.has('detectApplications') ? t('检测中…', 'Checking…') : t('检测', 'Check')}</Button>
+      </div>
       {applications.length === 0 && <dl className={detail.facts}>
         <Fact label={t('默认应用', 'Default application')}>{t('暂无可用应用', 'No application available')}</Fact>
       </dl>}
-      {applications.length > 0 && <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) max-content max-content',
-        alignItems: 'center', rowGap: 'inherit', columnGap: 16, overflowWrap: 'anywhere' }}>
-        {applications.map(app => <Fragment key={app.id}>
-          {renderApplication(app)}
-          <CopyButton text={`--app ${app.id}`} label={t('复制参数', 'Copy arguments')} copiedLabel={t('已复制', 'Copied')} />
-          {selectedApp?.id === app.id
-            ? <span className={detail.rowState} style={{ justifySelf: 'center' }}><StateDot state="done" />{t('默认', 'Default')}</span>
-            : <Button variant="primary" size="sm" disabled={managing}
-              onClick={() => { void act('application', { ...state.settings, defaultApp: app.id, mode: 'desktop', profile: '' }) }}>
-              {t('设为默认', 'Set as default')}</Button>}
-        </Fragment>)}
+      {applications.length > 0 && <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) max-content max-content max-content',
+        alignItems: 'center', rowGap: 'inherit', columnGap: 12, overflowWrap: 'anywhere' }}>
+        {applications.map(app => {
+          const isCurrent = state.currentApp === app.id
+          return <Fragment key={app.id}>
+            {renderApplication(app)}
+            <CopyButton text={`--app ${app.id}`} label={t('复制参数', 'Copy arguments')} copiedLabel={t('已复制', 'Copied')} />
+            {selectedApp?.id === app.id
+              ? <span className={detail.rowState} style={{ justifySelf: 'center' }}><StateDot state="done" />{t('默认', 'Default')}</span>
+              : <Button variant="primary" size="sm" disabled={managing}
+                onClick={() => { void act('application', { ...state.settings, defaultApp: app.id, mode: 'desktop', profile: '' }) }}>
+                {t('设为默认', 'Set as default')}</Button>}
+            <Button variant="outline" size="sm" className={detail.danger} icon={<IconTrashOutlineRegular size={13} />}
+              disabled={managing || isCurrent}
+              title={isCurrent ? t('无法移除当前运行中的应用', 'Cannot remove the currently running application') : t('移除此启动配置', 'Remove this startup configuration')}
+              onClick={() => { void act('removeApplication', undefined, app.id) }}>
+              {removingId === app.id ? t('移除中…', 'Removing…') : t('移除', 'Remove')}</Button>
+          </Fragment>
+        })}
       </div>}
+      {detectionSummary && <p className={detectionSummary.ok ? detail.status : detail.reason} role="status">{detectionSummary.text}</p>}
       {applicationError && <p className={detail.reason} role="alert">{applicationError}</p>}
       {autoStartEnabled && !launchable && <p className={detail.reason}>{t('暂无可用的启动配置，请先手动启动 DSH。', 'No startup configuration is available. Start DSH manually.')}</p>}
       {/* Windows and macOS start such an app with its window hidden (autostart.ts); elsewhere it opens a window. */}

@@ -5,9 +5,10 @@ import { promisify } from 'node:util'
 import { mkdir, readdir, readFile, realpath, rm } from 'node:fs/promises'
 import { basename, dirname, join, win32 } from 'node:path'
 import { appBundle, desktopLaunch, runPowerShell, runTasklist, type DesktopLaunch, type RunPowerShell, type RunTasklist } from './autostart.js'
-import { exists } from './cli-launch.js'
+import { bundledCli, checkProfile, exists } from './cli-launch.js'
 import type { LauncherTarget } from './launcher.js'
 import type { EndpointRecord } from './endpoint.js'
+import type { ApplicationCheck, ApplicationDetectionSummary, ApplicationIssue } from './management-contract.js'
 import { readStartup, writePrivateJson, writeStartup } from './startup-settings.js'
 import { withStartupLock } from './startup-lock.js'
 const exec = promisify(execFile)
@@ -104,6 +105,118 @@ export async function registerApplication(home: string, app: Application): Promi
 }
 export async function unregisterApplication(home: string, id: string): Promise<void> {
   await rm(join(home, 'apps', `${id}.json`), { force: true })
+}
+async function reconcileStartupSettings(home: string, remaining: readonly Application[], removedId?: string): Promise<void> {
+  let settings
+  try { settings = await readStartup(home) } catch { return }
+  const ids = new Set(remaining.map(app => app.id))
+  let changed = false
+  if (settings.defaultApp && (!ids.has(settings.defaultApp) || settings.defaultApp === removedId)) {
+    const fallback = defaultApplication([...remaining])
+    if (fallback) settings.defaultApp = fallback.id
+    else delete settings.defaultApp
+    changed = true
+  }
+  if (settings.applications) {
+    for (const key of Object.keys(settings.applications)) {
+      if (!ids.has(key) || key === removedId) {
+        delete settings.applications[key]
+        changed = true
+      }
+    }
+    if (Object.keys(settings.applications).length === 0) {
+      delete settings.applications
+      changed = true
+    }
+  }
+  if (changed) await writeStartup(home, settings)
+}
+export async function removeApplication(home: string, id: string): Promise<void> {
+  if (!/^[a-f0-9]{24}$/u.test(id)) throw new Error('Invalid application ID')
+  await withStartupLock(home, 10_000, async () => {
+    await unregisterApplication(home, id)
+    const remaining = await applications(home)
+    await reconcileStartupSettings(home, remaining, id)
+  }, 'applications.lock')
+}
+export interface DetectApplicationsOptions {
+  readonly currentAppId?: string | undefined
+  readonly platform?: NodeJS.Platform | undefined
+  readonly liveRecords?: readonly EndpointRecord[] | undefined
+  readonly runningProcesses?: ((apps: Application[]) => Promise<Application[]>) | undefined
+}
+export async function detectApplications(home: string, options: DetectApplicationsOptions = {}): Promise<{ applications: Application[]; detection: ApplicationDetectionSummary }> {
+  const platform = options.platform ?? process.platform
+  const { surviving, pruned } = await withStartupLock(home, 10_000, async () => {
+    const directory = join(home, 'apps')
+    const result: Application[] = []
+    let prunedCount = 0
+    for (const name of await readdir(directory).catch(() => [] as string[])) {
+      if (!/^[a-f0-9]{24}\.json$/u.test(name)) continue
+      const filePath = join(directory, name)
+      let parsed: Application | undefined
+      try {
+        parsed = parseApplication(JSON.parse(await readFile(filePath, 'utf8')))
+      } catch {
+        parsed = undefined
+      }
+      if (!parsed || `${parsed.id}.json` !== name || !(await exists(parsed.launcher.runtime)) || !(await exists(parsed.launcher.script))) {
+        await rm(filePath, { force: true }).catch(() => undefined)
+        prunedCount++
+        continue
+      }
+      result.push(parsed)
+    }
+    const sorted = result.sort((a, b) => a.id.localeCompare(b.id))
+    await reconcileStartupSettings(home, sorted)
+    return { surviving: sorted, pruned: prunedCount }
+  }, 'applications.lock')
+
+  const settings = await readStartup(home).catch(() => undefined)
+  const liveRecords = options.liveRecords ?? []
+  const liveMatchedIds = new Set<string>()
+  const liveMatchedRuntimes = new Set<string>()
+  for (const rec of liveRecords) {
+    if (rec.launcher?.runtime) liveMatchedRuntimes.add(rec.launcher.runtime)
+    for (const app of surviving) {
+      if (rec.application?.id === app.id || (rec.launcher?.runtime === app.launcher.runtime && rec.profile_directory === app.profileDirectory)) {
+        liveMatchedIds.add(app.id)
+      }
+    }
+  }
+  const appsForProcessCheck = surviving.filter(app =>
+    app.id !== options.currentAppId && !liveMatchedIds.has(app.id) && !liveMatchedRuntimes.has(app.launcher.runtime))
+  const processMatched = appsForProcessCheck.length > 0
+    ? await (options.runningProcesses ?? runningApplications)(appsForProcessCheck).catch(() => [] as Application[])
+    : []
+  const processMatchedIds = new Set(processMatched.map(app => app.id))
+
+  const results: ApplicationCheck[] = await Promise.all(surviving.map(async app => {
+    const issues: ApplicationIssue[] = []
+    if (!(await exists(app.profileDirectory))) {
+      issues.push({ code: 'missing-profile', path: app.profileDirectory })
+    }
+    const scoped = settings?.applications?.[app.id]
+    if (scoped?.mode === 'cli') {
+      const cliEntry = bundledCli(app.launcher.runtime, platform)
+      if (!cliEntry || !(await exists(cliEntry))) {
+        issues.push({ code: 'invalid-cli-profile', reason: 'This installation does not provide the official Desktop CLI' })
+      } else {
+        const check = await checkProfile(app.dshHome, scoped.profile)
+        if (!check.valid) issues.push({ code: 'invalid-cli-profile', reason: check.reason })
+      }
+    } else if (!applicationLaunch(app, platform)) {
+      issues.push({ code: 'invalid-launch' })
+    }
+    const current = Boolean(options.currentAppId && app.id === options.currentAppId)
+    const running = current || liveMatchedIds.has(app.id) || processMatchedIds.has(app.id)
+    return { id: app.id, ok: issues.length === 0, running, current, issues }
+  }))
+
+  return {
+    applications: surviving,
+    detection: { checkedAt: new Date().toISOString(), pruned, results },
+  }
 }
 export function selectApplication(apps: Application[], selector?: string, preferred?: string): Application | undefined {
   if (!selector) return defaultApplication(apps, preferred)
