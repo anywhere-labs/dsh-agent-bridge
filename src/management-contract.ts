@@ -28,7 +28,13 @@ export interface AapManagementInfo {
   routerUrl: string
   httpUrl: string
   stdioCommand: string
+  requestedPort?: number
+  portFallbackReason?: string
 }
+export interface RouterSettings {
+  port: number
+}
+export const DEFAULT_ROUTER_SETTINGS: RouterSettings = { port: 0 }
 export interface StartupSettings {
   enabled: boolean
   defaultApp?: string
@@ -54,6 +60,8 @@ export interface ManagementState {
   platform: string
   launcher: string
   settings: StartupSettings
+  routerSettings: RouterSettings
+  routerPortOverridden?: boolean
   desktopAvailable: boolean
   cliAvailable: boolean
   profiles: ProfileCheck[]

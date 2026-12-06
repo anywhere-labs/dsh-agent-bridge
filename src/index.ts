@@ -65,10 +65,8 @@ function rootOf(ctx: Context): Context {
 export function apply(ctx: Context, config: Config): void {
   const log = fromCordis(ctx.logger)
   const home = config.home || defaultHome()
-  const routerPort = config.routerPort && config.routerPort > 0
-    ? config.routerPort
-    : (envRouterPort() ?? config.routerPort ?? 0)
-  const bridge = new AcpBridge(ctx, { home, routerPort }, log)
+  const routerPort = envRouterPort() ?? (config.routerPort && config.routerPort > 0 ? config.routerPort : undefined)
+  const bridge = new AcpBridge(ctx, { home, ...(routerPort !== undefined ? { routerPort } : {}) }, log)
   const active = rootOf(ctx).fiber.state
   const started = bridge.start().catch(error => log.error('agent-bridge: bridge endpoint failed to start', error))
   installManagement(ctx, bridge, home, started)

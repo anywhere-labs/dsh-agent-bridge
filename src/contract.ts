@@ -24,6 +24,8 @@ export interface AapEndpointInfo {
   instanceId: string
   routerUrl: string
   httpUrl: string
+  requestedPort?: number
+  portFallbackReason?: string
 }
 
 /** What `info` reports. Later releases of this contract version may add fields. */
@@ -78,6 +80,12 @@ export function parseAapInfo(value: unknown): AapEndpointInfo | undefined {
     instanceId: aap.instanceId,
     routerUrl,
     httpUrl,
+    ...(typeof aap.requestedPort === 'number' && Number.isInteger(aap.requestedPort) && aap.requestedPort >= 0
+      ? { requestedPort: aap.requestedPort }
+      : {}),
+    ...(typeof aap.portFallbackReason === 'string' && aap.portFallbackReason
+      ? { portFallbackReason: aap.portFallbackReason }
+      : {}),
   }
 }
 

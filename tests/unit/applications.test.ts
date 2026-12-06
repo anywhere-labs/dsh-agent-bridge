@@ -121,3 +121,16 @@ test('process inspection recognizes a pending app but excludes Node-mode launche
   assert.equal(parseApplication({ ...next, id: 42 }), undefined)
   assert.equal(parseApplication({ ...next, launcher: null }), undefined)
 })
+
+test('applicationLaunch forwards DSH_AGENT_BRIDGE_PORT when configured', () => {
+  const darwinOfficial = applicationLaunch(official, 'darwin', { DSH_AGENT_BRIDGE_PORT: '18765' })!
+  assert.equal(darwinOfficial.environment?.DSH_AGENT_BRIDGE_PORT, '18765')
+  assert.ok(darwinOfficial.args.includes('DSH_AGENT_BRIDGE_PORT=18765'))
+  const darwinBeta = applicationLaunch(beta, 'darwin', { DSH_AGENT_BRIDGE_PORT: '18765' })!
+  const portEnvIdx = darwinBeta.args.indexOf('DSH_AGENT_BRIDGE_PORT=18765')
+  const argsIdx = darwinBeta.args.indexOf('--args')
+  assert.ok(portEnvIdx > 0 && argsIdx > portEnvIdx, 'macOS open --env must precede --args')
+
+  const winOfficial = applicationLaunch(official, 'win32', { DSH_AGENT_BRIDGE_PORT: 'invalid' })!
+  assert.equal(winOfficial.environment?.DSH_AGENT_BRIDGE_PORT, undefined)
+})

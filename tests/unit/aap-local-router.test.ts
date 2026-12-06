@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createServer } from 'node:net'
 import test from 'node:test'
 import { Mesh, query, Router, service, z } from 'meshcall'
 import { generateApiKey, startBridgeLocalRouter } from '../../src/aap/local-router.js'
@@ -132,6 +133,39 @@ test('startBridgeLocalRouter enforces 0600 dual API-key auth, no anonymous acces
     }
   } finally {
     await handle.close().catch(() => undefined)
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('startBridgeLocalRouter falls back to ephemeral port 0 when configured fixed port is already occupied', { timeout: 30_000 }, async () => {
+  const blocker = createServer()
+  await new Promise<void>((resolve, reject) => {
+    blocker.once('error', reject)
+    blocker.listen(0, '127.0.0.1', () => resolve())
+  })
+  const address = blocker.address()
+  assert.ok(address && typeof address === 'object')
+  const occupiedPort = address.port
+
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-bridge-router-fallback-'))
+  const authFilePath = join(dir, 'router-auth', 'inst.json')
+  const instanceId = randomUUID()
+  let handle: Awaited<ReturnType<typeof startBridgeLocalRouter>> | undefined
+  try {
+    handle = await startBridgeLocalRouter({
+      authFilePath,
+      instanceId,
+      services: [new EchoService()],
+      serviceNames: [TEST_SERVICE],
+      port: occupiedPort,
+    })
+    assert.equal(handle.requestedPort, occupiedPort)
+    assert.notEqual(handle.port, occupiedPort)
+    assert.ok(handle.port > 0)
+    assert.ok(handle.portFallbackReason && handle.portFallbackReason.length > 0)
+  } finally {
+    await handle?.close().catch(() => undefined)
+    await new Promise<void>(resolve => blocker.close(() => resolve()))
     await rm(dir, { recursive: true, force: true })
   }
 })

@@ -9,8 +9,9 @@ import type { AcpBridge } from './bridge.js'
 import { applications, defaultApplication } from './applications.js'
 import { desktopLaunch } from './autostart.js'
 import { bundledCli, exists, listProfiles, checkProfile } from './cli-launch.js'
-import { CONNECTIONS_PATH, DEFAULT_STARTUP, MANAGEMENT_PATH, type ManagementState } from './management-contract.js'
+import { CONNECTIONS_PATH, DEFAULT_ROUTER_SETTINGS, DEFAULT_STARTUP, MANAGEMENT_PATH, type ManagementState } from './management-contract.js'
 import { launcherPath } from './paths.js'
+import { readRouterSettings, writeRouterSettings } from './router-settings.js'
 import { parseStartup, readStartup, writeStartup } from './startup-settings.js'
 
 export async function managementState(bridge: AcpBridge, home: string): Promise<ManagementState> {
@@ -27,6 +28,12 @@ export async function managementState(bridge: AcpBridge, home: string): Promise<
     settings = { ...DEFAULT_STARTUP, enabled: false }
     checks.push({ label: 'Startup settings', ok: false, detail: error instanceof Error ? error.message : String(error) })
   }
+  let routerSettings
+  try { routerSettings = await readRouterSettings(home) }
+  catch (error) {
+    routerSettings = { ...DEFAULT_ROUTER_SETTINGS }
+    checks.push({ label: 'Router settings', ok: false, detail: error instanceof Error ? error.message : String(error) })
+  }
   let lastStart: ManagementState['lastStart']
   try {
     const value = JSON.parse(await readFile(join(home, 'last-start.json'), 'utf8')) as Record<string, unknown>
@@ -38,7 +45,7 @@ export async function managementState(bridge: AcpBridge, home: string): Promise<
   const aapEndpoint = bridge.aapEndpointInfo()
   return { applications: apps, ...(selectedApp ? { defaultApp: selectedApp.id } : {}), live, ready: live.ready, connections: live.connections, sessions: live.sessions, bridgeVersion: info.bridgeVersion,
     ...(info.runtimeVersion ? { runtimeVersion: info.runtimeVersion } : {}), profile: basename(process.cwd()), host: desktop?.name ?? 'DSH CLI', platform: process.platform, launcher,
-    settings, desktopAvailable: Boolean(desktop),
+    settings, routerSettings, ...(bridge.routerPortOverridden ? { routerPortOverridden: true } : {}), desktopAvailable: Boolean(desktop),
     cliAvailable: Boolean(process.versions.electron && cli && await exists(cli)), profiles: await listProfiles(resolveDshHome()), checks,
     ...(lastStart ? { lastStart } : {}),
     ...(aapEndpoint ? {
@@ -49,6 +56,8 @@ export async function managementState(bridge: AcpBridge, home: string): Promise<
         routerUrl: aapEndpoint.routerUrl,
         httpUrl: aapEndpoint.httpUrl,
         stdioCommand: `${launcher} --protocol aap`,
+        ...(aapEndpoint.requestedPort !== undefined ? { requestedPort: aapEndpoint.requestedPort } : {}),
+        ...(aapEndpoint.portFallbackReason ? { portFallbackReason: aapEndpoint.portFallbackReason } : {}),
       },
     } : {}),
   }
@@ -105,9 +114,10 @@ export function installManagement(ctx: Context, bridge: AcpBridge, home: string,
           // The first diagnostics request can arrive while the launcher is still being written.
           await started
           if (request.method === 'POST') {
-            const body = await request.json() as { action?: unknown; settings?: unknown }
+            const body = await request.json() as { action?: unknown; settings?: unknown; routerSettings?: unknown }
             const operation = saves.then(async () => {
               if (body.action === 'repair') await bridge.repairLauncher()
+              else if (body.action === 'saveRouter') await writeRouterSettings(home, body.routerSettings)
               else if (body.action === 'save') {
                 const settings = parseStartup(body.settings)
                 const state = await managementState(bridge, home)

@@ -65,6 +65,8 @@ export interface BridgeLocalRouterOptions {
 export interface BridgeLocalRouterHandle {
   readonly host: string
   readonly port: number
+  readonly requestedPort: number
+  readonly portFallbackReason?: string
   readonly url: string
   readonly httpUrl: string
   readonly pid: number | undefined
@@ -122,13 +124,30 @@ export async function startBridgeLocalRouter(
   let serverMesh: Mesh | undefined
   let runningServer: RunningServer | undefined
 
+  let portFallbackReason: string | undefined
+
   try {
-    router = await LocalRouter.start({
-      host,
-      port,
-      authFile: options.authFilePath,
-      binaryPath: findRouterBinary(options.binaryPath),
-    })
+    const binaryPath = findRouterBinary(options.binaryPath)
+    try {
+      router = await LocalRouter.start({
+        host,
+        port,
+        authFile: options.authFilePath,
+        binaryPath,
+      })
+    } catch (error) {
+      if (port <= 0) throw error
+      portFallbackReason = error instanceof Error ? error.message : String(error)
+      options.logger?.warning(
+        `agent-bridge: configured router port ${port} unavailable (${portFallbackReason}); falling back to ephemeral port 0`,
+      )
+      router = await LocalRouter.start({
+        host,
+        port: 0,
+        authFile: options.authFilePath,
+        binaryPath,
+      })
+    }
 
     serverMesh = new Mesh(new Router(router.url), {
       token: serverKey.key,
@@ -163,6 +182,8 @@ export async function startBridgeLocalRouter(
   return {
     host,
     port: activeRouter.boundPort,
+    requestedPort: port,
+    ...(portFallbackReason ? { portFallbackReason } : {}),
     url: activeRouter.url,
     httpUrl: activeRouter.httpUrl,
     pid: activeRouter.pid,

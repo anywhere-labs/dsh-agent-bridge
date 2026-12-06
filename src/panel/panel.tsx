@@ -17,20 +17,30 @@ import { latestConnectionState, watchConnections, type LiveStatus } from './conn
 
 type Translate = (zh: string, en: string) => string
 /** Each action marks only its own control busy. */
-type Action = 'check' | 'save' | 'repair' | 'preference' | 'application'
+type Action = 'check' | 'save' | 'saveRouter' | 'repair' | 'preference' | 'application'
 
 const applicationIcons = { next: nextIcon, beta: betaIcon, official: officialIcon, other: undefined }
 
-const CHECK_LABELS: Record<string, string> = { Launcher: '启动脚本', Plugin: '插件文件', Runtime: '运行环境', 'Startup settings': '启动设置' }
+const CHECK_LABELS: Record<string, string> = { Launcher: '启动脚本', Plugin: '插件文件', Runtime: '运行环境', 'Startup settings': '启动设置', 'Router settings': '监听端口设置' }
+
+function validPortInput(text: string): { valid: boolean; port: number } {
+  const trimmed = text.trim()
+  if (trimmed === '') return { valid: true, port: 0 }
+  const port = Number(trimmed)
+  const valid = Number.isInteger(port) && (port === 0 || (port >= 1024 && port <= 65535))
+  return { valid, port }
+}
 
 export function Panel({ language }: { language: string }) {
   const zh = language.startsWith('zh')
   const t: Translate = (chinese, english) => zh ? chinese : english
   const [state, setState] = useState<ManagementState>()
   const [draft, setDraft] = useState<StartupSettings>()
+  const [routerPortText, setRouterPortText] = useState('')
   const [busy, setBusy] = useState<ReadonlySet<Action>>(new Set())
   const [error, setError] = useState<unknown>('')
   const [saveError, setSaveError] = useState('')
+  const [routerSaveError, setRouterSaveError] = useState('')
   const [preferenceError, setPreferenceError] = useState('')
   const [applicationError, setApplicationError] = useState('')
   const [pendingEnabled, setPendingEnabled] = useState<boolean>()
@@ -56,7 +66,12 @@ export function Panel({ language }: { language: string }) {
       setError('')
       try {
         const value = await readManagementWhenReady(controller.signal)
-        if (!controller.signal.aborted) { managementLoaded.current = true; setState(value); setDraft(value.settings) }
+        if (!controller.signal.aborted) {
+          managementLoaded.current = true
+          setState(value)
+          setDraft(value.settings)
+          setRouterPortText(value.routerSettings.port === 0 ? '' : String(value.routerSettings.port))
+        }
       } catch (cause) {
         retryOnConnection = cause instanceof ManagementError && cause.kind === 'unavailable'
         if (!controller.signal.aborted) setError(cause)
@@ -96,16 +111,21 @@ export function Panel({ language }: { language: string }) {
     running.current.add(action)
     setBusy(new Set(running.current))
     const setActionError = action === 'preference' ? setPreferenceError
-      : action === 'application' ? setApplicationError : action === 'save' ? setSaveError : setError
+      : action === 'application' ? setApplicationError : action === 'save' ? setSaveError
+        : action === 'saveRouter' ? setRouterSaveError : setError
     setActionError('')
     if (action === 'preference') setPendingEnabled(settings?.enabled)
     const autosave = action === 'preference' || action === 'application'
     try {
       const value = await callManagement(action === 'check' ? undefined
-        : action === 'save' || autosave ? { action: 'save', settings: settings ?? draft } : { action })
+        : action === 'saveRouter' ? { action: 'saveRouter', routerSettings: { port: validPortInput(routerPortText).port } }
+          : action === 'save' || autosave ? { action: 'save', settings: settings ?? draft } : { action })
       if (!mounted.current) return
       managementLoaded.current = true
       setState(value)
+      if (action === 'saveRouter') {
+        setRouterPortText(value.routerSettings.port === 0 ? '' : String(value.routerSettings.port))
+      }
       setDraft(previous => {
         if (!previous || action === 'save') return value.settings
         // Immediate preferences must not submit or discard an edited timeout.
@@ -139,6 +159,10 @@ export function Panel({ language }: { language: string }) {
   const checkLabel = (label: string) => zh ? CHECK_LABELS[label] ?? label : label
   const count = (value: number, unit: string, noun: string) => zh ? `${value} 个${unit}` : `${value} ${noun}${value === 1 ? '' : 's'}`
   const timeoutValid = Number.isInteger(draft.timeoutSeconds) && draft.timeoutSeconds >= 1 && draft.timeoutSeconds <= 600
+  const parsedRouterPort = validPortInput(routerPortText)
+  const routerDamaged = state.checks.some(check => check.label === 'Router settings' && !check.ok)
+  const routerDirty = routerDamaged || parsedRouterPort.port !== state.routerSettings.port
+  const savingRouter = busy.has('saveRouter')
   const selected = state.profiles.find(profile => profile.name === draft.profile)
   const applications = state.applications ?? []
   const selectedApp = applications.find(app => app.id === state.settings.defaultApp) ?? applications.find(app => app.id === state.defaultApp)
@@ -202,6 +226,24 @@ export function Panel({ language }: { language: string }) {
         <Fact label={t('MeshCall HTTP', 'MeshCall HTTP')}><code>{state.aap.httpUrl}</code></Fact>
         <Fact label={t('AAP stdio 命令', 'AAP stdio command')}><code>{state.aap.stdioCommand}</code></Fact>
       </dl>
+      {state.aap.portFallbackReason && <p className={detail.reason} role="status">{t(
+        `配置的端口 ${state.aap.requestedPort ?? ''} 不可用（${state.aap.portFallbackReason}），已自动改用当前端口。`,
+        `Configured port ${state.aap.requestedPort ?? ''} was unavailable (${state.aap.portFallbackReason}); fell back to the active port.`,
+      )}</p>}
+      <SettingsForm
+        state={{ available: true, writable: true, dirty: routerDirty, invalid: managing || !parsedRouterPort.valid, saving: savingRouter, failed: routerSaveError !== '' }}
+        labels={{ unavailable: '', readOnly: '', saveFailed: routerSaveError, save: t('保存', 'Save'), saving: t('保存中…', 'Saving…') }}
+        onSave={() => { void act('saveRouter') }} onDiscard={() => {}}>
+        <SettingsValueField id="agent-bridge-router-port" label={t('监听端口', 'Listen port')} numeric
+          hint={t('0 或留空为自动分配，1024–65535 为固定端口；下次重启插件或 DSH 后生效，端口占用时自动回退随机端口',
+            '0 or blank for automatic, 1024–65535 for a fixed port; takes effect on next plugin/DSH restart and falls back automatically if busy')}
+          text={routerPortText} invalid={!parsedRouterPort.valid}
+          invalidLabel={t('请输入 0 或 1024–65535 之间的整数', 'Enter 0 or a whole number from 1024 to 65535')}
+          overridden={Boolean(state.routerPortOverridden)}
+          overriddenLabel={t('当前运行实例已由环境变量或插件配置覆盖', 'Current runtime overridden by environment variable or plugin config')}
+          resetLabel="" onReset={() => {}} disabled={managing}
+          onEdit={setRouterPortText} />
+      </SettingsForm>
     </section>}
     <section className={detail.detailSection} aria-label={t('首选项', 'Preferences')}>
       <div className={detail.sectionHead}><h4 className={detail.sectionTitle}>{t('首选项', 'Preferences')}</h4></div>

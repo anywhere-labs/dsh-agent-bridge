@@ -25,8 +25,9 @@ import { DshHost } from './host/dsh-host.js'
 import { InteractionHub } from './host/interactions.js'
 import type { Log } from './host/log.js'
 import { withdrawLauncher, writeLauncher, type LauncherTarget } from './launcher.js'
-import type { ConnectionState } from './management-contract.js'
+import { DEFAULT_ROUTER_SETTINGS, type ConnectionState } from './management-contract.js'
 import { routerAuthDirectory, routerAuthPath } from './paths.js'
+import { readRouterSettings } from './router-settings.js'
 import { AcpRpcService, type AcpServer } from './rpc.js'
 
 function packageVersion(specifier: string): string | undefined {
@@ -115,7 +116,12 @@ export class AcpBridge implements AcpServer {
       instanceId: router.instanceId,
       routerUrl: router.url,
       httpUrl: router.httpUrl,
+      ...(router.portFallbackReason ? { requestedPort: router.requestedPort, portFallbackReason: router.portFallbackReason } : {}),
     }
+  }
+
+  get routerPortOverridden(): boolean {
+    return this.options.routerPort !== undefined && this.options.routerPort > 0
   }
 
   info(): BridgeInfo {
@@ -190,12 +196,13 @@ export class AcpBridge implements AcpServer {
     await privateDirectory(routerAuthDirectory(home))
     await this.removeStale()
     const instanceId = randomUUID()
+    const port = this.options.routerPort ?? (await readRouterSettings(home).catch(() => DEFAULT_ROUTER_SETTINGS)).port
     const router = await startBridgeLocalRouter({
       authFilePath: routerAuthPath(home, instanceId),
       instanceId,
       services: [new AcpRpcService(this), ...createAapMeshServices(this.aap)],
       serviceNames: ALL_SERVICES,
-      port: this.options.routerPort ?? 0,
+      port,
       ...(this.options.routerBinaryPath ? { binaryPath: this.options.routerBinaryPath } : {}),
       logger: new BridgeRpcLogger(this.log),
     })
@@ -204,6 +211,11 @@ export class AcpBridge implements AcpServer {
       return
     }
     this.router = router
+    if (router.portFallbackReason) {
+      this.log.warn(
+        `agent-bridge: configured port ${router.requestedPort} unavailable (${router.portFallbackReason}); using port ${router.port}`,
+      )
+    }
     this.log.info(`agent-bridge: local MeshCall Router listening at ${router.url} (HTTP ${router.httpUrl})`)
 
     // DSH Desktop runs its host with ELECTRON_RUN_AS_NODE=1, which proves its binary allows

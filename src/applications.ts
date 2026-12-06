@@ -119,15 +119,35 @@ export function orderedInstances(records: EndpointRecord[], preferred?: Applicat
     return rank(a) - rank(b) || (a.application?.id ?? a.instance_id).localeCompare(b.application?.id ?? b.instance_id)
   })
 }
-export function applicationLaunch(app: Application, platform = process.platform): DesktopLaunch | undefined {
+function envBridgePort(env: NodeJS.ProcessEnv): number | undefined {
+  const raw = env.DSH_AGENT_BRIDGE_PORT?.trim()
+  if (!raw) return undefined
+  const parsed = Number(raw)
+  return Number.isInteger(parsed) && parsed >= 0 && parsed <= 65535 ? parsed : undefined
+}
+export function applicationLaunch(app: Application, platform = process.platform, env: NodeJS.ProcessEnv = process.env): DesktopLaunch | undefined {
   const launch = desktopLaunch(app.launcher.runtime, platform, app.launcher.electron)
   if (!launch) return undefined
-  return { ...launch, name: app.name, environment: { DSH_HOME: app.dshHome },
+  const bridgePort = envBridgePort(env)
+  return {
+    ...launch,
+    name: app.name,
+    environment: {
+      DSH_HOME: app.dshHome,
+      ...(bridgePort !== undefined ? { DSH_AGENT_BRIDGE_PORT: String(bridgePort) } : {}),
+    },
     args: platform === 'darwin'
-      ? [...(app.background ? ['-n'] : []), '-g', appBundle(app.launcher.runtime)!, '--env', `DSH_HOME=${app.dshHome}`, ...(app.background ? ['--args', '--next-background'] : [])]
+      ? [
+          ...(app.background ? ['-n'] : []),
+          '-g', appBundle(app.launcher.runtime)!,
+          '--env', `DSH_HOME=${app.dshHome}`,
+          ...(bridgePort !== undefined ? ['--env', `DSH_AGENT_BRIDGE_PORT=${bridgePort}`] : []),
+          ...(app.background ? ['--args', '--next-background'] : []),
+        ]
       : app.background ? ['--next-background'] : [],
     // Without a background start of its own the app shows a window; on Windows explorer starts it hidden instead.
-    ...(platform === 'win32' && !app.background ? { hiddenStart: { dshHome: app.dshHome } } : {}) }
+    ...(platform === 'win32' && !app.background ? { hiddenStart: { dshHome: app.dshHome } } : {}),
+  }
 }
 /**
  * The launcher may be the only process with a registered image name. Fetch command lines through

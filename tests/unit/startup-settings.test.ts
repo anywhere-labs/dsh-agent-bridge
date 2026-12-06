@@ -3,7 +3,8 @@ import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { DEFAULT_STARTUP } from '../../src/management-contract.js'
+import { DEFAULT_ROUTER_SETTINGS, DEFAULT_STARTUP } from '../../src/management-contract.js'
+import { parseRouterSettings, readRouterSettings, writeRouterSettings } from '../../src/router-settings.js'
 import { parseStartup, readStartup, writeStartup } from '../../src/startup-settings.js'
 import { checkProfile, cliLaunch, bundledCli, BRIDGE_PACKAGE } from '../../src/cli-launch.js'
 
@@ -67,5 +68,23 @@ test('concurrent editors serialize startup and a failed operation releases its l
     for (let i = 0; i < events.length; i += 2) assert.equal(events[i + 1], events[i]?.replace('start', 'end'))
     await assert.rejects(withStartupLock(home, 1_000, async () => { throw new Error('failed') }))
     assert.equal(await withStartupLock(home, 1_000, async () => 7), 7)
+  } finally { await rm(home, { recursive: true, force: true }) }
+})
+
+test('router settings accept 0 or 1024-65535 and reject privileged/invalid ports', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'acp-router-settings-'))
+  try {
+    assert.deepEqual(await readRouterSettings(home), DEFAULT_ROUTER_SETTINGS)
+    await writeRouterSettings(home, { port: 18765 })
+    assert.deepEqual(await readRouterSettings(home), { port: 18765 })
+    if (process.platform !== 'win32') assert.equal((await stat(join(home, 'router.json'))).mode & 0o777, 0o600)
+    await writeRouterSettings(home, { port: 0 })
+    assert.deepEqual(await readRouterSettings(home), { port: 0 })
+
+    for (const bad of [-1, 1, 80, 1023, 65536, 1.5, '18765']) {
+      assert.throws(() => parseRouterSettings({ port: bad }), /Invalid router port/u)
+    }
+    await writeFile(join(home, 'router.json'), '{broken')
+    await assert.rejects(readRouterSettings(home), /Cannot read router settings/u)
   } finally { await rm(home, { recursive: true, force: true }) }
 })
