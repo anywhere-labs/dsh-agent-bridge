@@ -145,8 +145,10 @@ export function applicationLaunch(app: Application, platform = process.platform,
           ...(app.background ? ['--args', '--next-background'] : []),
         ]
       : app.background ? ['--next-background'] : [],
-    // Without a background start of its own the app shows a window; on Windows explorer starts it hidden instead.
+    // Without a background start of its own the app shows a window; on Windows explorer starts it hidden instead,
+    // and on macOS we pass an ephemeral loopback --inspect port to swallow the first resizable window show().
     ...(platform === 'win32' && !app.background ? { hiddenStart: { dshHome: app.dshHome } } : {}),
+    ...(platform === 'darwin' && !app.background ? { darwinHiddenStart: true } : {}),
   }
 }
 /**

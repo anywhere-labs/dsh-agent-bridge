@@ -34,8 +34,8 @@ const USAGE = `用法：dsh-agent-bridge [选项]
 
 通过 stdio 将 ACP 或 AAP v0.1 应用、脚本和自动化工具连接到 DeepSeek Harness。
 DSH 需要已启用插件 ${PLUGIN}。DSH Desktop 没有运行时，
-根据面板的默认应用设置启动，等插件就绪后再连接。官方应用在 Windows 上
-隐藏窗口启动，在 macOS 上会显示窗口。
+根据面板的默认应用设置启动，等插件就绪后再连接。官方应用在 Windows 与 macOS 上
+默认隐藏窗口启动。
 
 选项：
   --protocol <auto|acp|aap>  选择 stdio 协议：auto（默认，按首帧自动识别 ACP / AAP）、acp 或 aap
@@ -169,7 +169,7 @@ async function connect(options: Options): Promise<DshConnection> {
     if (!launch) throw new Error('没有找到正在运行的 DSH。请打开 DSH 并启用 Agent Bridge 插件。')
     strict = Boolean(target)
     if (target && scoped?.mode === 'cli') profileDirectory = await realpath(join(scoped.dshHome, 'profiles', scoped.profile))
-    if (target && !target.background && scoped?.mode !== 'cli' && !launch.hiddenStart) process.stderr.write('dsh-agent-bridge: 官方桌面端启动时可能显示窗口。\n')
+    if (target && !target.background && scoped?.mode !== 'cli' && !launch.hiddenStart && !launch.darwinHiddenStart) process.stderr.write('dsh-agent-bridge: 官方桌面端启动时可能显示窗口。\n')
     return startAndConnect(options, launch, attempt)
   })
 }
@@ -185,7 +185,7 @@ async function startAndConnect(options: Options, launch: DesktopLaunch, attempt:
     await record(false, `Cannot start ${launch.name}: ${errorText(error)}`)
     throw new Error(`无法启动 ${launch.name}：${errorText(error)}。请手动打开 DSH，并在 DSH 中启用插件 ${PLUGIN}。`)
   }
-  if (started.notHidden !== undefined) process.stderr.write(`dsh-agent-bridge: 无法隐藏启动 ${launch.name}（${started.notHidden}），已直接启动，可能显示窗口。\n`)
+  if (started.notHidden !== undefined) process.stderr.write(`dsh-agent-bridge: 无法隐藏启动 ${launch.name}（${started.notHidden}），应用可能显示窗口。\n`)
   try {
     const connection = await waitForDsh(attempt, error => error instanceof DshBridgeError, { timeoutMs: options.startTimeout * 1_000 })
     await record(true, `${launch.name}: Bridge connected`)

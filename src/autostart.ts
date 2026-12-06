@@ -15,6 +15,9 @@
  */
 
 import { execFile, spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { request as httpRequest } from 'node:http'
+import { createServer, type AddressInfo } from 'node:net'
 import { posix, win32 } from 'node:path'
 
 /** DSH Desktop's argument for a start with the tray only, no window; a running instance leaves its windows alone. */
@@ -41,6 +44,11 @@ export interface DesktopLaunch {
    * cannot, the app is started directly with `environment`.
    */
   readonly hiddenStart?: { readonly dshHome: string }
+  /**
+   * macOS: pass `--inspect=127.0.0.1:<port>` via `open --args`, patch `BrowserWindow`/`BaseWindow.prototype.show`
+   * over loopback CDP to swallow the first top-level resizable window's `show()`, then close the inspector.
+   */
+  readonly darwinHiddenStart?: boolean
 }
 
 /** The `.app` bundle whose main executable is `executable` (`…/Name.app/Contents/MacOS/Name`). */
@@ -141,6 +149,323 @@ export interface StartOptions {
   readonly spawn?: Spawn
   readonly env?: NodeJS.ProcessEnv
   readonly powershell?: RunPowerShell
+  readonly inspectPort?: () => Promise<number>
+  readonly inspectTimeoutMs?: number
+}
+
+/** Append `--inspect=127.0.0.1:<port>` to `open`'s `--args` section (adding `--args` if absent). */
+export function withInspectArgument(args: readonly string[], port: number): string[] {
+  const flag = `--inspect=127.0.0.1:${port}`
+  return args.includes('--args') ? [...args, flag] : [...args, '--args', flag]
+}
+
+/**
+ * Evaluated inside the launched Electron main process via CDP `Runtime.evaluate`.
+ * Swallows only the first `show()` of a top-level resizable window and immediately closes the inspector.
+ */
+export const DARWIN_HIDE_FIRST_SHOW_SCRIPT = `(async () => {
+  let inspector
+  try {
+    inspector = process.getBuiltinModule?.('node:inspector') ?? await import('node:inspector')
+  } catch {}
+  try {
+    let electron
+    try {
+      const mod = await import('electron')
+      electron = mod.default ?? mod
+    } catch {}
+    if (!electron) {
+      electron = process.getBuiltinModule?.('node:module')?.createRequire?.(process.execPath)?.('electron')
+    }
+    const { app, BrowserWindow } = electron ?? {}
+    if (!app || !BrowserWindow) return { ok: false, reason: 'no-electron' }
+    const alreadyVisible = BrowserWindow.getAllWindows().some(w =>
+      !w.isDestroyed() && w.isVisible() && typeof w.isResizable === 'function' && w.isResizable()
+      && (!w.getParentWindow || w.getParentWindow() === null))
+    if (alreadyVisible) return { ok: false, reason: 'already-visible' }
+    let owner = BrowserWindow.prototype
+    let descriptor
+    while (owner) {
+      descriptor = Object.getOwnPropertyDescriptor(owner, 'show')
+      if (descriptor) break
+      owner = Object.getPrototypeOf(owner)
+    }
+    if (!owner || !descriptor || typeof descriptor.value !== 'function') {
+      return { ok: false, reason: 'no-show-descriptor' }
+    }
+    const originalShow = descriptor.value
+    let armed = true
+    let safetyTimer
+    const restore = () => {
+      if (!armed) return
+      armed = false
+      try { Object.defineProperty(owner, 'show', descriptor) } catch {}
+      if (safetyTimer !== undefined) clearTimeout(safetyTimer)
+      app.off('activate', restore)
+      app.off('second-instance', restore)
+      app.off('open-url', restore)
+    }
+    Object.defineProperty(owner, 'show', {
+      configurable: true,
+      writable: true,
+      enumerable: descriptor.enumerable ?? false,
+      value: function show(...args) {
+        if (!armed) return originalShow.apply(this, args)
+        const isMain = typeof this?.isResizable === 'function' && this.isResizable()
+          && (!this.getParentWindow || this.getParentWindow() === null)
+        restore()
+        if (isMain) return undefined
+        return originalShow.apply(this, args)
+      },
+    })
+    app.once('activate', restore)
+    app.once('second-instance', restore)
+    app.once('open-url', restore)
+    safetyTimer = setTimeout(restore, 90_000)
+    safetyTimer.unref?.()
+    return { ok: true }
+  } finally {
+    const closeTimer = setTimeout(() => { try { inspector?.close?.() } catch {} }, 50)
+    closeTimer.unref?.()
+  }
+})()`
+
+function reserveLoopbackPort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer()
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address() as AddressInfo | null
+      const port = address?.port
+      server.close(error => {
+        if (error) reject(error)
+        else if (typeof port !== 'number' || port <= 0) reject(new Error('无法分配本机调试端口'))
+        else resolve(port)
+      })
+    })
+  })
+}
+
+function httpGetJson(port: number, path: string, timeoutMs: number): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ host: '127.0.0.1', port, path, method: 'GET', timeout: timeoutMs, agent: false }, res => {
+      const chunks: Buffer[] = []
+      res.on('data', (chunk: Buffer) => chunks.push(chunk))
+      res.on('error', reject)
+      res.on('end', () => {
+        if (res.statusCode !== 200) {
+          reject(new Error(`HTTP ${res.statusCode ?? 'unknown'}`))
+          return
+        }
+        try {
+          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+        } catch (error) {
+          reject(error instanceof Error ? error : new Error(String(error)))
+        }
+      })
+    })
+    req.once('timeout', () => req.destroy(new Error('请求超时')))
+    req.once('error', reject)
+    req.end()
+  })
+}
+
+async function pollInspectorWebSocketUrl(port: number, timeoutMs: number): Promise<string> {
+  const deadline = Date.now() + timeoutMs
+  let lastError: unknown
+  for (;;) {
+    try {
+      const list = await httpGetJson(port, '/json/list', 500)
+      if (Array.isArray(list)) {
+        for (const item of list) {
+          if (item && typeof item === 'object' && typeof (item as { webSocketDebuggerUrl?: unknown }).webSocketDebuggerUrl === 'string') {
+            return (item as { webSocketDebuggerUrl: string }).webSocketDebuggerUrl
+          }
+        }
+      }
+      lastError = new Error('调试目标列表为空')
+    } catch (error) {
+      lastError = error
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`等待调试端口超时：${lastError instanceof Error ? lastError.message : String(lastError)}`)
+    }
+    await new Promise(resolve => setTimeout(resolve, 40))
+  }
+}
+
+function encodeWsFrame(opcode: number, payload: Buffer): Buffer {
+  const mask = randomBytes(4)
+  const len = payload.length
+  const extBytes = len < 126 ? 0 : len <= 65_535 ? 2 : 8
+  const frame = Buffer.allocUnsafe(2 + extBytes + 4 + len)
+  frame[0] = 0x80 | (opcode & 0x0f)
+  if (len < 126) {
+    frame[1] = 0x80 | len
+  } else if (len <= 65_535) {
+    frame[1] = 0x80 | 126
+    frame.writeUInt16BE(len, 2)
+  } else {
+    frame[1] = 0x80 | 127
+    frame.writeBigUInt64BE(BigInt(len), 2)
+  }
+  const maskOffset = 2 + extBytes
+  mask.copy(frame, maskOffset)
+  const dataOffset = maskOffset + 4
+  for (let i = 0; i < len; i++) {
+    frame[dataOffset + i] = payload[i]! ^ mask[i & 3]!
+  }
+  return frame
+}
+
+function evalInspectorExpression(wsUrl: string, expression: string, timeoutMs: number): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const url = new URL(wsUrl)
+    const port = Number(url.port)
+    if (!Number.isInteger(port) || port <= 0) {
+      reject(new Error(`无效的调试地址：${wsUrl}`))
+      return
+    }
+    let settled = false
+    let socketToClose: { destroy: () => void } | undefined
+    const timer = setTimeout(() => {
+      fail(new Error('调试执行超时'))
+    }, timeoutMs)
+    timer.unref?.()
+
+    const cleanup = () => {
+      clearTimeout(timer)
+      try { socketToClose?.destroy() } catch {}
+    }
+    const succeed = (value: unknown) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(value)
+    }
+    const fail = (error: unknown) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(error instanceof Error ? error : new Error(String(error)))
+    }
+
+    const req = httpRequest({
+      host: '127.0.0.1',
+      port,
+      path: `${url.pathname}${url.search}`,
+      method: 'GET',
+      agent: false,
+      headers: {
+        Upgrade: 'websocket',
+        Connection: 'Upgrade',
+        'Sec-WebSocket-Key': randomBytes(16).toString('base64'),
+        'Sec-WebSocket-Version': '13',
+      },
+    })
+    req.once('error', fail)
+    req.once('response', res => {
+      res.resume()
+      fail(new Error(`WebSocket 握手失败：HTTP ${res.statusCode ?? 'unknown'}`))
+    })
+    req.once('upgrade', (_res, socket, head) => {
+      socketToClose = socket
+      let incoming: Buffer = head.length > 0 ? Buffer.from(head) : Buffer.alloc(0)
+      let fragments: Buffer[] = []
+      let fragmentOpcode = 0
+
+      const consumeFrames = () => {
+        while (!settled && incoming.length >= 2) {
+          const b0 = incoming[0]!
+          const b1 = incoming[1]!
+          const fin = (b0 & 0x80) !== 0
+          const opcode = b0 & 0x0f
+          const masked = (b1 & 0x80) !== 0
+          let len = b1 & 0x7f
+          let offset = 2
+          if (len === 126) {
+            if (incoming.length < offset + 2) return
+            len = incoming.readUInt16BE(offset)
+            offset += 2
+          } else if (len === 127) {
+            if (incoming.length < offset + 8) return
+            len = Number(incoming.readBigUInt64BE(offset))
+            offset += 8
+          }
+          const maskLen = masked ? 4 : 0
+          if (incoming.length < offset + maskLen + len) return
+          const payload = Buffer.from(incoming.subarray(offset + maskLen, offset + maskLen + len))
+          if (masked) {
+            const maskKey = incoming.subarray(offset, offset + 4)
+            for (let i = 0; i < payload.length; i++) payload[i] = payload[i]! ^ maskKey[i & 3]!
+          }
+          incoming = incoming.subarray(offset + maskLen + len)
+
+          if (opcode === 0x8) {
+            fail(new Error('调试连接提前关闭'))
+            return
+          }
+          if (opcode === 0x9) {
+            try { socket.write(encodeWsFrame(0x0a, payload)) } catch {}
+            continue
+          }
+          if (opcode === 0x1) {
+            fragments = [payload]
+            fragmentOpcode = 0x1
+          } else if (opcode === 0x0 && fragmentOpcode === 0x1) {
+            fragments.push(payload)
+          } else {
+            continue
+          }
+          if (fin && fragmentOpcode === 0x1) {
+            const text = Buffer.concat(fragments).toString('utf8')
+            fragments = []
+            fragmentOpcode = 0
+            let message: {
+              id?: unknown
+              error?: { message?: unknown }
+              result?: { result?: { value?: unknown }, exceptionDetails?: { text?: unknown, exception?: { description?: unknown } } }
+            }
+            try {
+              message = JSON.parse(text) as typeof message
+            } catch (error) {
+              fail(error)
+              return
+            }
+            if (message.id !== 1) continue
+            if (message.error) {
+              fail(new Error(typeof message.error.message === 'string' ? message.error.message : JSON.stringify(message.error)))
+              return
+            }
+            if (message.result?.exceptionDetails) {
+              const ex = message.result.exceptionDetails
+              const desc = typeof ex.exception?.description === 'string' ? ex.exception.description
+                : typeof ex.text === 'string' ? ex.text : 'Runtime.evaluate failed'
+              fail(new Error(desc))
+              return
+            }
+            succeed(message.result?.result?.value)
+            return
+          }
+        }
+      }
+
+      socket.on('data', (chunk: Buffer) => {
+        incoming = incoming.length > 0 ? Buffer.concat([incoming, chunk]) : chunk
+        consumeFrames()
+      })
+      socket.once('error', fail)
+      socket.once('close', () => fail(new Error('调试连接已关闭')))
+      consumeFrames()
+      const requestPayload = Buffer.from(JSON.stringify({
+        id: 1,
+        method: 'Runtime.evaluate',
+        params: { expression, awaitPromise: true, returnByValue: true },
+      }), 'utf8')
+      socket.write(encodeWsFrame(0x1, requestPayload))
+    })
+    req.end()
+  })
 }
 
 /**
@@ -148,9 +473,33 @@ export interface StartOptions {
  * @throws when the app cannot be started.
  */
 export async function startDesktop(launch: DesktopLaunch, options: StartOptions = {}): Promise<StartedDesktop> {
-  if (launch.hiddenStart === undefined) return { child: await startDirectly(launch, options) }
-  const notHidden = await startHidden(launch.command, launch.hiddenStart.dshHome, options)
-  return notHidden === undefined ? {} : { child: await startDirectly(launch, options), notHidden }
+  if (launch.hiddenStart !== undefined) {
+    const notHidden = await startHidden(launch.command, launch.hiddenStart.dshHome, options)
+    return notHidden === undefined ? {} : { child: await startDirectly(launch, options), notHidden }
+  }
+  if (launch.darwinHiddenStart) return startDarwinHidden(launch, options)
+  return { child: await startDirectly(launch, options) }
+}
+
+async function startDarwinHidden(launch: DesktopLaunch, options: StartOptions): Promise<StartedDesktop> {
+  const port = await (options.inspectPort ?? reserveLoopbackPort)()
+  const child = await startDirectly({ ...launch, args: withInspectArgument(launch.args, port) }, options)
+  try {
+    const wsUrl = await pollInspectorWebSocketUrl(port, options.inspectTimeoutMs ?? 5_000)
+    const outcome = await evalInspectorExpression(wsUrl, DARWIN_HIDE_FIRST_SHOW_SCRIPT, 3_000) as { ok?: boolean, reason?: string } | undefined
+    if (outcome?.ok === true) return { child }
+    return {
+      child,
+      notHidden: outcome?.reason === 'already-visible'
+        ? '窗口在拦截前已显示'
+        : `拦截未生效（${outcome?.reason ?? '未知原因'}）`,
+    }
+  } catch (error) {
+    return {
+      child,
+      notHidden: `无法连接调试端口以隐藏窗口：${error instanceof Error ? error.message : String(error)}`,
+    }
+  }
 }
 
 /** Ask explorer to start `file` hidden. @returns why it did not, or undefined once it did. */

@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict'
 import type { ChildProcess, SpawnOptions } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
+import { createServer as createHttpServer } from 'node:http'
+import { createServer as createNetServer, type AddressInfo } from 'node:net'
 import test from 'node:test'
-import { appBundle, BACKGROUND_ARGUMENT, desktopLaunch, launchEnvironment, startDesktop, waitForDsh, waitWhileRunning, windowsPowerShell,
+import { appBundle, BACKGROUND_ARGUMENT, DARWIN_HIDE_FIRST_SHOW_SCRIPT, desktopLaunch, launchEnvironment, startDesktop,
+  waitForDsh, waitWhileRunning, windowsPowerShell, withInspectArgument,
   type DesktopLaunch, type RunPowerShell, type ScriptResult, type Spawn } from '../../src/autostart.js'
 
 test('the launcher starts the DSH Desktop whose executable runs it, in the background', () => {
@@ -141,4 +145,139 @@ test('waiting for a running DSH stops once none runs, so that the launcher start
     { timeoutMs: 5_000, intervalMs: 5 }), 'connected')
   await assert.rejects(waitWhileRunning(async () => { throw new NotYet('still loading') }, error => error instanceof NotYet,
     async () => true, { timeoutMs: 60, intervalMs: 5, checkMs: 10 }), /still loading/u, 'while DSH runs, the wait ends with the last failure')
+})
+
+test('withInspectArgument appends --inspect to open --args cleanly', () => {
+  assert.deepEqual(
+    withInspectArgument(['-g', '/Applications/DeepSeek Harness.app', '--env', 'DSH_HOME=/h'], 9229),
+    ['-g', '/Applications/DeepSeek Harness.app', '--env', 'DSH_HOME=/h', '--args', '--inspect=127.0.0.1:9229'],
+  )
+  assert.deepEqual(
+    withInspectArgument(['-n', '-g', '/Applications/DSH.app', '--args', '--foo'], 9230),
+    ['-n', '-g', '/Applications/DSH.app', '--args', '--foo', '--inspect=127.0.0.1:9230'],
+  )
+})
+
+function encodeUnmaskedWsText(text: string): Buffer {
+  const payload = Buffer.from(text, 'utf8')
+  const ext = payload.length < 126 ? 0 : payload.length <= 65_535 ? 2 : 8
+  const frame = Buffer.allocUnsafe(2 + ext + payload.length)
+  frame[0] = 0x81
+  if (payload.length < 126) {
+    frame[1] = payload.length
+  } else if (payload.length <= 65_535) {
+    frame[1] = 126
+    frame.writeUInt16BE(payload.length, 2)
+  } else {
+    frame[1] = 127
+    frame.writeBigUInt64BE(BigInt(payload.length), 2)
+  }
+  payload.copy(frame, 2 + ext)
+  return frame
+}
+
+async function startFakeInspector(value: unknown): Promise<{
+  port: number
+  requests: Array<{ method?: string, params?: { expression?: string, awaitPromise?: boolean, returnByValue?: boolean } }>
+  close: () => Promise<void>
+}> {
+  const requests: Array<{ method?: string, params?: { expression?: string, awaitPromise?: boolean, returnByValue?: boolean } }> = []
+  const sockets = new Set<{ destroy: () => void }>()
+  const server = createHttpServer((req, res) => {
+    if (req.url === '/json/list') {
+      const port = (server.address() as AddressInfo).port
+      res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' })
+      res.end(JSON.stringify([{ webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/main` }]))
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  server.on('upgrade', (req, socket) => {
+    sockets.add(socket)
+    socket.once('close', () => sockets.delete(socket))
+    const key = req.headers['sec-websocket-key'] ?? ''
+    const accept = createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64')
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`)
+    let buf: Buffer = Buffer.alloc(0)
+    socket.on('data', (chunk: Buffer) => {
+      buf = Buffer.concat([buf, chunk])
+      while (buf.length >= 2) {
+        const lenByte = buf[1]! & 0x7f
+        const masked = (buf[1]! & 0x80) !== 0
+        let len = lenByte
+        let offset = 2
+        if (lenByte === 126) {
+          if (buf.length < offset + 2) return
+          len = buf.readUInt16BE(offset)
+          offset += 2
+        } else if (lenByte === 127) {
+          if (buf.length < offset + 8) return
+          len = Number(buf.readBigUInt64BE(offset))
+          offset += 8
+        }
+        const maskLen = masked ? 4 : 0
+        if (buf.length < offset + maskLen + len) return
+        const payload = Buffer.from(buf.subarray(offset + maskLen, offset + maskLen + len))
+        if (masked) {
+          const mask = buf.subarray(offset, offset + 4)
+          for (let i = 0; i < payload.length; i++) payload[i] = payload[i]! ^ mask[i & 3]!
+        }
+        buf = buf.subarray(offset + maskLen + len)
+        const parsed = JSON.parse(payload.toString('utf8')) as { id: number, method?: string, params?: { expression?: string, awaitPromise?: boolean, returnByValue?: boolean } }
+        requests.push(parsed)
+        socket.write(encodeUnmaskedWsText(JSON.stringify({ id: parsed.id, result: { result: { type: 'object', value } } })))
+      }
+    })
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const port = (server.address() as AddressInfo).port
+  return {
+    port,
+    requests,
+    close: () => {
+      for (const socket of sockets) socket.destroy()
+      server.closeAllConnections?.()
+      return new Promise<void>(resolve => server.close(() => resolve()))
+    },
+  }
+}
+
+test('macOS official app starts with ephemeral --inspect to hide first show, and falls back without throwing', async (t) => {
+  const okInspector = await startFakeInspector({ ok: true })
+  t.after(() => okInspector.close())
+  const opened = fakeSpawn(child => child.emit('exit', 0, null))
+  const launch: DesktopLaunch = {
+    name: 'DeepSeek Harness',
+    command: 'open',
+    args: ['-g', '/Applications/DeepSeek Harness.app', '--env', 'DSH_HOME=/tmp/dsh'],
+    waitForExit: true,
+    darwinHiddenStart: true,
+  }
+  const started = await startDesktop(launch, { spawn: opened.spawn, env: {}, inspectPort: async () => okInspector.port })
+  assert.equal(started.notHidden, undefined)
+  assert.equal(started.child, opened.calls[0]?.child)
+  assert.deepEqual(opened.calls[0]?.args, ['-g', '/Applications/DeepSeek Harness.app', '--env', 'DSH_HOME=/tmp/dsh', '--args', `--inspect=127.0.0.1:${okInspector.port}`])
+  assert.equal(okInspector.requests.length, 1)
+  assert.equal(okInspector.requests[0]?.method, 'Runtime.evaluate')
+  assert.equal(okInspector.requests[0]?.params?.awaitPromise, true)
+  assert.equal(okInspector.requests[0]?.params?.returnByValue, true)
+  assert.equal(okInspector.requests[0]?.params?.expression, DARWIN_HIDE_FIRST_SHOW_SCRIPT)
+
+  const visibleInspector = await startFakeInspector({ ok: false, reason: 'already-visible' })
+  t.after(() => visibleInspector.close())
+  const visibleSpawn = fakeSpawn(child => child.emit('exit', 0, null))
+  const alreadyVisible = await startDesktop(launch, { spawn: visibleSpawn.spawn, env: {}, inspectPort: async () => visibleInspector.port })
+  assert.match(alreadyVisible.notHidden ?? '', /已显示/u)
+
+  // Closed loopback port simulates a future build with EnableNodeCliInspectArguments disabled.
+  const closedPort = await new Promise<number>(resolve => {
+    const s = createNetServer()
+    s.listen(0, '127.0.0.1', () => { const p = (s.address() as AddressInfo).port; s.close(() => resolve(p)) })
+  })
+  const fallbackSpawn = fakeSpawn(child => child.emit('exit', 0, null))
+  const fallback = await startDesktop(launch, { spawn: fallbackSpawn.spawn, env: {}, inspectPort: async () => closedPort, inspectTimeoutMs: 120 })
+  assert.equal(fallbackSpawn.calls.length, 1, 'app is still started only once when inspector is unavailable')
+  assert.equal(fallback.child, fallbackSpawn.calls[0]?.child)
+  assert.match(fallback.notHidden ?? '', /无法连接调试端口/u)
 })

@@ -34,11 +34,15 @@ test('official launch does not force a second instance or pass Next flags; each 
   const o = applicationLaunch(official, 'darwin')!
   assert.ok(!o.args.includes('-n')); assert.ok(!o.args.includes('--next-background'))
   assert.ok(o.args.includes(`DSH_HOME=${official.dshHome}`))
+  assert.equal(o.darwinHiddenStart, true)
   const b = applicationLaunch(beta, 'darwin')!
   assert.ok(b.args.includes('--next-background'))
   assert.ok(b.args.includes(`DSH_HOME=${beta.dshHome}`))
+  assert.equal(b.darwinHiddenStart, undefined)
+  assert.equal(applicationLaunch(next, 'darwin')?.darwinHiddenStart, undefined)
   assert.deepEqual(applicationLaunch(official, 'win32')?.args, [])
   assert.deepEqual(applicationLaunch(official, 'win32')?.hiddenStart, { dshHome: official.dshHome }, 'on Windows explorer starts it hidden')
+  assert.equal(applicationLaunch(official, 'win32')?.darwinHiddenStart, undefined)
   assert.equal(applicationLaunch(official, 'darwin')?.hiddenStart, undefined)
   for (const background of [next, beta]) {
     const launch = applicationLaunch(background, 'win32')!

@@ -278,12 +278,9 @@ export function Panel({ language }: { language: string }) {
       </div>}
       {applicationError && <p className={detail.reason} role="alert">{applicationError}</p>}
       {autoStartEnabled && !launchable && <p className={detail.reason}>{t('暂无可用的启动配置，请先手动启动 DSH。', 'No startup configuration is available. Start DSH manually.')}</p>}
-      {/* Windows starts such an app with its window hidden (autostart.ts); elsewhere it opens a window. */}
-      {selectedApp && !selectedApp.background && state.platform !== 'win32' && (state.platform === 'darwin' || autoStartEnabled)
-        && <p className={field.hint}>{state.platform === 'darwin'
-          ? t(`在 macOS 上，${selectedApp.name} 自动启动时会打开窗口并切换到前台。`,
-            `On macOS, ${selectedApp.name} opens a window and takes focus when it starts automatically.`)
-          : t('启动时可能打开窗口。', 'Startup may open a window.')}</p>}
+      {/* Windows and macOS start such an app with its window hidden (autostart.ts); elsewhere it opens a window. */}
+      {selectedApp && !selectedApp.background && state.platform !== 'win32' && state.platform !== 'darwin' && autoStartEnabled
+        && <p className={field.hint}>{t('启动时可能打开窗口。', 'Startup may open a window.')}</p>}
       <SettingsForm
         state={{ available: true, writable: true, dirty, invalid: managing || !timeoutValid || (draft.enabled && !launchable), saving, failed: saveError !== '' }}
         labels={{ unavailable: '', readOnly: '', saveFailed: saveError, save: t('保存', 'Save'), saving: t('保存中…', 'Saving…') }}
