@@ -46,7 +46,7 @@ export default defineConfig([{
 }, {
   name: 'panel', entry: { panel: 'src/panel/index.tsx' }, tsconfig: 'tsconfig.panel.json',
   outDir: 'lib', platform: 'browser', format: 'cjs', target: 'es2022', clean: false, dts: false, sourcemap: true,
-  loader: { '.png': 'dataurl' },
+  loader: { '.png': 'dataurl', '.woff2': 'dataurl' },
   deps: {
     neverBundle: ['react', 'react/jsx-runtime', '@deepseek-ai/cordis', '@deepseek-ai/dsh-client-ui-primitives'],
   },
@@ -93,4 +93,21 @@ export default defineConfig([{
     footer: 'return module.exports; } });',
     intro: 'var module = { exports: {} }; var exports = module.exports;',
   },
+}, {
+  name: 'connector',
+  entry: { connector: 'src/connector-entry.ts' },
+  tsconfig: 'tsconfig.host.json',
+  outDir: 'lib',
+  platform: 'node',
+  format: 'esm',
+  target: 'es2023',
+  clean: false,
+  dts: false,
+  sourcemap: true,
+  deps: {
+    alwaysBundle: [/^@anywhere-labs\/aa-connector-v3(?:\/|$)/u],
+    neverBundle: true,
+    onlyBundle: ['@anywhere-labs/aa-connector-v3'],
+  },
+  outExtensions: () => ({ js: '.js' }),
 }])

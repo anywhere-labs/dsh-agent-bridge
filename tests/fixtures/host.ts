@@ -328,6 +328,10 @@ export interface HostOptions {
   defaultPreset?: string | null
   /** Loopback port for the local MeshCall Router (`0` = random). */
   routerPort?: number
+  /** Whether to auto-start `connector-v3` in the test host (defaults to `false`). */
+  connectorAutoStart?: boolean
+  /** Isolated Connector data directory for the test host (defaults to `<acpHome>/connector-v3`). */
+  connectorDataDir?: string
 }
 
 export async function startHost(options: HostOptions = {}): Promise<Host> {
@@ -430,6 +434,8 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
     const existing = new Set((await readRecords(acpHome)).map(item => item.record.instance_id))
     const bridge = ctx.plugin(plugin, {
       home: acpHome,
+      connectorAutoStart: options.connectorAutoStart ?? false,
+      connectorDataDir: options.connectorDataDir ?? join(acpHome, 'connector-v3'),
       ...(options.routerPort !== undefined ? { routerPort: options.routerPort } : {}),
     })
     await bridge.await()

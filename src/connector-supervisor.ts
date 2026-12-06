@@ -1,0 +1,928 @@
+/**
+ * Supervisor for the embedded `connector-v3` runtime (`aa.v3.LocalAdmin` over local MeshCall).
+ * Probes `~/.agents-anywhere/connector-v3/local-admin.json` first and yields (`delegated`) whenever
+ * Agents Anywhere Desktop or an external `aa-connector` process is already running, never spawning
+ * a duplicate Connector or stopping the external instance.
+ */
+import { spawn, type ChildProcess } from 'node:child_process'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { Mesh, Router } from 'meshcall'
+import { processAlive } from './endpoint.js'
+import { silentLog, type Log } from './host/log.js'
+import {
+  DEFAULT_CONNECTOR_SERVER_URL, normalizeServerUrl, readConnectorSettings, writeConnectorSettings,
+} from './connector-settings.js'
+import {
+  DEFAULT_CONNECTOR_SETTINGS, type ConnectorDelegatedKind, type ConnectorManagementState,
+  type ConnectorOwnership, type ConnectorPairingSummary, type ConnectorPendingLogin,
+  type ConnectorSettings, type ConnectorStatusSummary,
+} from './management-contract.js'
+
+const LOCAL_ADMIN_SERVICE = 'aa.v3.LocalAdmin'
+const PROBE_TIMEOUT_MS = 1_500
+const READY_TIMEOUT_MS = 20_000
+const RPC_TIMEOUT_MS = 10_000
+const STOP_TIMEOUT_MS = 5_000
+const KILL_TIMEOUT_MS = 2_000
+const DELEGATED_POLL_MS = 5_000
+const MAX_STDERR_BYTES = 8_192
+
+const ACTIVE_PAIRING_STATUSES = new Set<ConnectorPairingSummary['status']>([
+  'awaiting_allow',
+  'pending_reveal',
+  'awaiting_approval',
+])
+
+interface LocalAdminDiscovery {
+  v: 1
+  pid?: number
+  instance_nonce: string
+  mode?: 'cli' | 'rpc'
+  connector_version?: string
+  router_url: string
+  admin_token: string
+}
+
+interface ConnectorLock {
+  v: 1
+  pid: number
+  instance_nonce: string
+}
+
+interface RawLocalAdminStatus {
+  pid: number
+  host_mode: 'cli' | 'rpc'
+  connector_version: string
+  data_dir: string
+  started_at?: string
+  logged_in: boolean
+  online: boolean
+  mode: 'encrypted' | 'normal' | null
+  needs_enrollment_choice: boolean
+  server_url: string | null
+  user: { id: string; email?: string; name?: string } | null
+  device_id: string | null
+  device_name: string | null
+  connection: 'offline' | 'connecting' | 'online' | 'error'
+  last_error: string | null
+}
+
+interface RawPendingLogin {
+  server_url: string
+  user_code: string
+  verification_uri: string
+  verification_uri_complete: string | null
+  access_level: 'device' | 'full'
+  expires_at: string
+}
+
+interface RawAuthStatus {
+  pending_login: RawPendingLogin | null
+}
+
+interface RawLoginState {
+  status: 'none' | 'pending' | 'slow_down' | 'approved' | 'denied' | 'expired'
+  auth: RawAuthStatus | null
+}
+
+interface RawPairing {
+  pairing_id: string
+  status: ConnectorPairingSummary['status']
+  client_label: string
+  platform: string | null
+  sas_code: string | null
+  expires_at: string
+}
+
+type RawPairingEvent =
+  | { type: 'snapshot'; pairings: RawPairing[] }
+  | { type: 'pairing_updated'; pairing: RawPairing }
+  | { type: 'lockout'; retry_after_seconds?: number; reason?: string }
+
+interface ConnectorReadyPayload {
+  v: 1
+  event: 'ready'
+  router_url: string
+  admin_token: string
+  connector_version?: string
+}
+
+export interface ConnectorSupervisorOptions {
+  dataDir: string
+  bridgeHome: string
+  entryPath: string
+  execPath?: string
+  electron?: boolean
+  defaultServerUrl?: string
+  readyTimeoutMs?: number
+  autoRecover?: boolean
+  delegatedPollMs?: number
+  log?: Log
+}
+
+async function readJsonFile(path: string): Promise<unknown> {
+  try {
+    return JSON.parse(await readFile(path, 'utf8'))
+  } catch {
+    return undefined
+  }
+}
+
+async function readDiscovery(dataDir: string): Promise<LocalAdminDiscovery | undefined> {
+  const raw = await readJsonFile(join(dataDir, 'local-admin.json')) as Partial<LocalAdminDiscovery> | undefined
+  if (
+    raw
+    && raw.v === 1
+    && typeof raw.router_url === 'string'
+    && raw.router_url.length > 0
+    && typeof raw.admin_token === 'string'
+    && raw.admin_token.length > 0
+    && typeof raw.instance_nonce === 'string'
+  ) {
+    return raw as LocalAdminDiscovery
+  }
+  return undefined
+}
+
+async function readLock(dataDir: string): Promise<ConnectorLock | undefined> {
+  const raw = await readJsonFile(join(dataDir, 'connector.lock')) as Partial<ConnectorLock> | undefined
+  if (raw && raw.v === 1 && typeof raw.pid === 'number' && Number.isInteger(raw.pid) && raw.pid > 0 && typeof raw.instance_nonce === 'string') {
+    return raw as ConnectorLock
+  }
+  return undefined
+}
+
+function toStatusSummary(raw: RawLocalAdminStatus): ConnectorStatusSummary {
+  return {
+    pid: raw.pid,
+    hostMode: raw.host_mode,
+    connectorVersion: raw.connector_version,
+    dataDir: raw.data_dir,
+    ...(typeof raw.started_at === 'string' ? { startedAt: raw.started_at } : {}),
+    loggedIn: raw.logged_in,
+    online: raw.online,
+    mode: raw.mode,
+    needsEnrollmentChoice: raw.needs_enrollment_choice,
+    serverUrl: raw.server_url,
+    user: raw.user ? { id: raw.user.id, ...(raw.user.email ? { email: raw.user.email } : {}), ...(raw.user.name ? { name: raw.user.name } : {}) } : null,
+    deviceId: raw.device_id,
+    deviceName: raw.device_name,
+    connection: raw.connection,
+    lastError: raw.last_error,
+  }
+}
+
+function toPendingLogin(raw: RawPendingLogin): ConnectorPendingLogin {
+  return {
+    serverUrl: raw.server_url,
+    userCode: raw.user_code,
+    verificationUri: raw.verification_uri,
+    verificationUriComplete: raw.verification_uri_complete,
+    accessLevel: raw.access_level,
+    expiresAt: raw.expires_at,
+  }
+}
+
+function toPairingSummary(raw: RawPairing): ConnectorPairingSummary {
+  return {
+    pairingId: raw.pairing_id,
+    status: raw.status,
+    clientLabel: raw.client_label,
+    platform: raw.platform,
+    sasCode: raw.sas_code,
+    expiresAt: raw.expires_at,
+  }
+}
+
+function parseStderrMessage(stderr: string): string | undefined {
+  const lines = stderr.trim().split(/\r?\n/u).filter(Boolean)
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    try {
+      const parsed = JSON.parse(lines[i]!) as { ok?: boolean; error?: { message?: unknown } }
+      if (parsed?.ok === false && typeof parsed.error?.message === 'string' && parsed.error.message) {
+        return parsed.error.message
+      }
+    } catch { /* ignore non-JSON stderr line */ }
+  }
+  return lines.at(-1)
+}
+
+export class ConnectorSupervisor {
+  readonly dataDir: string
+  readonly bridgeHome: string
+  readonly entryPath: string
+  readonly execPath: string
+  readonly electron: boolean
+  readonly defaultServerUrl: string
+  readonly readyTimeoutMs: number
+  readonly autoRecover: boolean
+  readonly delegatedPollMs: number
+  private readonly log: Log
+
+  private mutex: Promise<unknown> = Promise.resolve()
+  private generation = 0
+  private closing = false
+  private ownership: ConnectorOwnership = 'disabled'
+  private delegatedKind: ConnectorDelegatedKind | undefined
+  private settings: ConnectorSettings = { ...DEFAULT_CONNECTOR_SETTINGS }
+  private status: ConnectorStatusSummary | undefined
+  private pendingLogin: ConnectorPendingLogin | undefined
+  private pairings = new Map<string, ConnectorPairingSummary>()
+  private lastError: string | undefined
+  private child: ChildProcess | undefined
+  private adminMesh: Mesh | undefined
+  private watchAbort: AbortController | undefined
+  private loginWatchAbort: AbortController | undefined
+  private delegatedTimer: NodeJS.Timeout | undefined
+
+  constructor(options: ConnectorSupervisorOptions) {
+    this.dataDir = options.dataDir
+    this.bridgeHome = options.bridgeHome
+    this.entryPath = options.entryPath
+    this.execPath = options.execPath ?? process.execPath
+    this.electron = options.electron ?? Boolean(process.versions.electron)
+    this.defaultServerUrl = options.defaultServerUrl ?? DEFAULT_CONNECTOR_SERVER_URL
+    this.readyTimeoutMs = options.readyTimeoutMs ?? READY_TIMEOUT_MS
+    this.autoRecover = options.autoRecover ?? true
+    this.delegatedPollMs = options.delegatedPollMs ?? DELEGATED_POLL_MS
+    this.log = options.log ?? silentLog
+  }
+
+  private exclusive<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.mutex.then(work, work)
+    this.mutex = run.catch(() => undefined)
+    return run
+  }
+
+  private async loadSettings(): Promise<ConnectorSettings> {
+    try {
+      this.settings = await readConnectorSettings(this.bridgeHome)
+    } catch (error) {
+      this.settings = { ...DEFAULT_CONNECTOR_SETTINGS }
+      this.lastError = error instanceof Error ? error.message : String(error)
+    }
+    return this.settings
+  }
+
+  private async probeExternal(): Promise<RawLocalAdminStatus | undefined> {
+    const discovery = await readDiscovery(this.dataDir)
+    if (!discovery) return undefined
+    let mesh: Mesh | undefined
+    let timer: NodeJS.Timeout | undefined
+    const work = (async () => {
+      mesh = await Mesh.connect(new Router(discovery.router_url), {
+        token: discovery.admin_token,
+        retry: false,
+      })
+      return await mesh.unary<Record<string, never>, RawLocalAdminStatus>(
+        LOCAL_ADMIN_SERVICE,
+        'status',
+        {},
+        { timeoutMs: PROBE_TIMEOUT_MS },
+      )
+    })()
+    const timeout = new Promise<undefined>(resolve => {
+      timer = setTimeout(() => resolve(undefined), PROBE_TIMEOUT_MS)
+      timer.unref()
+    })
+    try {
+      return await Promise.race([work.catch(() => undefined), timeout])
+    } finally {
+      if (timer) clearTimeout(timer)
+      void work.catch(() => undefined)
+      await mesh?.close().catch(() => undefined)
+    }
+  }
+
+  private clearDelegatedWatch(): void {
+    if (this.delegatedTimer) {
+      clearInterval(this.delegatedTimer)
+      this.delegatedTimer = undefined
+    }
+  }
+
+  private ensureDelegatedWatch(): void {
+    if (this.delegatedTimer || !this.autoRecover || this.closing || this.delegatedPollMs <= 0) return
+    this.delegatedTimer = setInterval(() => {
+      void this.refresh()
+    }, this.delegatedPollMs)
+    this.delegatedTimer.unref()
+  }
+
+  private setDelegated(raw: RawLocalAdminStatus): void {
+    this.ownership = 'delegated'
+    this.delegatedKind = raw.host_mode === 'rpc' ? 'desktop' : 'cli'
+    this.status = toStatusSummary(raw)
+    this.pendingLogin = undefined
+    this.pairings.clear()
+    this.lastError = undefined
+    this.ensureDelegatedWatch()
+  }
+
+  private async checkExternalOrLock(): Promise<boolean> {
+    const external = await this.probeExternal()
+    if (external) {
+      this.setDelegated(external)
+      return true
+    }
+    this.clearDelegatedWatch()
+    const lock = await readLock(this.dataDir)
+    if (lock && processAlive(lock.pid)) {
+      this.ownership = 'conflict'
+      this.delegatedKind = undefined
+      this.status = undefined
+      this.pendingLogin = undefined
+      this.pairings.clear()
+      this.lastError = `Another Connector process (PID ${lock.pid}) holds connector.lock but did not respond to LocalAdmin probe`
+      return true
+    }
+    return false
+  }
+
+  private async stopManagedInternal(): Promise<void> {
+    this.clearDelegatedWatch()
+    this.watchAbort?.abort()
+    this.watchAbort = undefined
+    this.loginWatchAbort?.abort()
+    this.loginWatchAbort = undefined
+
+    const mesh = this.adminMesh
+    this.adminMesh = undefined
+    if (mesh) await mesh.close().catch(() => undefined)
+
+    const child = this.child
+    this.child = undefined
+    if (!child) return
+
+    const exited = new Promise<void>(resolve => {
+      if (child.exitCode !== null || child.signalCode !== null) {
+        resolve()
+        return
+      }
+      child.once('exit', () => resolve())
+      child.once('error', () => resolve())
+    })
+
+    try {
+      child.stdin?.end()
+    } catch { /* ignore */ }
+
+    const graceful = await Promise.race([
+      exited.then(() => true),
+      delay(STOP_TIMEOUT_MS).then(() => false),
+    ])
+    if (!graceful && child.exitCode === null && child.signalCode === null) {
+      try { child.kill('SIGTERM') } catch { /* ignore */ }
+      const terminated = await Promise.race([
+        exited.then(() => true),
+        delay(KILL_TIMEOUT_MS).then(() => false),
+      ])
+      if (!terminated && child.exitCode === null && child.signalCode === null) {
+        try { child.kill('SIGKILL') } catch { /* ignore */ }
+        await Promise.race([exited, delay(500)])
+      }
+    }
+  }
+
+  private startWatchStreams(generation: number, mesh: Mesh): void {
+    this.watchAbort?.abort()
+    const abort = new AbortController()
+    this.watchAbort = abort
+    const { signal } = abort
+
+    void (async () => {
+      try {
+        for await (const next of mesh.serverStream<Record<string, never>, RawLocalAdminStatus>(
+          LOCAL_ADMIN_SERVICE,
+          'watch_status',
+          {},
+          { signal },
+        )) {
+          if (signal.aborted || generation !== this.generation || this.ownership !== 'managed') return
+          this.status = toStatusSummary(next)
+          if (next.logged_in) this.pendingLogin = undefined
+        }
+      } catch (error) {
+        if (!signal.aborted) this.log.debug('agent-bridge: connector watch_status ended', error)
+      }
+    })()
+
+    void (async () => {
+      try {
+        for await (const event of mesh.serverStream<Record<string, never>, RawPairingEvent>(
+          LOCAL_ADMIN_SERVICE,
+          'watch_pairings',
+          {},
+          { signal },
+        )) {
+          if (signal.aborted || generation !== this.generation || this.ownership !== 'managed') return
+          if (event.type === 'snapshot') {
+            this.pairings.clear()
+            for (const item of event.pairings) {
+              if (ACTIVE_PAIRING_STATUSES.has(item.status)) {
+                this.pairings.set(item.pairing_id, toPairingSummary(item))
+              }
+            }
+          } else if (event.type === 'pairing_updated') {
+            if (ACTIVE_PAIRING_STATUSES.has(event.pairing.status)) {
+              this.pairings.set(event.pairing.pairing_id, toPairingSummary(event.pairing))
+            } else {
+              this.pairings.delete(event.pairing.pairing_id)
+            }
+          } else if (event.type === 'lockout') {
+            this.lastError = `Pairing temporarily locked (${event.reason ?? 'lockout'})`
+          }
+        }
+      } catch (error) {
+        if (!signal.aborted) this.log.debug('agent-bridge: connector watch_pairings ended', error)
+      }
+    })()
+  }
+
+  private async syncManagedDetails(mesh: Mesh): Promise<void> {
+    const [statusRaw, authRaw, pairingList] = await Promise.all([
+      mesh.unary<Record<string, never>, RawLocalAdminStatus>(LOCAL_ADMIN_SERVICE, 'status', {}, { timeoutMs: RPC_TIMEOUT_MS }),
+      mesh.unary<Record<string, never>, RawAuthStatus>(LOCAL_ADMIN_SERVICE, 'auth_status', {}, { timeoutMs: RPC_TIMEOUT_MS }).catch(() => undefined),
+      mesh.unary<{ include_terminal: boolean }, { pairings: RawPairing[] }>(
+        LOCAL_ADMIN_SERVICE,
+        'list_pairings',
+        { include_terminal: false },
+        { timeoutMs: RPC_TIMEOUT_MS },
+      ).catch(() => undefined),
+    ])
+    this.status = toStatusSummary(statusRaw)
+    if (authRaw) {
+      this.pendingLogin = authRaw.pending_login ? toPendingLogin(authRaw.pending_login) : undefined
+    }
+    if (pairingList) {
+      this.pairings.clear()
+      for (const item of pairingList.pairings) {
+        if (ACTIVE_PAIRING_STATUSES.has(item.status)) {
+          this.pairings.set(item.pairing_id, toPairingSummary(item))
+        }
+      }
+    }
+  }
+
+  private async spawnManaged(generation: number): Promise<void> {
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      ...(this.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+      AA_CONNECTOR_DATA_DIR: this.dataDir,
+      DSH_AGENT_BRIDGE_HOME: this.bridgeHome,
+    }
+    const args = [this.entryPath, 'serve', '--rpc', '--shutdown-on-stdin-close', '--data-dir', this.dataDir]
+    const child = spawn(this.execPath, args, {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env,
+      windowsHide: true,
+    })
+    this.child = child
+
+    let stderrBuf = ''
+    child.stderr?.setEncoding('utf8')
+    child.stderr?.on('data', (chunk: string) => {
+      stderrBuf = `${stderrBuf}${chunk}`.slice(-MAX_STDERR_BYTES)
+    })
+
+    const ready = await new Promise<ConnectorReadyPayload>((resolve, reject) => {
+      let stdoutBuf = ''
+      let settled = false
+      const timer = setTimeout(() => {
+        finishError(new Error(`Connector did not become ready within ${this.readyTimeoutMs}ms`))
+      }, this.readyTimeoutMs)
+      timer.unref()
+
+      const cleanup = () => {
+        clearTimeout(timer)
+        child.stdout?.off('data', onStdout)
+        child.off('error', onError)
+        child.off('exit', onExit)
+      }
+      const finishError = (err: Error) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(err)
+      }
+      const onStdout = (chunk: string) => {
+        stdoutBuf += chunk
+        for (;;) {
+          const nl = stdoutBuf.indexOf('\n')
+          if (nl === -1) break
+          const line = stdoutBuf.slice(0, nl).trim()
+          stdoutBuf = stdoutBuf.slice(nl + 1)
+          if (!line) continue
+          try {
+            const parsed = JSON.parse(line) as Partial<ConnectorReadyPayload>
+            if (
+              parsed?.v === 1
+              && parsed.event === 'ready'
+              && typeof parsed.router_url === 'string'
+              && parsed.router_url
+              && typeof parsed.admin_token === 'string'
+              && parsed.admin_token
+            ) {
+              settled = true
+              cleanup()
+              resolve(parsed as ConnectorReadyPayload)
+              return
+            }
+          } catch { /* ignore non-JSON stdout line before ready */ }
+        }
+      }
+      const onError = (err: Error) => finishError(err)
+      const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+        const detail = parseStderrMessage(stderrBuf)
+        finishError(new Error(detail ?? `Connector exited before ready (${code ?? signal ?? 'unknown'})`))
+      }
+      child.stdout?.setEncoding('utf8')
+      child.stdout?.on('data', onStdout)
+      child.once('error', onError)
+      child.once('exit', onExit)
+    }).catch(async (error) => {
+      if (this.child === child) await this.stopManagedInternal()
+      throw error
+    })
+
+    if (this.closing || generation !== this.generation) {
+      if (this.child === child) await this.stopManagedInternal()
+      return
+    }
+
+    child.once('exit', (code, signal) => {
+      if (this.child !== child) return
+      this.child = undefined
+      this.watchAbort?.abort()
+      this.watchAbort = undefined
+      this.loginWatchAbort?.abort()
+      this.loginWatchAbort = undefined
+      const oldMesh = this.adminMesh
+      this.adminMesh = undefined
+      void oldMesh?.close().catch(() => undefined)
+      if (this.closing || generation !== this.generation) return
+      const detail = parseStderrMessage(stderrBuf)
+      void this.handleUnexpectedChildExit(generation, detail ?? `Connector exited (${code ?? signal ?? 'unknown'})`)
+    })
+
+    const mesh = await Mesh.connect(new Router(ready.router_url), {
+      token: ready.admin_token,
+      retry: false,
+    })
+    if (this.closing || generation !== this.generation || this.child !== child) {
+      await mesh.close().catch(() => undefined)
+      if (this.child === child) await this.stopManagedInternal()
+      return
+    }
+    this.adminMesh = mesh
+    this.ownership = 'managed'
+    this.delegatedKind = undefined
+    this.lastError = undefined
+    await this.syncManagedDetails(mesh)
+    this.startWatchStreams(generation, mesh)
+  }
+
+  private async handleUnexpectedChildExit(generation: number, message: string): Promise<void> {
+    await this.exclusive(async () => {
+      if (this.closing || generation !== this.generation || this.child) return
+      if (await this.checkExternalOrLock()) return
+      this.ownership = 'error'
+      this.delegatedKind = undefined
+      this.status = undefined
+      this.pendingLogin = undefined
+      this.pairings.clear()
+      this.lastError = message
+      this.log.warn(`agent-bridge: connector exited unexpectedly: ${message}`)
+    })
+  }
+
+  async start(): Promise<ConnectorManagementState> {
+    return this.exclusive(async () => {
+      if (this.closing) return this.snapshot()
+      const settings = await this.loadSettings()
+      if (this.ownership === 'managed' && this.adminMesh && this.child) {
+        await this.syncManagedDetails(this.adminMesh).catch(() => undefined)
+        return this.snapshot()
+      }
+
+      const generation = ++this.generation
+      this.ownership = 'starting'
+      this.delegatedKind = undefined
+      this.lastError = undefined
+
+      if (await this.checkExternalOrLock()) {
+        return this.snapshot()
+      }
+
+      if (!settings.enabled) {
+        this.ownership = 'disabled'
+        this.status = undefined
+        this.pendingLogin = undefined
+        this.pairings.clear()
+        return this.snapshot()
+      }
+
+      try {
+        await this.spawnManaged(generation)
+      } catch (error) {
+        if (generation === this.generation && !this.closing) {
+          this.ownership = 'error'
+          this.status = undefined
+          this.pendingLogin = undefined
+          this.pairings.clear()
+          this.lastError = error instanceof Error ? error.message : String(error)
+          this.log.warn('agent-bridge: failed to start embedded connector', error)
+        }
+      }
+      return this.snapshot()
+    })
+  }
+
+  /** Refresh current status; automatically starts embedded Connector if an external one exited and autoRecover is enabled. */
+  async refresh(): Promise<ConnectorManagementState> {
+    return this.exclusive(async () => {
+      if (this.closing) return this.snapshot()
+      const settings = await this.loadSettings()
+      if (this.ownership === 'managed' && this.adminMesh && this.child) {
+        try {
+          await this.syncManagedDetails(this.adminMesh)
+          return this.snapshot()
+        } catch (error) {
+          this.lastError = error instanceof Error ? error.message : String(error)
+          await this.stopManagedInternal()
+        }
+      }
+
+      if (await this.checkExternalOrLock()) {
+        return this.snapshot()
+      }
+
+      this.delegatedKind = undefined
+      if (settings.enabled && this.autoRecover) {
+        const generation = ++this.generation
+        this.ownership = 'starting'
+        this.lastError = undefined
+        try {
+          await this.spawnManaged(generation)
+        } catch (error) {
+          if (generation === this.generation && !this.closing) {
+            this.ownership = 'error'
+            this.status = undefined
+            this.pendingLogin = undefined
+            this.pairings.clear()
+            this.lastError = error instanceof Error ? error.message : String(error)
+            this.log.warn('agent-bridge: failed to take over embedded connector', error)
+          }
+        }
+        return this.snapshot()
+      }
+
+      if (this.ownership === 'delegated' || this.ownership === 'conflict' || !settings.enabled) {
+        this.ownership = 'disabled'
+        this.status = undefined
+        this.pendingLogin = undefined
+        this.pairings.clear()
+        this.lastError = undefined
+      }
+      return this.snapshot()
+    })
+  }
+
+  async setEnabled(enabled: boolean): Promise<ConnectorManagementState> {
+    const nextSettings = await this.exclusive(async () => {
+      const current = await this.loadSettings()
+      return await writeConnectorSettings(this.bridgeHome, { ...current, enabled })
+    })
+    this.settings = nextSettings
+
+    if (!enabled) {
+      return this.exclusive(async () => {
+        if (await this.checkExternalOrLock()) {
+          // Never stop an external AA Desktop or CLI Connector.
+          return this.snapshot()
+        }
+        this.generation++
+        await this.stopManagedInternal()
+        this.ownership = 'disabled'
+        this.delegatedKind = undefined
+        this.status = undefined
+        this.pendingLogin = undefined
+        this.pairings.clear()
+        this.lastError = undefined
+        return this.snapshot()
+      })
+    }
+
+    return this.start()
+  }
+
+  private requireManagedMesh(): Mesh {
+    if (this.ownership === 'delegated') {
+      throw new Error(
+        this.delegatedKind === 'desktop'
+          ? 'Connector is managed by Agents Anywhere Desktop'
+          : 'Connector is managed by an external aa-connector process',
+      )
+    }
+    if (this.ownership !== 'managed' || !this.adminMesh || !this.child) {
+      throw new Error('Embedded Connector is not running')
+    }
+    return this.adminMesh
+  }
+
+  private startLoginWatch(generation: number, mesh: Mesh): void {
+    this.loginWatchAbort?.abort()
+    const abort = new AbortController()
+    this.loginWatchAbort = abort
+    const { signal } = abort
+    void (async () => {
+      try {
+        for await (const state of mesh.serverStream<Record<string, never>, RawLoginState>(
+          LOCAL_ADMIN_SERVICE,
+          'login_watch',
+          {},
+          { signal },
+        )) {
+          if (signal.aborted || generation !== this.generation || this.ownership !== 'managed') return
+          if (state.status === 'pending' || state.status === 'slow_down') {
+            if (state.auth?.pending_login) {
+              this.pendingLogin = toPendingLogin(state.auth.pending_login)
+            }
+          } else {
+            this.pendingLogin = undefined
+            await this.exclusive(async () => {
+              if (this.adminMesh === mesh && this.ownership === 'managed') {
+                await this.syncManagedDetails(mesh).catch(() => undefined)
+              }
+            })
+            return
+          }
+        }
+      } catch (error) {
+        if (!signal.aborted) this.log.debug('agent-bridge: connector login_watch ended', error)
+      }
+    })()
+  }
+
+  async loginStart(serverUrl?: string): Promise<ConnectorManagementState> {
+    return this.exclusive(async () => {
+      const mesh = this.requireManagedMesh()
+      const current = await this.loadSettings()
+      const requested = serverUrl !== undefined ? normalizeServerUrl(serverUrl) : ''
+      if (serverUrl !== undefined) {
+        this.settings = await writeConnectorSettings(this.bridgeHome, { ...current, serverUrl: requested })
+      }
+      const effectiveUrl = requested || this.settings.serverUrl || this.status?.serverUrl || this.defaultServerUrl
+      const started = await mesh.unary<{ server_url?: string; access_level?: 'device' | 'full' }, RawPendingLogin>(
+        LOCAL_ADMIN_SERVICE,
+        'login_start',
+        { server_url: effectiveUrl, access_level: 'device' },
+        { timeoutMs: RPC_TIMEOUT_MS },
+      )
+      this.pendingLogin = toPendingLogin(started)
+      this.lastError = undefined
+      this.startLoginWatch(this.generation, mesh)
+      return this.snapshot()
+    })
+  }
+
+  async loginPoll(): Promise<ConnectorManagementState> {
+    return this.exclusive(async () => {
+      const mesh = this.requireManagedMesh()
+      const state = await mesh.unary<Record<string, never>, RawLoginState>(
+        LOCAL_ADMIN_SERVICE,
+        'login_poll',
+        {},
+        { timeoutMs: RPC_TIMEOUT_MS },
+      )
+      if (state.status === 'pending' || state.status === 'slow_down') {
+        this.pendingLogin = state.auth?.pending_login ? toPendingLogin(state.auth.pending_login) : this.pendingLogin
+      } else {
+        this.pendingLogin = undefined
+        if (state.status === 'denied') this.lastError = 'Login authorization was denied'
+        else if (state.status === 'expired') this.lastError = 'Login code expired; start login again'
+      }
+      await this.syncManagedDetails(mesh)
+      return this.snapshot()
+    })
+  }
+
+  async loginCancel(): Promise<ConnectorManagementState> {
+    return this.exclusive(async () => {
+      const mesh = this.requireManagedMesh()
+      this.loginWatchAbort?.abort()
+      this.loginWatchAbort = undefined
+      await mesh.unary<Record<string, never>, { cancelled: boolean }>(
+        LOCAL_ADMIN_SERVICE,
+        'login_cancel',
+        {},
+        { timeoutMs: RPC_TIMEOUT_MS },
+      )
+      this.pendingLogin = undefined
+      await this.syncManagedDetails(mesh)
+      return this.snapshot()
+    })
+  }
+
+  async goOnline(mode?: 'encrypted' | 'normal'): Promise<ConnectorManagementState> {
+    return this.exclusive(async () => {
+      const mesh = this.requireManagedMesh()
+      const next = await mesh.unary<{ mode?: 'encrypted' | 'normal' }, RawLocalAdminStatus>(
+        LOCAL_ADMIN_SERVICE,
+        'online',
+        mode ? { mode } : {},
+        { timeoutMs: RPC_TIMEOUT_MS },
+      )
+      this.status = toStatusSummary(next)
+      this.lastError = undefined
+      return this.snapshot()
+    })
+  }
+
+  async goOffline(): Promise<ConnectorManagementState> {
+    return this.exclusive(async () => {
+      const mesh = this.requireManagedMesh()
+      const next = await mesh.unary<Record<string, never>, RawLocalAdminStatus>(
+        LOCAL_ADMIN_SERVICE,
+        'offline',
+        {},
+        { timeoutMs: RPC_TIMEOUT_MS },
+      )
+      this.status = toStatusSummary(next)
+      return this.snapshot()
+    })
+  }
+
+  async logout(unbind?: boolean): Promise<ConnectorManagementState> {
+    return this.exclusive(async () => {
+      const mesh = this.requireManagedMesh()
+      this.loginWatchAbort?.abort()
+      this.loginWatchAbort = undefined
+      await mesh.unary<{ unbind?: boolean }, { logged_out: boolean; unbound: boolean }>(
+        LOCAL_ADMIN_SERVICE,
+        'logout',
+        { unbind: Boolean(unbind) },
+        { timeoutMs: RPC_TIMEOUT_MS },
+      )
+      this.pendingLogin = undefined
+      this.pairings.clear()
+      this.lastError = undefined
+      await this.syncManagedDetails(mesh)
+      return this.snapshot()
+    })
+  }
+
+  async resolvePairing(
+    pairingId: string,
+    decision: 'allow' | 'approve' | 'reject',
+    sasCode?: string,
+  ): Promise<ConnectorManagementState> {
+    return this.exclusive(async () => {
+      const mesh = this.requireManagedMesh()
+      await mesh.unary<{ pairing_id: string; decision: 'allow' | 'approve' | 'reject'; sas_code?: string }, unknown>(
+        LOCAL_ADMIN_SERVICE,
+        'resolve_pairing',
+        { pairing_id: pairingId, decision, ...(sasCode ? { sas_code: sasCode } : {}) },
+        { timeoutMs: RPC_TIMEOUT_MS },
+      )
+      await this.syncManagedDetails(mesh)
+      return this.snapshot()
+    })
+  }
+
+  snapshot(): ConnectorManagementState {
+    return {
+      ownership: this.ownership,
+      ...(this.delegatedKind ? { delegatedKind: this.delegatedKind } : {}),
+      dataDir: this.dataDir,
+      defaultServerUrl: this.defaultServerUrl,
+      settings: { ...this.settings },
+      ...(this.status ? { status: { ...this.status, ...(this.status.user ? { user: { ...this.status.user } } : {}) } } : {}),
+      ...(this.pendingLogin ? { pendingLogin: { ...this.pendingLogin } } : {}),
+      pairings: [...this.pairings.values()].map(item => ({ ...item })),
+      ...(this.lastError ? { lastError: this.lastError } : {}),
+    }
+  }
+
+  async close(): Promise<void> {
+    this.closing = true
+    this.clearDelegatedWatch()
+    this.generation++
+    await this.exclusive(async () => {
+      this.clearDelegatedWatch()
+      if (this.ownership === 'delegated') {
+        this.watchAbort?.abort()
+        this.watchAbort = undefined
+        this.loginWatchAbort?.abort()
+        this.loginWatchAbort = undefined
+        const mesh = this.adminMesh
+        this.adminMesh = undefined
+        if (mesh) await mesh.close().catch(() => undefined)
+        return
+      }
+      await this.stopManagedInternal()
+    })
+  }
+}

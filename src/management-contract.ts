@@ -35,6 +35,57 @@ export interface RouterSettings {
   port: number
 }
 export const DEFAULT_ROUTER_SETTINGS: RouterSettings = { port: 0 }
+export interface ConnectorSettings {
+  enabled: boolean
+  serverUrl: string
+}
+export const DEFAULT_CONNECTOR_SETTINGS: ConnectorSettings = { enabled: true, serverUrl: '' }
+export type ConnectorOwnership = 'disabled' | 'starting' | 'managed' | 'delegated' | 'conflict' | 'error'
+export type ConnectorDelegatedKind = 'desktop' | 'cli'
+export interface ConnectorStatusSummary {
+  pid: number
+  hostMode: 'cli' | 'rpc'
+  connectorVersion: string
+  dataDir: string
+  startedAt?: string
+  loggedIn: boolean
+  online: boolean
+  mode: 'encrypted' | 'normal' | null
+  needsEnrollmentChoice: boolean
+  serverUrl: string | null
+  user: { id: string; email?: string; name?: string } | null
+  deviceId: string | null
+  deviceName: string | null
+  connection: 'offline' | 'connecting' | 'online' | 'error'
+  lastError: string | null
+}
+export interface ConnectorPendingLogin {
+  serverUrl: string
+  userCode: string
+  verificationUri: string
+  verificationUriComplete: string | null
+  accessLevel: 'device' | 'full'
+  expiresAt: string
+}
+export interface ConnectorPairingSummary {
+  pairingId: string
+  status: 'awaiting_allow' | 'pending_reveal' | 'awaiting_approval' | 'approved' | 'rejected' | 'expired' | 'invalidated'
+  clientLabel: string
+  platform: string | null
+  sasCode: string | null
+  expiresAt: string
+}
+export interface ConnectorManagementState {
+  ownership: ConnectorOwnership
+  delegatedKind?: ConnectorDelegatedKind
+  dataDir: string
+  defaultServerUrl: string
+  settings: ConnectorSettings
+  status?: ConnectorStatusSummary
+  pendingLogin?: ConnectorPendingLogin
+  pairings: ConnectorPairingSummary[]
+  lastError?: string
+}
 export interface StartupSettings {
   enabled: boolean
   defaultApp?: string
@@ -68,4 +119,5 @@ export interface ManagementState {
   checks: { label: string; ok: boolean; detail: string }[]
   lastStart?: { at: string; ok: boolean; message: string }
   aap?: AapManagementInfo
+  connector?: ConnectorManagementState
 }

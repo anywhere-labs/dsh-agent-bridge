@@ -6,6 +6,8 @@ import { readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { AcpBridge } from './bridge.js'
+import { readConnectorSettings } from './connector-settings.js'
+import type { ConnectorSupervisor } from './connector-supervisor.js'
 import { applications, defaultApplication } from './applications.js'
 import { desktopLaunch } from './autostart.js'
 import { bundledCli, exists, listProfiles, checkProfile } from './cli-launch.js'
@@ -14,7 +16,7 @@ import { launcherPath } from './paths.js'
 import { readRouterSettings, writeRouterSettings } from './router-settings.js'
 import { parseStartup, readStartup, writeStartup } from './startup-settings.js'
 
-export async function managementState(bridge: AcpBridge, home: string): Promise<ManagementState> {
+export async function managementState(bridge: AcpBridge, home: string, connector?: ConnectorSupervisor): Promise<ManagementState> {
   const info = bridge.info()
   const desktop = desktopLaunch(process.execPath, process.platform, Boolean(process.versions.electron))
   const cli = bundledCli(process.execPath, process.platform)
@@ -34,6 +36,11 @@ export async function managementState(bridge: AcpBridge, home: string): Promise<
     routerSettings = { ...DEFAULT_ROUTER_SETTINGS }
     checks.push({ label: 'Router settings', ok: false, detail: error instanceof Error ? error.message : String(error) })
   }
+  try { await readConnectorSettings(home) }
+  catch (error) {
+    checks.push({ label: 'Connector settings', ok: false, detail: error instanceof Error ? error.message : String(error) })
+  }
+  const connectorState = connector ? await connector.refresh().catch(() => connector.snapshot()) : undefined
   let lastStart: ManagementState['lastStart']
   try {
     const value = JSON.parse(await readFile(join(home, 'last-start.json'), 'utf8')) as Record<string, unknown>
@@ -48,6 +55,7 @@ export async function managementState(bridge: AcpBridge, home: string): Promise<
     settings, routerSettings, ...(bridge.routerPortOverridden ? { routerPortOverridden: true } : {}), desktopAvailable: Boolean(desktop),
     cliAvailable: Boolean(process.versions.electron && cli && await exists(cli)), profiles: await listProfiles(resolveDshHome()), checks,
     ...(lastStart ? { lastStart } : {}),
+    ...(connectorState ? { connector: connectorState } : {}),
     ...(aapEndpoint ? {
       aap: {
         protocolVersion: aapEndpoint.protocolVersion,
@@ -62,7 +70,7 @@ export async function managementState(bridge: AcpBridge, home: string): Promise<
     } : {}),
   }
 }
-export function installManagement(ctx: Context, bridge: AcpBridge, home: string, started: Promise<void>): void {
+export function installManagement(ctx: Context, bridge: AcpBridge, home: string, started: Promise<void>, connector?: ConnectorSupervisor): void {
   let saves: Promise<unknown> = Promise.resolve()
   ctx.inject(['connection'], inner => {
     const streams = new Set<() => void>()
@@ -114,11 +122,53 @@ export function installManagement(ctx: Context, bridge: AcpBridge, home: string,
           // The first diagnostics request can arrive while the launcher is still being written.
           await started
           if (request.method === 'POST') {
-            const body = await request.json() as { action?: unknown; settings?: unknown; routerSettings?: unknown }
+            const body = await request.json() as {
+              action?: unknown
+              settings?: unknown
+              routerSettings?: unknown
+              enabled?: unknown
+              serverUrl?: unknown
+              mode?: unknown
+              unbind?: unknown
+              pairingId?: unknown
+              decision?: unknown
+              sasCode?: unknown
+            }
+            const requireConnector = () => {
+              if (!connector) throw new Error('Connector supervisor is not available')
+              return connector
+            }
             const operation = saves.then(async () => {
               if (body.action === 'repair') await bridge.repairLauncher()
               else if (body.action === 'saveRouter') await writeRouterSettings(home, body.routerSettings)
-              else if (body.action === 'save') {
+              else if (body.action === 'connectorToggle') {
+                if (typeof body.enabled !== 'boolean') throw new Error('Invalid connector enabled flag')
+                await requireConnector().setEnabled(body.enabled)
+              } else if (body.action === 'connectorStart') {
+                await requireConnector().start()
+              } else if (body.action === 'connectorLoginStart') {
+                if (body.serverUrl !== undefined && typeof body.serverUrl !== 'string') throw new Error('Invalid server URL')
+                await requireConnector().loginStart(body.serverUrl)
+              } else if (body.action === 'connectorLoginPoll') {
+                await requireConnector().loginPoll()
+              } else if (body.action === 'connectorLoginCancel') {
+                await requireConnector().loginCancel()
+              } else if (body.action === 'connectorOnline') {
+                const mode = body.mode === undefined ? undefined
+                  : (body.mode === 'encrypted' || body.mode === 'normal' ? body.mode : (() => { throw new Error('Invalid device mode') })())
+                await requireConnector().goOnline(mode)
+              } else if (body.action === 'connectorOffline') {
+                await requireConnector().goOffline()
+              } else if (body.action === 'connectorLogout') {
+                await requireConnector().logout(Boolean(body.unbind))
+              } else if (body.action === 'connectorResolvePairing') {
+                if (typeof body.pairingId !== 'string' || !body.pairingId) throw new Error('Invalid pairing ID')
+                if (body.decision !== 'allow' && body.decision !== 'approve' && body.decision !== 'reject') {
+                  throw new Error('Invalid pairing decision')
+                }
+                if (body.sasCode !== undefined && typeof body.sasCode !== 'string') throw new Error('Invalid SAS code')
+                await requireConnector().resolvePairing(body.pairingId, body.decision, body.sasCode)
+              } else if (body.action === 'save') {
                 const settings = parseStartup(body.settings)
                 const state = await managementState(bridge, home)
                 if (settings.defaultApp && !state.applications?.some(app => app.id === settings.defaultApp)) {
@@ -150,7 +200,7 @@ export function installManagement(ctx: Context, bridge: AcpBridge, home: string,
             saves = operation.catch(() => {})
             await operation
           }
-          return Response.json(await managementState(bridge, home), { headers })
+          return Response.json(await managementState(bridge, home, connector), { headers })
         } catch (error) {
           return Response.json({ error: error instanceof Error ? error.message : 'ACP management failed' }, { status: 400, headers })
         }

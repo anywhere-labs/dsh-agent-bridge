@@ -141,3 +141,24 @@ test('owner-only connection stream pushes client and session changes and closes 
     await host.close()
   }
 })
+
+test('management exposes connector state and persists connectorToggle cleanly', { timeout: 60_000 }, async () => {
+  const host = await startHost()
+  try {
+    const handler = host.ctx.connection.createSharedFetchHandler('/api')
+    const request = (body?: object) => handler.fetch(new Request(`http://localhost${MANAGEMENT_PATH}`, body
+      ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}), interactionPeer(host.ctx.connection))
+
+    const initialRes = await request()
+    assert.equal(initialRes.status, 200)
+    const initialState = await initialRes.json() as ManagementState
+    assert.equal(initialState.connector?.ownership, 'disabled')
+    assert.equal(initialState.connector?.settings.enabled, true)
+
+    const toggleOffRes = await request({ action: 'connectorToggle', enabled: false })
+    assert.equal(toggleOffRes.status, 200)
+    const afterToggleOff = await toggleOffRes.json() as ManagementState
+    assert.equal(afterToggleOff.connector?.ownership, 'disabled')
+    assert.equal(afterToggleOff.connector?.settings.enabled, false)
+  } finally { await host.close() }
+})

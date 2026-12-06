@@ -3,4 +3,5 @@ lib/
 coverage/
 *.tgz
 !vendor/aap/*.tgz
+!vendor/connector/*.tgz
 .DS_Store

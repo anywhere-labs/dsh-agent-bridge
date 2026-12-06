@@ -41,6 +41,7 @@
       "default": "./lib/panel.js"
     },
     "./stdio": "./lib/stdio.js",
+    "./connector": "./lib/connector.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./icon": "./icon.svg",
     "./locale/*.json": "./locale/*.json",
@@ -98,11 +99,15 @@
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "1.4.0",
+    "@anthropic-ai/claude-agent-sdk": "0.3.336",
+    "@xterm/addon-serialize": "^0.14.0",
+    "@xterm/headless": "^6.0.0",
     "meshcall": "0.5.0",
     "ws": "^8.18.0",
     "zod": "^4.1.0"
   },
   "devDependencies": {
+    "@anywhere-labs/aa-connector-v3": "file:./vendor/connector/anywhere-labs-aa-connector-v3-3.0.0-alpha.1.tgz",
     "@anywhere-labs/aap": "file:./vendor/aap/anywhere-labs-aap-0.1.0.tgz",
     "@deepseek-ai/cordis": "4.2.0-alpha.3",
     "@deepseek-ai/cordis-plugin-group": "1.2.0-alpha.3",

@@ -9,7 +9,10 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
 import type {} from '@deepseek-ai/dsh-workspace'
 import z from '@deepseek-ai/schemastery'
+import { fileURLToPath } from 'node:url'
 import { AcpBridge } from './bridge.js'
+import { defaultConnectorDataDir } from './connector-settings.js'
+import { ConnectorSupervisor } from './connector-supervisor.js'
 import { fromCordis } from './host/log.js'
 import { installManagement } from './management.js'
 import { defaultHome } from './paths.js'
@@ -23,11 +26,17 @@ export interface Config {
   home?: string
   /** Loopback port for the local MeshCall Router on 127.0.0.1 (`0` = automatic ephemeral port). */
   routerPort?: number
+  /** Data directory for the embedded `connector-v3` runtime; defaults to `~/.agents-anywhere/connector-v3`. */
+  connectorDataDir?: string
+  /** Whether to automatically start or attach to `connector-v3` on plugin activation (defaults to `true`). */
+  connectorAutoStart?: boolean
 }
 
 export const Config: z<Config> = z.object({
   home: z.string().description('ACP/AAP 端点记录、Router 凭据与启动脚本所在目录，留空使用 ~/.agents-anywhere/dsh-agent-bridge'),
   routerPort: z.number().min(0).max(65535).step(1).default(0).description('本机 MeshCall Router 监听端口（仅绑定 127.0.0.1，0 为随机端口）'),
+  connectorDataDir: z.string().description('Agents Anywhere Connector 数据目录，留空使用 ~/.agents-anywhere/connector-v3'),
+  connectorAutoStart: z.boolean().default(true).description('启用插件时自动启动或复用本机 Agents Anywhere Connector（桌面端运行时自动让渡）'),
 })
 
 function envRouterPort(): number | undefined {
@@ -67,15 +76,27 @@ export function apply(ctx: Context, config: Config): void {
   const home = config.home || defaultHome()
   const routerPort = envRouterPort() ?? (config.routerPort && config.routerPort > 0 ? config.routerPort : undefined)
   const bridge = new AcpBridge(ctx, { home, ...(routerPort !== undefined ? { routerPort } : {}) }, log)
+  const connector = new ConnectorSupervisor({
+    dataDir: config.connectorDataDir || defaultConnectorDataDir(),
+    bridgeHome: home,
+    entryPath: fileURLToPath(new URL('./connector.js', import.meta.url)),
+    autoRecover: config.connectorAutoStart !== false,
+    log,
+  })
   const active = rootOf(ctx).fiber.state
-  const started = bridge.start().catch(error => log.error('agent-bridge: bridge endpoint failed to start', error))
-  installManagement(ctx, bridge, home, started)
+  const bridgeStarted = bridge.start().catch(error => log.error('agent-bridge: bridge endpoint failed to start', error))
+  const started = bridgeStarted.then(async () => {
+    if (config.connectorAutoStart !== false) {
+      await connector.start().catch(error => log.warn('agent-bridge: connector startup failed', error))
+    }
+  })
+  installManagement(ctx, bridge, home, bridgeStarted, connector)
   ctx.effect(() => {
     return async () => {
       // Read before anything is awaited: the enclosing scopes are what tells the two apart.
       const alone = unloadedAlone(ctx, active)
       await started
-      await bridge.close()
+      await Promise.allSettled([connector.close(), bridge.close()])
       // A DSH that stops keeps the launcher, to be started again by the next editor.
       if (alone) await bridge.withdrawLauncher().catch(error => log.warn('agent-bridge: could not withdraw the launcher', error))
     }

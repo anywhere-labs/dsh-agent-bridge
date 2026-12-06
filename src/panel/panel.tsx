@@ -14,6 +14,7 @@ import { cua, detail, field } from './official-styles.js'
 import { CONNECTIONS_PATH, type ConnectionState, type ManagementState, type StartupSettings } from '../management-contract.js'
 import { callManagement, ManagementError, managementErrorText, readManagementWhenReady } from './management-client.js'
 import { latestConnectionState, watchConnections, type LiveStatus } from './connections.js'
+import { ConnectorSection } from './connector-section.js'
 
 type Translate = (zh: string, en: string) => string
 /** Each action marks only its own control busy. */
@@ -21,7 +22,10 @@ type Action = 'check' | 'save' | 'saveRouter' | 'repair' | 'preference' | 'appli
 
 const applicationIcons = { next: nextIcon, beta: betaIcon, official: officialIcon, other: undefined }
 
-const CHECK_LABELS: Record<string, string> = { Launcher: '启动脚本', Plugin: '插件文件', Runtime: '运行环境', 'Startup settings': '启动设置', 'Router settings': '监听端口设置' }
+const CHECK_LABELS: Record<string, string> = {
+  Launcher: '启动脚本', Plugin: '插件文件', Runtime: '运行环境',
+  'Startup settings': '启动设置', 'Router settings': '监听端口设置', 'Connector settings': 'Connector 设置',
+}
 
 function validPortInput(text: string): { valid: boolean; port: number } {
   const trimmed = text.trim()
@@ -188,6 +192,7 @@ export function Panel({ language }: { language: string }) {
   const healthy = connections.ready && failedChecks.length === 0
   const autoStartEnabled = pendingEnabled ?? state.settings.enabled
   const toggleLabel = t('自动启动 DSH', 'Automatically start DSH')
+  const connector = state.connector
   return <div className={detail.installedPanel}>
     <section className={detail.detailSection} aria-label={t('连接', 'Connection')}>
       <div className={detail.sectionHead}>
@@ -245,6 +250,7 @@ export function Panel({ language }: { language: string }) {
           onEdit={setRouterPortText} />
       </SettingsForm>
     </section>}
+    {connector && <ConnectorSection connector={connector} language={language} disabled={managing} onState={setState} />}
     <section className={detail.detailSection} aria-label={t('首选项', 'Preferences')}>
       <div className={detail.sectionHead}><h4 className={detail.sectionTitle}>{t('首选项', 'Preferences')}</h4></div>
       <div className={field.field}>
