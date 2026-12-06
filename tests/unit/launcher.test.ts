@@ -9,7 +9,7 @@ import type { EndpointRecord } from '../../src/endpoint.js'
 import { launchInfo, launcherScript, launcherSuccession, type LauncherTarget } from '../../src/launcher.js'
 
 test('the launch description lets programs that cannot run the script start the bridge themselves', () => {
-  // Windows programs that start processes without a shell cannot run `dsh-acp.cmd`.
+  // Windows programs that start processes without a shell cannot run `dsh-agent-bridge.cmd`.
   assert.deepEqual(launchInfo({ runtime: 'C:\\Program Files\\DSH NEXT\\DSH NEXT.exe', electron: true, script: 'C:\\p\\lib\\stdio.js' }),
     { version: 1, command: 'C:\\Program Files\\DSH NEXT\\DSH NEXT.exe', args: ['C:\\p\\lib\\stdio.js'], env: { ELECTRON_RUN_AS_NODE: '1' } })
   assert.deepEqual(launchInfo({ runtime: 'node', electron: false, script: '/p/lib/stdio.js' }),
@@ -24,7 +24,7 @@ test('the launcher names a missing plugin or DSH instead of failing inside the r
   const directory = mkdtempSync(join(tmpdir(), 'dsh-acp-launcher-'))
   try {
     const script = join(directory, 'stdio.js')
-    const launcher = join(directory, 'dsh-acp')
+    const launcher = join(directory, 'dsh-agent-bridge')
     const run = (target: LauncherTarget) => {
       writeFileSync(launcher, launcherScript(target), { mode: 0o700 })
       return spawnSync('/bin/sh', [launcher, '--check', 'a b'], { encoding: 'utf8' })
@@ -65,8 +65,20 @@ test('the Windows launcher checks both paths and reads its messages as UTF-8', (
 })
 
 function record(instanceId: string, launcher?: LauncherTarget): EndpointRecord {
-  return { version: 1, protocol: 'meshcall', service: RPC_SERVICE, instanceId, pid: 1, startedAt: '2026-11-19T00:00:00.000Z',
-    endpoint: { unixPath: `/s/${instanceId}.sock` }, token: 't'.repeat(43), bridgeVersion: '1.0.0', ...(launcher ? { launcher } : {}) }
+  return {
+    v: 1,
+    protocol: 'meshcall',
+    instance_id: instanceId,
+    pid: 1,
+    started_at: '2026-11-19T00:00:00.000Z',
+    router_url: 'ws://127.0.0.1:40000',
+    http_url: 'http://127.0.0.1:40000',
+    token: 't'.repeat(43),
+    services: ['aap.v1.Agents', 'aap.v1.Sessions', RPC_SERVICE],
+    aap_protocol_version: '0.1',
+    bridge_version: '1.0.0',
+    ...(launcher ? { launcher } : {}),
+  }
 }
 
 test('a plugin that unloads hands its launcher to another running DSH serving the plugin, or removes it', () => {

@@ -15,7 +15,7 @@ import { existsSync } from 'node:fs'
 import { chmod, mkdir, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, posix, win32 } from 'node:path'
 import type { EndpointRecord } from './endpoint.js'
-import { endpointsDirectory, launchInfoPath, launcherPath, socketsDirectory } from './paths.js'
+import { endpointsDirectory, launchInfoPath, launcherPath, routerAuthDirectory } from './paths.js'
 
 export interface LauncherTarget {
   /** Executable that runs JavaScript: Node.js, or Electron in Node mode. */
@@ -29,8 +29,8 @@ export interface LauncherTarget {
 }
 
 /**
- * `bin/dsh-acp.json`: what the launcher runs, for programs that start the bridge themselves. Windows programs
- * that start processes without a shell cannot run `dsh-acp.cmd`; they run `command` with `args` (then their
+ * `bin/dsh-agent-bridge.json`: what the launcher runs, for programs that start the bridge themselves. Windows programs
+ * that start processes without a shell cannot run `dsh-agent-bridge.cmd`; they run `command` with `args` (then their
  * own arguments) and `env` added to their environment. It follows the launcher: written, kept, handed over
  * and removed with it. Later versions only add fields.
  */
@@ -168,7 +168,7 @@ export async function withdrawLauncher(home: string, own: LauncherTarget, others
     await rm(path, { force: true })
     await rm(launchInfoPath(home), { force: true })
     // rmdir removes only empty directories: anything another instance keeps there stays, the home last.
-    for (const directory of [dirname(path), endpointsDirectory(home), socketsDirectory(home), home]) {
+    for (const directory of [dirname(path), endpointsDirectory(home), routerAuthDirectory(home), home]) {
       await rmdir(directory).catch(() => undefined)
     }
   }

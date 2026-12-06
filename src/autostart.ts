@@ -121,11 +121,11 @@ const EXPLORER_START = [
   "$configured = [Environment]::GetEnvironmentVariable('DSH_HOME', 'User')",
   "if ([string]::IsNullOrWhiteSpace($configured)) { $configured = [Environment]::GetEnvironmentVariable('DSH_HOME', 'Machine') }",
   "if ([string]::IsNullOrWhiteSpace($configured)) { $configured = Join-Path $env:USERPROFILE '.dsh' } elseif ($configured -eq '~') { $configured = $env:USERPROFILE } elseif ($configured.StartsWith('~/') -or $configured.StartsWith('~\\')) { $configured = Join-Path $env:USERPROFILE $configured.Substring(2) }",
-  "if ([IO.Path]::GetFullPath($configured).TrimEnd('\\') -ne [IO.Path]::GetFullPath($env:DSH_ACP_START_HOME).TrimEnd('\\')) { exit 3 }",
+  "if ([IO.Path]::GetFullPath($configured).TrimEnd('\\') -ne [IO.Path]::GetFullPath($env:DSH_BRIDGE_START_HOME).TrimEnd('\\')) { exit 3 }",
   '$hwnd = 0',
   '$desktop = (New-Object -ComObject Shell.Application).Windows().FindWindowSW(0, $null, 8, [ref]$hwnd, 1)',
   'if ($null -eq $desktop) { exit 4 }',
-  "$desktop.Document.Application.ShellExecute($env:DSH_ACP_START_FILE, '', $env:DSH_ACP_START_DIRECTORY, 'open', 0)",
+  "$desktop.Document.Application.ShellExecute($env:DSH_BRIDGE_START_FILE, '', $env:DSH_BRIDGE_START_DIRECTORY, 'open', 0)",
   "[Console]::Out.WriteLine('started')",
 ].join('; ')
 
@@ -157,7 +157,7 @@ export async function startDesktop(launch: DesktopLaunch, options: StartOptions 
 async function startHidden(file: string, dshHome: string, options: StartOptions): Promise<string | undefined> {
   const result = await (options.powershell ?? runPowerShell)(EXPLORER_START, {
     ...launchEnvironment(options.env ?? process.env),
-    DSH_ACP_START_FILE: file, DSH_ACP_START_DIRECTORY: win32.dirname(file), DSH_ACP_START_HOME: dshHome,
+    DSH_BRIDGE_START_FILE: file, DSH_BRIDGE_START_DIRECTORY: win32.dirname(file), DSH_BRIDGE_START_HOME: dshHome,
   })
   if (result.code === 0 && /^started\r?$/mu.test(result.stdout)) return undefined
   if (result.code === 3) return `资源管理器给新进程的数据目录不是 ${dshHome}`

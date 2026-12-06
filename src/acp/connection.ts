@@ -101,7 +101,7 @@ export class AcpConnection implements AcpClient {
   /** Serve until the stream ends; every session this connection followed is released afterwards. */
   async serve(stream: Stream): Promise<void> {
     const guard = <T>(operation: () => Promise<T>) => operation().catch((error: unknown) => { throw toRequestError(error) })
-    const app = acpAgent({ name: 'agents-anywhere-dsh-acp' })
+    const app = acpAgent({ name: 'agents-anywhere-dsh-agent-bridge' })
       .onRequest(methods.agent.initialize, ({ params }) => guard(async () => this.initialize(params.clientCapabilities, params.clientInfo)))
       .onRequest(methods.agent.authenticate, async () => ({}))
       .onRequest(methods.agent.session.new, ({ params }) => guard(() => this.newSession(params.cwd, params.mcpServers)))
@@ -224,7 +224,8 @@ export class AcpConnection implements AcpClient {
       else {
         // The draft permits retitling a listed session without loading it on this connection.
         const { items } = await this.host.controller.list({}, signal)
-        if (!items.some(item => item.sessionId === id && this.listable(item))) throw RequestError.resourceNotFound(id)
+        const workspaceSessions = new Set<string>(this.host.workspaces.list().flatMap(workspace => workspace.sessionIds))
+        if (!items.some(item => item.sessionId === id && this.listable(item, workspaceSessions))) throw RequestError.resourceNotFound(id)
       }
       this.ensureOpen()
       signal.throwIfAborted()
@@ -237,9 +238,11 @@ export class AcpConnection implements AcpClient {
     }
   }
 
-  private listable(item: SessionSummary): boolean {
+  private listable(item: SessionSummary, workspaceSessions: ReadonlySet<string>): boolean {
     return item.origin !== 'subagent' && item.parentSessionId === undefined && !item.blank
-      && typeof item.cwd === 'string' && !this.host.workspaces.archivedSessionIds.includes(item.sessionId)
+      && typeof item.cwd === 'string'
+      && !this.host.workspaces.archivedSessionIds.includes(item.sessionId)
+      && workspaceSessions.has(item.sessionId)
   }
 
   private async closeSession(id: string): Promise<void> {
@@ -296,7 +299,8 @@ export class AcpConnection implements AcpClient {
     }
     const offset = decodeCursor(cursor)
     const { items } = await this.host.controller.list({}, signal)
-    const candidates = items.filter(item => this.listable(item))
+    const workspaceSessions = new Set<string>(this.host.workspaces.list().flatMap(workspace => workspace.sessionIds))
+    const candidates = items.filter(item => this.listable(item, workspaceSessions))
     // DSH keeps each session's directory as it was opened, links and all: compare both sides resolved.
     const resolved = new Map<string, Promise<string>>()
     const directoryOf = (path: string) => {

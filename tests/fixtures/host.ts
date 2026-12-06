@@ -53,13 +53,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
-import { MeshCallClient } from 'meshcall'
+import { Mesh, Router } from 'meshcall'
 import { readRecords, type EndpointRecord } from '../../src/endpoint.js'
 import { launcherScript } from '../../src/launcher.js'
-import { launcherPath } from '../../src/paths.js'
+import { launcherPath, RPC_SERVICE } from '../../src/paths.js'
 import { interactionPeer } from '../../src/host/interaction-stream.js'
 import type * as BridgePlugin from '../../src/index.js'
-import { RPC_SERVICE, TOKEN_METADATA } from '../../src/paths.js'
 
 /** No shell tools are registered here; any shell execution is a test failure. */
 class UnusedShell extends Shell {
@@ -231,15 +230,20 @@ async function mountRemoteAccess(ctx: Context): Promise<void> {
 export async function ready(acpHome: string, existing: ReadonlySet<string> = new Set()): Promise<EndpointRecord> {
   const deadline = Date.now() + 15_000
   for (;;) {
-    const stored = (await readRecords(acpHome)).find(item => !existing.has(item.record.instanceId))
+    const stored = (await readRecords(acpHome)).find(item => !existing.has(item.record.instance_id))
     if (stored) {
-      const client = new MeshCallClient(stored.record.endpoint, undefined, { retry: false })
+      let mesh: Mesh | undefined
       try {
-        const info = await client.unary<object, { interactions?: { approvals?: boolean, questions?: boolean } }>(RPC_SERVICE, 'info', {},
-          { metadata: { [TOKEN_METADATA]: stored.record.token }, timeoutMs: 2_000 })
+        mesh = await Mesh.connect(new Router(stored.record.router_url), { token: stored.record.token, retry: false })
+        const info = await mesh.unary<object, { interactions?: { approvals?: boolean, questions?: boolean } }>(
+          RPC_SERVICE,
+          'info',
+          {},
+          { instance: stored.record.instance_id, timeoutMs: 2_000 },
+        )
         if (info.interactions?.approvals && info.interactions.questions && stored.record.launcher
           && await readFile(launcherPath(acpHome), 'utf8') === launcherScript(stored.record.launcher)) return stored.record
-      } catch { /* not serving yet */ } finally { await client.close() }
+      } catch { /* not serving yet */ } finally { await mesh?.close().catch(() => undefined) }
     }
     if (Date.now() > deadline) throw new Error('The ACP endpoint did not become ready')
     await delay(20)
@@ -268,10 +272,10 @@ export interface BridgeInfo { connections: number, followed: number, interaction
 export async function bridgeInfo(acpHome: string): Promise<BridgeInfo> {
   const [stored] = await readRecords(acpHome)
   if (!stored) throw new Error('No endpoint record')
-  const client = new MeshCallClient(stored.record.endpoint, undefined, { retry: false })
+  const mesh = await Mesh.connect(new Router(stored.record.router_url), { token: stored.record.token, retry: false })
   try {
-    return await client.unary<object, BridgeInfo>(RPC_SERVICE, 'info', {}, { metadata: { [TOKEN_METADATA]: stored.record.token }, timeoutMs: 5_000 })
-  } finally { await client.close() }
+    return await mesh.unary<object, BridgeInfo>(RPC_SERVICE, 'info', {}, { instance: stored.record.instance_id, timeoutMs: 5_000 })
+  } finally { await mesh.close() }
 }
 
 /**
@@ -322,10 +326,8 @@ export interface HostOptions {
   acpHome?: string
   /** Default agent preset id, or `null` to configure no deployment default. */
   defaultPreset?: string | null
-  /** Enable local loopback AAP WebSocket & HTTP+SSE transports (default: false). */
-  aapLocalHttp?: boolean
-  /** Loopback port for local AAP WebSocket & HTTP+SSE transports (`0` = random). */
-  aapLocalPort?: number
+  /** Loopback port for the local MeshCall Router (`0` = random). */
+  routerPort?: number
 }
 
 export async function startHost(options: HostOptions = {}): Promise<Host> {
@@ -425,11 +427,10 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
     await options.prepare?.(acpHome)
     // The built package, as DSH loads it; typed from the source so type checks run before the build.
     const plugin = await import(new URL('../../lib/index.js', import.meta.url).href) as typeof BridgePlugin
-    const existing = new Set((await readRecords(acpHome)).map(item => item.record.instanceId))
+    const existing = new Set((await readRecords(acpHome)).map(item => item.record.instance_id))
     const bridge = ctx.plugin(plugin, {
       home: acpHome,
-      ...(options.aapLocalHttp !== undefined ? { aapLocalHttp: options.aapLocalHttp } : {}),
-      ...(options.aapLocalPort !== undefined ? { aapLocalPort: options.aapLocalPort } : {}),
+      ...(options.routerPort !== undefined ? { routerPort: options.routerPort } : {}),
     })
     await bridge.await()
     await ready(acpHome, existing)

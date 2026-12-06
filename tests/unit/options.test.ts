@@ -8,8 +8,8 @@ import { carriedEffort, configOptions, findModel, modelValue, switchValue } from
 import { DshHost } from '../../src/host/dsh-host.js'
 import { silentLog } from '../../src/host/log.js'
 import { launcherScript } from '../../src/launcher.js'
-import { endpointProof, parseRecord, validProof } from '../../src/endpoint.js'
-import { homeSocket, pipeEndpoint, RPC_SERVICE } from '../../src/paths.js'
+import { parseRecord } from '../../src/endpoint.js'
+import { defaultHome, launcherPath, routerAuthPath, RPC_SERVICE } from '../../src/paths.js'
 
 const catalog = {
   default: { provider: 'deepseek', model: 'v4' },
@@ -92,31 +92,34 @@ test('launchers quote paths and set Electron node mode only when needed', () => 
   assert.match(windows, /"C:\\Program Files\\DSH\\DSH\.exe" "C:\\Users\\a%%b\\stdio\.js" %\*/u)
 })
 
-test('endpoint records are validated and endpoints fit platform limits', () => {
-  const record = { version: 1, protocol: 'meshcall', service: RPC_SERVICE, instanceId: 'abc', pid: 42, startedAt: '2026-11-17T00:00:00.000Z',
-    endpoint: { unixPath: '/h/s.sock' }, token: 't'.repeat(43), bridgeVersion: '1.0.0' }
-  assert.equal(parseRecord(JSON.stringify(record))?.instanceId, 'abc')
+test('endpoint discovery records and bridge paths are validated cleanly', () => {
+  const record = {
+    v: 1,
+    protocol: 'meshcall',
+    instance_id: 'abc',
+    pid: 42,
+    started_at: '2026-11-17T00:00:00.000Z',
+    router_url: 'ws://127.0.0.1:43210',
+    http_url: 'http://127.0.0.1:43210',
+    token: 't'.repeat(43),
+    services: ['aap.v1.Agents', 'aap.v1.Sessions', RPC_SERVICE],
+    aap_protocol_version: '0.1',
+    bridge_version: '1.0.0',
+  }
+  assert.equal(parseRecord(JSON.stringify(record))?.instance_id, 'abc')
   assert.equal(parseRecord(JSON.stringify({ ...record, token: 'short' })), undefined)
-  assert.equal(parseRecord(JSON.stringify({ ...record, service: 'other' })), undefined)
+  assert.equal(parseRecord(JSON.stringify({ ...record, router_url: 'http://127.0.0.1:43210' })), undefined)
   assert.equal(parseRecord(JSON.stringify({ ...record, pid: -1 })), undefined)
   assert.equal(parseRecord('not json'), undefined)
   const launcher = { runtime: '/Applications/D.app/Contents/MacOS/D', electron: true, script: '/p/lib/stdio.js' }
   assert.deepEqual(parseRecord(JSON.stringify({ ...record, launcher }))?.launcher, launcher, 'a record says what its launcher runs')
   const malformed = parseRecord(JSON.stringify({ ...record, launcher: { runtime: '/x', electron: 'yes', script: '/p/lib/stdio.js' } }))
-  assert.equal(malformed?.instanceId, 'abc', 'a malformed optional field does not cost the record')
+  assert.equal(malformed?.instance_id, 'abc', 'a malformed optional field does not cost the record')
   assert.equal(malformed !== undefined && 'launcher' in malformed, false)
-  const id = '0123456789abcdef-0123-4567-89ab-cdef01234567'
-  assert.equal(homeSocket('/home/me/.agents-anywhere/dsh-acp', id), '/home/me/.agents-anywhere/dsh-acp/sockets/0123456789abcdef.sock')
-  assert.equal(homeSocket(`/home/${'x'.repeat(120)}`, id), undefined, 'a path past sockaddr_un moves to a fresh temporary directory')
-  assert.deepEqual(pipeEndpoint(id), { pipe: '\\\\.\\pipe\\agents-anywhere-dsh-acp-0123456789abcdef' })
-})
-
-test('an endpoint proves it holds the token without seeing it sent', () => {
-  const proof = endpointProof('token-a'.repeat(8), 'nonce-123456789012')
-  assert.equal(validProof('token-a'.repeat(8), 'nonce-123456789012', proof), true)
-  assert.equal(validProof('token-b'.repeat(8), 'nonce-123456789012', proof), false, 'another token')
-  assert.equal(validProof('token-a'.repeat(8), 'nonce-other-12345678', proof), false, 'a replayed answer')
-  assert.equal(validProof('token-a'.repeat(8), 'nonce-123456789012', 42), false)
+  assert.match(defaultHome(), /[/\\]\.agents-anywhere[/\\]dsh-agent-bridge$/u)
+  assert.equal(routerAuthPath('/home/me/.agents-anywhere/dsh-agent-bridge', 'abc'), '/home/me/.agents-anywhere/dsh-agent-bridge/router-auth/abc.json')
+  assert.equal(launcherPath('/home/me/.agents-anywhere/dsh-agent-bridge', 'darwin'), '/home/me/.agents-anywhere/dsh-agent-bridge/bin/dsh-agent-bridge')
+  assert.equal(launcherPath('/home/me/.agents-anywhere/dsh-agent-bridge', 'win32'), '/home/me/.agents-anywhere/dsh-agent-bridge/bin/dsh-agent-bridge.cmd')
 })
 
 test('DeepSeek routes hide off reasoning effort unless it is the default or already active', () => {

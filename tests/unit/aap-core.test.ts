@@ -15,6 +15,7 @@ import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { buildAgentCapabilities, buildSessionCapabilities } from '../../src/aap/capabilities.js'
+import { completeLeadingTurnWindow, startsWithTurnBoundary } from '../../src/aap/history-window.js'
 import { buildCommands, buildSelections, resolveDraftState } from '../../src/aap/selections.js'
 import { DshSessionTrack } from '../../src/aap/session-track.js'
 import { DshTimelineProjector, dshBlocksToAapParts, dshInboxToQueued, dshTodosToChecklist } from '../../src/aap/timeline.js'
@@ -184,8 +185,15 @@ test('DshTimelineProjector maps attachments as path references without base64 an
   ])
 
   const queued = dshInboxToQueued('sess-1', {
-    'next-step': [],
-    'next-turn': [{ id: 'q-1', source: { rpcId: 'cmsg-q1' }, content: [{ type: 'text', text: '排队消息' }], time: 1_700_000_000_000 }],
+    'next-step': [
+      { id: 'ctx-approval', source: { kind: 'user-approval' }, content: [{ type: 'text', text: 'The user changed the approval policy from "never ask the user for approval" to "ask the user for approval".' }], time: 1_700_000_000_000 },
+      { id: 'ctx-instr', source: { kind: 'agent-instructions' }, content: [{ type: 'text', text: 'instructions updated' }], time: 1_700_000_000_001 },
+      { id: 'steer-1', source: { kind: 'user', rpcId: 'cmsg-steer' }, content: [{ type: 'text', text: '半途插入' }], time: 1_700_000_000_002 },
+    ],
+    'next-turn': [
+      { id: 'ctx-rolled-back', source: { kind: 'user-approval' }, content: [{ type: 'text', text: 'The user changed the approval policy' }], time: 1_700_000_000_003 },
+      { id: 'q-1', source: { kind: 'user', rpcId: 'cmsg-q1' }, content: [{ type: 'text', text: '排队消息' }], time: 1_700_000_000_004 },
+    ],
   })
   assert.equal(queued.length, 1)
   assert.equal(queued[0]!.id, 'q-1')
@@ -344,6 +352,8 @@ test('DshSessionTrack preserves session.updated_at during initial hydration and 
       },
     },
     live: () => undefined,
+    presentCall: () => undefined,
+    presentResult: () => undefined,
     resolveAttachmentPath: () => undefined,
     workspaces: { archivedSessionIds: [] },
   } as unknown as DshHost
@@ -373,4 +383,384 @@ test('DshSessionTrack preserves session.updated_at during initial hydration and 
   } finally {
     track.close()
   }
+})
+
+test('DshTimelineProjector formats SearchResultView/GenericResultView/ReadResultView, replaces tool title, and keeps DiffCallView diffs', () => {
+  const projector = new DshTimelineProjector('sess-views', {
+    presentCall: (name) => {
+      if (name === 'grep') return { card: 'generic', title: 'Searching files', kind: 'search' }
+      if (name === 'edit') {
+        return {
+          card: 'diff',
+          title: 'Editing app.ts',
+          diffs: [{ path: '/tmp/app.ts', oldText: 'old()', newText: 'new()' }],
+        }
+      }
+      if (name === 'read') return { card: 'generic', title: 'Reading README', kind: 'read' }
+      return undefined
+    },
+    presentResult: (name) => {
+      if (name === 'grep') {
+        return {
+          card: 'search',
+          shape: 'matches',
+          title: 'Found 2 matches',
+          files: [{ path: 'src/a.ts', matches: [{ lineNumber: 12, line: 'const x = 1' }] }],
+          truncated: true,
+          total: 2,
+        }
+      }
+      if (name === 'edit') {
+        return { card: 'generic', title: 'Edited app.ts', content: [{ type: 'text', text: 'Updated 1 file' }] }
+      }
+      if (name === 'read') {
+        return {
+          card: 'read',
+          path: '/tmp/README.md',
+          offset: 1,
+          lines: [],
+          totalLines: 1,
+          content: [{ type: 'text', text: '# Hello' }],
+        }
+      }
+      return undefined
+    },
+  })
+
+  const ev = (seq: number, type: string, data: SessionWireEvent['data']): SessionWireEvent => ({
+    seq, type, time: 1_700_000_000_000 + seq * 100, data,
+  })
+
+  projector.applyEvent(ev(1, 'turn/start', { turn: 1 }))
+  projector.applyEvent(ev(2, 'tool/call', { turn: 1, callId: 'c-edit', name: 'edit', arguments: '{}' }))
+  const pendingEdit = projector.getTurnsSorted()[0]!.items.find(i => i.id === 'tool:c-edit')
+  assert.ok(pendingEdit?.type === 'tool')
+  assert.deepEqual(pendingEdit.diffs, [{ path: '/tmp/app.ts', old_text: 'old()', new_text: 'new()' }])
+
+  projector.applyEvent(ev(3, 'tool/result', { turn: 1, message: { toolCallId: 'c-edit', isError: false, content: [{ type: 'text', text: 'raw' }] } }))
+  projector.applyEvent(ev(4, 'tool/call', { turn: 1, callId: 'c-grep', name: 'grep', arguments: '{}' }))
+  projector.applyEvent(ev(5, 'tool/result', { turn: 1, message: { toolCallId: 'c-grep', isError: false, content: [{ type: 'text', text: 'raw grep' }] } }))
+  projector.applyEvent(ev(6, 'tool/call', { turn: 1, callId: 'c-read', name: 'read', arguments: '{}' }))
+  projector.applyEvent(ev(7, 'tool/result', { turn: 1, message: { toolCallId: 'c-read', isError: false, content: [{ type: 'text', text: 'raw read' }] } }))
+  projector.applyEvent(ev(8, 'turn/end', { turn: 1, reason: { kind: 'completed' } }))
+
+  const items = projector.getTurnsSorted()[0]!.items
+  const editItem = items.find(i => i.id === 'tool:c-edit')
+  const grepItem = items.find(i => i.id === 'tool:c-grep')
+  const readItem = items.find(i => i.id === 'tool:c-read')
+  assert.ok(editItem?.type === 'tool' && grepItem?.type === 'tool' && readItem?.type === 'tool')
+
+  assert.equal(editItem.title, 'Edited app.ts')
+  assert.equal(editItem.output, 'Updated 1 file')
+  assert.deepEqual(editItem.diffs, [{ path: '/tmp/app.ts', old_text: 'old()', new_text: 'new()' }])
+
+  assert.equal(grepItem.title, 'Found 2 matches')
+  assert.equal(grepItem.output, 'src/a.ts:12: const x = 1\n…（共 2 项，只列出一部分）')
+
+  assert.equal(readItem.title, 'Reading README')
+  assert.equal(readItem.output, '# Hello')
+})
+
+test('DshTimelineProjector assigns dense 0-based per-turn item.seq even at high DSH event.seq and keeps global turn*10000+item monotonic', () => {
+  const projector = new DshTimelineProjector('sess-dense-seq')
+  const ev = (seq: number, type: string, data: SessionWireEvent['data']): SessionWireEvent => ({
+    seq, type, time: 1_700_000_000_000 + seq * 100, data,
+  })
+
+  // Turn 1 with high DSH journal event.seq values (e.g. 50..150 after many internal/tool events)
+  projector.applyEvent(ev(50, 'turn/start', { turn: 1 }))
+  projector.applyEvent(ev(51, 'user/message', {
+    id: 'u-1', turn: 1, source: { kind: 'user', rpcId: 'cmsg-1' }, content: [{ type: 'text', text: '第一轮问题' }],
+  }))
+  projector.applyEvent(ev(90, 'tool/call', { turn: 1, callId: 'call-a', name: 'bash', arguments: '{"command":"ls"}' }))
+  projector.applyEvent(ev(95, 'tool/result', { turn: 1, message: { toolCallId: 'call-a', isError: false, content: [{ type: 'text', text: 'ok' }] } }))
+  projector.applyEvent(ev(120, 'tool/call', { turn: 1, callId: 'call-b', name: 'read', arguments: '{}' }))
+  projector.applyEvent(ev(125, 'tool/result', { turn: 1, message: { toolCallId: 'call-b', isError: false, content: [{ type: 'text', text: 'file' }] } }))
+  projector.applyEvent(ev(150, 'assistant/message', {
+    turn: 1,
+    step: 1,
+    message: {
+      id: 'a-1',
+      content: [
+        { type: 'reasoning', text: '思考内容' },
+        { type: 'text', text: '第一轮回复' },
+      ],
+    },
+  }))
+  projector.applyEvent(ev(151, 'turn/end', { turn: 1, reason: { kind: 'completed' } }))
+
+  // Turn 2: optimistic user send -> echo -> streaming -> mid-turn steer -> commit
+  const opt2 = projector.registerOptimisticUserItem(2, 'cmsg-2', [{ type: 'text', text: '第二轮问题' }], undefined, new Date().toISOString(), false)
+  assert.equal(opt2.mutation.itemsUpserted[0]?.item.seq, 0)
+  projector.applyEvent(ev(160, 'turn/start', { turn: 2 }))
+  projector.applyEvent(ev(161, 'user/message', {
+    id: 'u-2', turn: 2, source: { kind: 'user', rpcId: 'cmsg-2' }, content: [{ type: 'text', text: '第二轮问题' }],
+  }))
+
+  projector.applyAssistantStream({ type: 'start', attemptId: 'att-2' as never, revision: 1, startedAfterSeq: 161 as never, turn: 2, step: 1 })
+  const tChunk = projector.applyAssistantStream({ type: 'chunk', attemptId: 'att-2' as never, revision: 1, index: 0, time: Date.now(), chunk: { type: 'block-start', index: 0, blockType: 'text' } })
+  assert.equal(tChunk.itemsUpserted.length, 0)
+  const dChunk = projector.applyAssistantStream({ type: 'chunk', attemptId: 'att-2' as never, revision: 1, index: 1, time: Date.now(), chunk: { type: 'text-delta', index: 0, text: '第二轮' } })
+  const streamedSeq = dChunk.itemsUpserted[0]?.item.seq
+  assert.equal(streamedSeq, 1)
+
+  const steer2 = projector.registerOptimisticUserItem(2, 'cmsg-steer', [{ type: 'text', text: '中途补充' }], undefined, new Date().toISOString(), true)
+  assert.equal(steer2.mutation.itemsUpserted[0]?.item.seq, 2)
+  projector.applyEvent(ev(170, 'user/message', {
+    id: 'u-steer', turn: 2, source: { kind: 'user', rpcId: 'cmsg-steer' }, content: [{ type: 'text', text: '中途补充' }],
+  }))
+  projector.applyAssistantStream({ type: 'end', attemptId: 'att-2' as never, revision: 1, index: 2, outcome: { kind: 'committed', eventType: 'assistant/message', seq: 180 } })
+  const committed = projector.applyEvent(ev(180, 'assistant/message', {
+    turn: 2, step: 1, message: { id: 'a-2', content: [{ type: 'text', text: '第二轮完整回复' }] },
+  }))
+  assert.equal(committed.itemsUpserted[0]?.item.seq, streamedSeq)
+  projector.applyEvent(ev(181, 'turn/end', { turn: 2, reason: { kind: 'completed' } }))
+
+  const turns = projector.getTurnsSorted()
+  assert.equal(turns.length, 2)
+  assert.deepEqual(turns[0]!.items.map(i => i.seq), [0, 1, 2, 3, 4])
+  assert.deepEqual(turns[1]!.items.map(i => i.seq), [0, 1, 2])
+  assert.ok(turns.every(t => t.items.every(i => i.seq < 10_000)))
+
+  const globalSeqs = turns.flatMap(t => t.items.map(i => t.seq * 10_000 + i.seq))
+  for (let i = 1; i < globalSeqs.length; i++) {
+    assert.ok(globalSeqs[i]! > globalSeqs[i - 1]!, `globalSeq[${i}] (${globalSeqs[i]}) must exceed globalSeq[${i - 1}] (${globalSeqs[i - 1]})`)
+  }
+})
+
+test('DshSessionTrack aligns mid-turn truncated snapshots back to turn/start so partial single-turn items stay in order', async () => {
+  const engine = new AapSessionEngine()
+  engine.upsertAgent({
+    id: 'dsh',
+    title: 'DSH',
+    protocol_version: '0.1',
+    status: 'ready',
+    auth: { status: 'authenticated', methods: [] },
+    capabilities: buildAgentCapabilities(true),
+  })
+  engine.registerSession({
+    id: 'sess-split',
+    agent: { id: 'dsh', title: 'DSH' },
+    title: '超长单轮截断会话',
+    cwd: '/tmp/ws',
+    status: 'idle',
+    turn_count: 0,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+    capabilities: buildSessionCapabilities({ status: 'idle', canRename: false, hasAttachments: false, modelAcceptsImage: false, hasFileUpload: false }),
+    selections: [],
+    commands: [],
+    actions: [],
+  }, { epoch: 'epoch_1', load: { state: 'loading' } })
+
+  const makeRecord = (seq: number, type: string, data: Record<string, unknown>) => ({
+    type: 'event' as const,
+    event: { seq, type, time: 1_700_000_000_000 + seq * 100, data: data as never },
+  })
+
+  // Head half of turn 1 + tail half of turn 1 split across two pages
+  const headHalf = [
+    makeRecord(1, 'turn/start', { turn: 1 }),
+    makeRecord(2, 'user/message', { id: 'u-1', turn: 1, source: { kind: 'user', rpcId: 'c-1' }, content: [{ type: 'text', text: '长任务开始' }] }),
+    makeRecord(3, 'tool/call', { turn: 1, callId: 'call-early', name: 'bash', arguments: '{"command":"step1"}' }),
+    makeRecord(4, 'tool/result', { turn: 1, message: { toolCallId: 'call-early', isError: false, content: [{ type: 'text', text: 'step1 ok' }] } }),
+  ]
+  const tailHalf = [
+    makeRecord(5, 'tool/call', { turn: 1, callId: 'call-late', name: 'read', arguments: '{}' }),
+    makeRecord(6, 'tool/result', { turn: 1, message: { toolCallId: 'call-late', isError: false, content: [{ type: 'text', text: 'late ok' }] } }),
+    makeRecord(7, 'assistant/message', { turn: 1, step: 2, message: { id: 'a-1', content: [{ type: 'text', text: '长任务完成' }] } }),
+    makeRecord(8, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+  ]
+
+  let eventsCalls = 0
+  const fakeHost = {
+    controller: {
+      async *follow(_req: unknown, signal: AbortSignal) {
+        yield {
+          type: 'snapshot',
+          header: { id: 'sess-split', createdAt: 1_700_000_000_000, cwd: '/tmp/ws' },
+          hasMore: true,
+          records: tailHalf,
+          projections: { values: {} },
+        }
+        await new Promise<void>(resolve => {
+          if (signal.aborted) resolve()
+          else signal.addEventListener('abort', () => resolve(), { once: true })
+        })
+      },
+      async events(req: { beforeSeq?: number }) {
+        eventsCalls += 1
+        assert.equal(req.beforeSeq, 5)
+        return { hasMore: false, records: headHalf }
+      },
+    },
+    live: () => undefined,
+    presentCall: () => undefined,
+    presentResult: () => undefined,
+    resolveAttachmentPath: () => undefined,
+    workspaces: { archivedSessionIds: [] },
+  } as unknown as DshHost
+
+  const track = new DshSessionTrack('sess-split', fakeHost, engine, silentLog, {
+    refreshSessionMeta: async () => undefined,
+  })
+
+  try {
+    await track.ensureReady(1)
+    assert.equal(eventsCalls, 1)
+    assert.equal(track.hasMoreHistory, false)
+    const snap = engine.getSnapshot('sess-split', 10)
+    assert.equal(snap.turns.length, 1)
+    assert.deepEqual(
+      snap.turns[0]!.items.map(i => [i.seq, i.id]),
+      [
+        [0, 'user:cmsg:c-1'],
+        [1, 'tool:call-early'],
+        [2, 'tool:call-late'],
+        [3, 'asst:1:2:message'],
+      ],
+    )
+  } finally {
+    track.close()
+  }
+})
+
+test('completeLeadingTurnWindow skips extra RPCs when aligned and enforces maxAlignPages cap', async () => {
+  const makeRecord = (seq: number, type: string, data: Record<string, unknown>) => ({
+    type: 'event' as const,
+    event: { seq, type, time: 1_700_000_000_000 + seq * 100, data: data as never },
+  })
+
+  const alignedRecords = [
+    makeRecord(10, 'session/title', { title: 'Aligned' }),
+    makeRecord(11, 'turn/start', { turn: 2 }),
+    makeRecord(12, 'user/message', { id: 'u-2', turn: 2, source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] }),
+  ]
+  assert.equal(startsWithTurnBoundary(alignedRecords), true)
+  let alignedCalls = 0
+  const fastResult = await completeLeadingTurnWindow({
+    initialRecords: alignedRecords,
+    hasMore: true,
+    oldestSeq: 10,
+    signal: new AbortController().signal,
+    fetchPage: async () => {
+      alignedCalls += 1
+      return { records: [], hasMore: false }
+    },
+  })
+  assert.equal(alignedCalls, 0)
+  assert.equal(fastResult.chunks.length, 1)
+  assert.equal(fastResult.oldestSeq, 10)
+
+  const midTurnRecords = [makeRecord(100, 'tool/call', { turn: 3, callId: 'c-100', name: 'bash', arguments: '{}' })]
+  assert.equal(startsWithTurnBoundary(midTurnRecords), false)
+  let capCalls = 0
+  const capped = await completeLeadingTurnWindow({
+    initialRecords: midTurnRecords,
+    hasMore: true,
+    oldestSeq: 100,
+    signal: new AbortController().signal,
+    maxAlignPages: 2,
+    fetchPage: async (beforeSeq) => {
+      capCalls += 1
+      return {
+        hasMore: true,
+        records: [makeRecord(beforeSeq - 10, 'tool/call', { turn: 3, callId: `c-${beforeSeq - 10}`, name: 'bash', arguments: '{}' })],
+      }
+    },
+  })
+  assert.equal(capCalls, 2)
+  assert.equal(capped.chunks.length, 3)
+  assert.equal(capped.oldestSeq, 80)
+})
+
+test('DshTimelineProjector.applyRecords returns only touched turns for incremental pagination upserts', () => {
+  const projector = new DshTimelineProjector('sess-touched')
+  const makeRecord = (seq: number, type: string, data: Record<string, unknown>) => ({
+    type: 'event' as const,
+    event: { seq, type, time: 1_700_000_000_000 + seq * 100, data: data as never },
+  })
+
+  const t2 = projector.applyRecords([
+    makeRecord(10, 'turn/start', { turn: 2 }),
+    makeRecord(11, 'user/message', { id: 'u2', turn: 2, source: { kind: 'user' }, content: [{ type: 'text', text: 'Q2' }] }),
+    makeRecord(12, 'turn/end', { turn: 2, reason: { kind: 'completed' } }),
+  ])
+  assert.deepEqual([...t2], [2])
+
+  const t1 = projector.applyRecords([
+    makeRecord(1, 'turn/start', { turn: 1 }),
+    makeRecord(2, 'user/message', { id: 'u1', turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: 'Q1' }] }),
+    makeRecord(3, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+  ])
+  assert.deepEqual([...t1], [1])
+  assert.deepEqual(projector.getTurnsByNumbers(t1).map(t => t.seq), [1])
+})
+
+test('DshTimelineProjector projects manual/auto compaction lifecycle and end-seed cleanup into NoticeItem', () => {
+  const projector = new DshTimelineProjector('sess-compaction')
+  const ev = (seq: number, type: string, data: Record<string, unknown>): SessionWireEvent => ({
+    seq,
+    type: type as never,
+    time: 1_700_000_000_000 + seq * 100,
+    data: data as never,
+  })
+
+  // Turn 1 completed
+  projector.applyEvent(ev(1, 'turn/start', { turn: 1 }))
+  projector.applyEvent(ev(2, 'user/message', { id: 'u1', turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }] }))
+  projector.applyEvent(ev(3, 'turn/end', { turn: 1, reason: { kind: 'completed' } }))
+
+  // Manual compaction (turn: null) attaches to Turn 1 without reopening it
+  const startMut = projector.applyEvent(ev(4, 'compaction/start', { compactionId: 'cmp-manual', turn: null }))
+  assert.equal(startMut.turnsUpserted.length, 0)
+  assert.equal(startMut.itemsUpserted.length, 1)
+  assert.equal(startMut.itemsUpserted[0]!.turnId, 'turn:1')
+  const startItem = startMut.itemsUpserted[0]!.item
+  assert.equal(startItem.type, 'notice')
+  assert.equal(startItem.kind, 'compaction')
+  assert.equal(startItem.ext?.['aap/status'], 'running')
+  assert.equal(startItem.ext?.['dsh/compaction_trigger'], 'manual')
+  assert.equal(projector.getTurnsByNumbers([1])[0]?.status, 'completed')
+
+  const sumMut = projector.applyEvent(ev(5, 'compaction/summary', {
+    compactionId: 'cmp-manual',
+    turn: null,
+    summary: [{ type: 'text', text: '## 摘要\n保留关键上下文' }],
+    shadowedSeqs: [1, 2, 3],
+    shadowedTokenCount: 1200,
+  }))
+  assert.equal(sumMut.itemsUpserted.length, 1)
+  const sumItem = sumMut.itemsUpserted[0]!.item
+  assert.equal(sumItem.id, startItem.id)
+  assert.equal(sumItem.seq, startItem.seq)
+  assert.equal(sumItem.type, 'notice')
+  assert.equal(sumItem.title, '已压缩 3 条历史记录（约 1200 tokens）')
+  assert.equal(sumItem.detail, '## 摘要\n保留关键上下文')
+  assert.equal(sumItem.ext?.['aap/status'], 'completed')
+
+  const endMut = projector.applyEvent(ev(6, 'compaction/end', { compactionId: 'cmp-manual', turn: null }))
+  assert.equal(endMut.compactionEnded, true)
+  assert.equal(projector.getTurnsSorted().length, 1)
+
+  // In-turn auto-compaction failure + stale unmatched compaction closed on session/end-seed
+  projector.applyEvent(ev(7, 'turn/start', { turn: 2 }))
+  const autoStart = projector.applyEvent(ev(8, 'compaction/start', { compactionId: 'cmp-auto-fail', turn: 2 }))
+  assert.equal(autoStart.itemsUpserted[0]!.turnId, 'turn:2')
+  assert.equal(autoStart.itemsUpserted[0]!.item.ext?.['dsh/compaction_trigger'], 'auto')
+
+  const autoFail = projector.applyEvent(ev(9, 'compaction/end', { compactionId: 'cmp-auto-fail', turn: 2, error: 'summary too large' }))
+  assert.equal(autoFail.compactionEnded, true)
+  const failItem = autoFail.itemsUpserted[0]!.item
+  assert.equal(failItem.type, 'notice')
+  assert.equal(failItem.ext?.['aap/status'], 'failed')
+  assert.equal(failItem.detail, 'summary too large')
+  assert.equal(projector.getTurnsByNumbers([2])[0]?.status, 'running')
+
+  // Orphaned running compaction gets marked failed on session/end-seed
+  projector.applyEvent(ev(10, 'compaction/start', { compactionId: 'cmp-orphan', turn: 2 }))
+  const seedMut = projector.applyEvent(ev(11, 'session/end-seed', {}))
+  const orphanItem = seedMut.itemsUpserted.find(entry => entry.item.id === 'compaction:cmp-orphan')?.item
+  assert.ok(orphanItem && orphanItem.type === 'notice')
+  assert.equal(orphanItem.ext?.['aap/status'], 'failed')
 })

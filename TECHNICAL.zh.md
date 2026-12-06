@@ -7,10 +7,12 @@
 ## 链路
 
 ```text
-ACP / AAP 客户端（应用、脚本、自动化工具）
-  ├ stdio（`dsh-acp`，默认 `--protocol auto` 按首帧自动识别 ACP JSON-RPC 或 AAP v0.1 NDJSON，也支持显式 `--protocol acp|aap`）
-  ├ 本机 MeshCall RPC（`@agents-anywhere/dsh-agent-bridge/client`，经 Unix 套接字或命名管道）
-  └ 可选的本机回环 WebSocket（`/v0.1/ws`）与 HTTP+SSE（`/v0.1/<method>`），仅监听 `127.0.0.1`
+ACP / AAP 客户端（Agents Anywhere Connector、应用、脚本、自动化工具）
+  ├ 直连本机 MeshCall Router（`meshcall` / `meshcall/web` 连接 `ws://127.0.0.1:<port>` 与 `http://127.0.0.1:<port>`）
+  ├ 本机 MeshCall 客户端接口（`@agents-anywhere/dsh-agent-bridge/client`）
+  └ stdio（`dsh-agent-bridge`，默认 `--protocol auto` 按首帧自动识别 ACP JSON-RPC 或 AAP v0.1 NDJSON，也支持显式 `--protocol acp|aap`）
+  ▼
+内嵌 `meshcall-router`（`127.0.0.1:0`，`0600` 双 API Key 鉴权文件，无 anonymous 访问）
   ▼
 DSH 进程里的插件（`AcpBridge`）
   ├ 共享宿主层（`src/host/`）：`DshHost`、`InteractionHub`（单条 `$events` 流）、选项/目录辅助模块
@@ -20,28 +22,29 @@ DSH 进程里的插件（`AcpBridge`）
 
 插件不创建自己的 Agent，ACP 与原生 AAP v0.1 都直接走 DSH Web 客户端使用的 Session Controller，因此会话由 DSH 统一管理：DSH Desktop、Agents Anywhere 插件、ACP 连接和 AAP 客户端可以同时共用同一个会话。
 
-其他程序可以不经过启动脚本：`lib/client.js` 里的公开客户端同时提供 ACP 调用和原生 AAP v0.1 客户端（见[客户端接口](#客户端接口)），启动脚本本身（`lib/stdio.js`）在 `--protocol auto`（默认）、`--protocol acp` 与 `--protocol aap` 三种模式下都建立在它上面。
+其他程序可以不经过启动脚本：AA Connector 直接使用 `meshcall`（`Mesh` + `Router`）和 `@anywhere-labs/aap/meshcall`（`connectMeshCall`）连接本机 `meshcall-router`；`lib/client.js` 里的公开客户端提供便捷入口（见[客户端接口](#客户端接口)），启动脚本本身（`lib/stdio.js`）在 `--protocol auto`（默认）、`--protocol acp` 与 `--protocol aap` 三种模式下都建立在它上面。
 
 ## 本机 RPC
 
-插件在 DSH 进程里直接监听（MeshCall 直连模式，不需要 Router）。这层本机 RPC 是公开接口，契约版本 1：除了启动脚本，同一用户的其他程序也可以通过它连接 DSH，用下面的客户端接口，或者用任何遵守这份契约的 MeshCall 客户端。服务名 `aa.dsh.acp.v1.Acp`：
+插件在 DSH 进程内拉起一个内嵌的 `meshcall-router`（默认绑定 `127.0.0.1:0`），在实例 UUID `instance_id` 下挂载两类目标服务：
+- 原生 AAP v0.1 服务：`aap.v1.Agents` 与 `aap.v1.Sessions`（`@anywhere-labs/aap/meshcall`）。
+- ACP 桥接服务：`aa.dsh.bridge.v1.Acp`：
 
 | 方法 | 形状 | 说明 |
 | --- | --- | --- |
-| `hello` | 一元 | 不需要令牌。请求 `{nonce}`（16–256 个字符），返回 `{proof}`：以令牌为密钥、对 `agents-anywhere-dsh-acp/1 endpoint <nonce>` 计算的 HMAC-SHA256（base64url）。客户端用它确认端点确实是写下这条记录的进程 |
-| `info` | 一元 | 返回 `{protocol: "agents-anywhere-dsh-acp", version: 1, acpProtocolVersion, bridgeVersion, runtimeVersion?, pid, connections, followed, interactions: {approvals, questions}, aap?: {protocolVersion, services, wsUrl?, httpUrl?}}`：插件和 DSH 版本、ACP 协议版本、DSH 进程、ACP 连接数、正在跟随的会话数、审批和提问是否已接通，以及对外声明的原生 AAP v0.1 传输元数据 |
+| `info` | 一元 | 返回 `{protocol: "agents-anywhere-dsh-agent-bridge", version: 1, acpProtocolVersion, bridgeVersion, runtimeVersion?, pid, connections, followed, interactions: {approvals, questions}, aap?: {protocolVersion, services, instanceId, routerUrl, httpUrl}}`：插件和 DSH 版本、ACP 协议版本、DSH 进程、ACP 连接数、正在跟随的会话数、审批和提问是否已接通，以及对外声明的原生 AAP v0.1 Router 元数据（绝不包含密钥） |
 | `connect` | 双向流 | 请求为 `{}`；输入、输出条目都是 ACP JSON-RPC 消息，不做任何改写；任一方结束即断开这个 ACP 连接 |
 
-- 与 `aa.dsh.acp.v1.Acp` 一并挂载在同一个 `MeshCallServer` 上的还有原生 AAP v0.1 目标服务 `aap.v1.Agents` 与 `aap.v1.Sessions`（目标为 `record.instanceId`）。
-- 单一 `ServerInterceptor` 强制校验除 `aa.dsh.acp.v1.Acp/hello` 外的全部 MeshCall 方法均携带与端点记录一致的调用 metadata `aa-acp-token`，使用定长摘要和常量时间比较。
-- 帧上限沿用 MeshCall 默认的 64 MiB；客户端每 15 秒 ping 一次，服务端 45 秒无数据才断开。
+- Router 鉴权使用 `0600` 原子写入的配置文件（`router-auth/<instance_id>.json`），**不包含 `anonymous` 权限**，并生成两把作用域隔离的 256-bit API Key（`mk_...`）：
+  - `server` key（仅留存在插件内存中）：`roles: ["server"]`，`register: ["aap.v1.Agents", "aap.v1.Sessions", "aa.dsh.bridge.v1.Acp"]`，`instance_ids: [instance_id]`。
+  - `client` key（写入发现文件 `endpoints/<instance_id>.json` 的 `token` 字段）：`roles: ["client"]`，`call: ["aap.v1.Agents/*", "aap.v1.Sessions/*", "aa.dsh.bridge.v1.Acp/*", "meshcall.router.v1.Registry/*"]`。
 
 ### 契约与兼容
 
-契约版本 1 包括：端点记录（`version: 1`）、服务 `aa.dsh.acp.v1.Acp` 及其三个方法和字段、调用 metadata `aa-acp-token`、基于 `agents-anywhere-dsh-acp/1 endpoint <nonce>` 的端点证明，以及 `info` 返回的 `protocol` 和 `version`。`tests/unit/contract.test.ts` 把这些值固定下来。
+契约版本 1 包括：端点发现记录（`v: 1`）、Router 服务 `aap.v1.Agents`、`aap.v1.Sessions` 与 `aa.dsh.bridge.v1.Acp`（`info` 和 `connect`），以及 `info` 返回的 `protocol` 和 `version`。`tests/unit/contract.test.ts` 把这些值固定下来。
 
 - 版本 1 之内只做增加：记录和 `info` 里增加可选字段、增加方法。客户端忽略不认识的字段。
-- 不兼容的改动（改名或删除字段、方法、metadata 名，或者改端点证明）进入版本 2：服务名 `aa.dsh.acp.v2.Acp`、`version: 2` 的记录、证明前缀 `agents-anywhere-dsh-acp/2`。版本 1 的客户端会跳过其他版本的记录，报告没有正在运行的 DSH，而不是在会话中途出错。
+- 不兼容的改动（改名或删除字段、方法）进入版本 2：服务名 `aa.dsh.bridge.v2.Acp`、`v: 2` 的记录。版本 1 的客户端会跳过其他版本的记录，报告没有正在运行的 DSH，而不是在会话中途出错。
 - 包的版本号对这份契约遵循语义化版本：不兼容的改动发布为主版本。
 - `connect` 里传的是 ACP：它的版本由每个连接的 `initialize` 协商，和契约版本无关。
 
@@ -51,14 +54,12 @@ DSH 进程里的插件（`AcpBridge`）
 
 | 导出 | 说明 |
 | --- | --- |
-| `connectDsh(options?)` | 从最新启动的实例开始逐个尝试，先让对方证明持有记录里的令牌，再发出令牌，返回 `DshConnection`。选项：`home`（记录所在目录）、`instance`（实例 ID 或其前缀）、`hello` 和 `info` 的 `timeoutMs`（默认 5000）、`peerId`、`logger` |
-| `DshConnection` | 连上的实例的 `record` 和 `info`；`fetchInfo()` 读取最新状态；`openAcpStream()` 打开一个 ACP 连接，作为交给 ACP SDK `client(...).connect()` 的流；`openAcpCall()` 打开一个原始双向流调用（`send`、`closeSend`、`cancel` 和异步迭代）；`openAapClient()` 在共享的 MeshCall 连接上打开原生 AAP v0.1 `AapClient`（其 `close()` 不关闭底层 `DshConnection`）；`openAapWebSocket()` / `openAapHttpSse()` 在开启本机 HTTP/WS 时打开带令牌鉴权的 AAP 客户端；`close()` 结束底层 RPC 连接 |
-| `connectAapWebSocket(url, options?)` | 连接本机 AAP WebSocket 端点；提供 `options.token` 时发送 `Authorization: Bearer <token>` |
-| `connectAapHttpSse(baseUrl, options?)` | 连接本机 AAP Streamable HTTP+SSE 端点；提供 `options.token` 时发送 `Authorization: Bearer <token>` |
+| `connectDsh(options?)` | 从最新启动的实例开始逐个尝试，连入实例的本机 MeshCall Router（`router_url` + `token`），校验 `info.pid === record.pid` 且 `info.aap?.instanceId === record.instance_id` 后返回 `DshConnection`。选项：`home`（记录所在目录）、`instance`（实例 ID 或其前缀）、`info` 的 `timeoutMs`（默认 5000）、`peerId`、`logger` |
+| `DshConnection` | 连上的实例的 `record` 和 `info`；`fetchInfo()` 读取最新状态；`openAcpStream()` 打开一个 ACP 连接，作为交给 ACP SDK `client(...).connect()` 的流；`openAcpCall()` 打开一个原始双向流调用（`send`、`closeSend`、`cancel` 和异步迭代）；`openAapClient()` 在共享的 Mesh 连接上打开原生 AAP v0.1 `AapClient`（其 `close()` 不关闭底层 `DshConnection`）；`close()` 结束底层 Mesh 连接 |
 | `listInstances(options?)` | 正在运行的契约版本 1 实例的记录，从新到旧 |
 | `acpStream(call)` | 把原始调用包装成 ACP SDK 的流 |
-| `DshAcpError` | `code` 为 `no-instance`（没有正在运行的 DSH，或者没有匹配 `instance` 的）或 `unreachable`（每个实例都失败了）；`failures` 列出尝试过的每个实例，原因为 `unproven` 或 `error` |
-| `CONTRACT_VERSION`、`PROTOCOL`、`RPC_SERVICE`、`TOKEN_METADATA`、`defaultHome()` | 契约标识和默认的记录目录 |
+| `DshBridgeError` | `code` 为 `no-instance`（没有正在运行的 DSH，或者没有匹配 `instance` 的）或 `unreachable`（每个实例都失败了）；`failures` 列出尝试过的每个实例，原因为 `mismatched` 或 `error` |
+| `CONTRACT_VERSION`、`PROTOCOL`、`RPC_SERVICE`、`defaultHome()` | 契约标识和默认的记录目录 |
 
 ```ts
 import { client, methods } from '@agentclientprotocol/sdk'
@@ -74,23 +75,22 @@ await dsh.close()
 
 - 每个 ACP 连接遵循相同的连接生命周期规则：连接结束时，它发起、还在执行的任务会被取消，它排队的消息会被撤回。
 - 客户端不会自动重连：一个端点只属于一个 DSH 进程，DSH 重启后换成新的端点。重新调用 `connectDsh`，再 `initialize`，然后用 `session/load` 或 `session/resume` 接着使用会话。
-- 其他语言的程序可以直接实现这份契约：读记录、核对 `hello` 的证明、把令牌放进调用 metadata、在 `connect` 上收发 ACP 消息，需要能连 Unix 套接字或命名管道的 MeshCall 客户端。目前只验证过 TypeScript 客户端。
+- 其他语言的程序（或 AA Connector）可以直接使用标准 MeshCall 协议带 Bearer `token` 连接 `router_url`（`ws://127.0.0.1:<port>`）或 `http_url`（`http://127.0.0.1:<port>`），目标实例为 `instance_id`。
 
 ### 端点记录与启动脚本
 
-| 路径（相对 `~/.agents-anywhere/dsh-acp`） | 内容 |
+| 路径（相对 `~/.agents-anywhere/dsh-agent-bridge`） | 内容 |
 | --- | --- |
-| `endpoints/<实例 ID>.json` | `{version: 1, protocol: "meshcall", service, instanceId, pid, startedAt, endpoint, token, bridgeVersion, runtimeVersion?, launcher?, aap?: {protocolVersion, services, wsUrl?, httpUrl?}}`，权限 0600，原子替换写入。`launcher` 是这个实例的启动脚本运行的 `{runtime, electron, script}`，供接手启动脚本时使用；`aap` 声明同端点托管的 AAP v0.1 服务，并在开启本机 HTTP/WS 时记录回环 `wsUrl` 与 `httpUrl` |
-| `sockets/<ID 前 16 位>.sock` | Unix 套接字，目录 0700、套接字 0600。路径超过 100 字节（`sockaddr_un` 的上限）时，改为在系统临时目录下用 `mkdtemp` 新建一个 0700 目录（名字以 `aa-dsh-acp-` 开头），卸载时连同目录删除 |
-| `bin/dsh-acp`、`bin/dsh-acp.cmd` | 启动脚本，用 DSH 进程的 `process.execPath` 运行本包的 `lib/stdio.js`。DSH 运行在 Electron 上、且自身以 `ELECTRON_RUN_AS_NODE=1` 运行时（说明这个 Electron 允许 Node 模式），脚本同样设置这个变量；其他 Electron 宿主改用 `PATH` 里的 `node`，避免拉起第二个应用。`--version` 只输出一行插件版本，不连接 DSH，客户端可以照 ACP Agent 的惯例用它读版本 |
-| `bin/dsh-acp.json` | 启动描述 `{version: 1, command, args, env}`：启动脚本运行的程序、参数（`lib/stdio.js`，以及带 ACP 目录的 `--home`）和要加的环境变量（包括 `DSH_HOME`）。不经 shell 启动进程的程序（例如在 Windows 上运行不了 `.cmd` 的程序）按它直接启动，自己的参数接在 `args` 后面。和启动脚本一起写入、保留、交接和删除；版本 1 之内只增加字段 |
+| `endpoints/<instance_id>.json` | `{v: 1, protocol: "meshcall", instance_id, pid, started_at, router_url, http_url, token, services, aap_protocol_version, bridge_version, runtime_version?, profile_directory?, application?, launcher?}`，权限 0600，原子替换写入（对齐 AA v3 发现文件约定）。`launcher` 是这个实例的启动脚本运行的 `{runtime, electron, script}`，供接手启动脚本时使用 |
+| `router-auth/<instance_id>.json` | `meshcall-router` 鉴权配置（包含 `server` 与 `client` 两条 `api_keys`，无 `anonymous`），目录 0700、文件 0600，插件卸载时删除，启动时自动清理已退出 PID 的残留 |
+| `bin/dsh-agent-bridge`、`bin/dsh-agent-bridge.cmd` | 启动脚本，用 DSH 进程的 `process.execPath` 运行本包的 `lib/stdio.js`。DSH 运行在 Electron 上、且自身以 `ELECTRON_RUN_AS_NODE=1` 运行时（说明这个 Electron 允许 Node 模式），脚本同样设置这个变量；其他 Electron 宿主改用 `PATH` 里的 `node`，避免拉起第二个应用。`--version` 只输出一行插件版本，不连接 DSH，客户端可以照 ACP Agent 的惯例用它读版本 |
+| `bin/dsh-agent-bridge.json` | 启动描述 `{version: 1, command, args, env}`：启动脚本运行的程序、参数（`lib/stdio.js`，以及带桥接目录的 `--home`）和要加的环境变量（包括 `DSH_HOME`）。不经 shell 启动进程的程序（例如在 Windows 上运行不了 `.cmd` 的程序）按它直接启动，自己的参数接在 `args` 后面。和启动脚本一起写入、保留、交接和删除；版本 1 之内只增加字段 |
 
 - 插件使用的目录如果是符号链接、不是目录或属于其他用户，插件拒绝启动，不会跟随链接或修改其权限。
-- 每个加载了插件的 DSH 进程各写一条记录；卸载插件时删除自己的记录和套接字。插件启动时删除进程已退出的记录，客户端也从不选择这样的记录。
-- 启动脚本的去留：DSH 退出时保留，留给客户端下次自动启动 DSH；插件在 DSH 运行期间卸载（停用、移除、卸载或重新加载）时撤下。两者按插件外层的作用域区分：DSH 退出时外层先卸载，外层的 fiber 已经没有 ID，根 fiber 也已离开运行状态。撤下时，如果启动脚本已被别的实例重写，就保持不动；否则交给最新的、插件文件和程序都还在的另一个正在运行的实例（按它记录里的 `launcher` 重写），没有这样的实例就删除，并删掉插件建的空目录（`bin`、`endpoints`、`sockets` 和主目录本身）。
-- 客户端按启动时间从新到旧尝试各条记录：先用随机 nonce 调用 `hello` 并校验证明，校验不通过（PID 被复用、套接字或管道名被别的程序占用）就跳过，校验通过后才在 `info` 和 `connect` 中发送令牌。启动脚本的 `--instance` 和客户端的 `instance` 按 ID 前缀指定实例。
+- 每个加载了插件的 DSH 进程各写一条记录；卸载插件时删除自己的记录和 Router 鉴权文件。插件启动时删除进程已退出的记录和对应鉴权文件，客户端也从不选择这样的记录。
+- 启动脚本的去留：DSH 退出时保留，留给客户端下次自动启动 DSH；插件在 DSH 运行期间卸载（停用、移除、卸载或重新加载）时撤下。两者按插件外层的作用域区分：DSH 退出时外层先卸载，外层的 fiber 已经没有 ID，根 fiber 也已离开运行状态。撤下时，如果启动脚本已被别的实例重写，就保持不动；否则交给最新的、插件文件和程序都还在的另一个正在运行的实例（按它记录里的 `launcher` 重写），没有这样的实例就删除，并删掉插件建的空目录（`bin`、`endpoints`、`router-auth` 和主目录本身）。
+- 客户端按启动时间从新到旧尝试各条记录，使用 `token` 连接 `router_url` 并以 `instance_id` 为目标调用 `info`，校验 `info.pid` 与 `info.aap.instanceId` 不一致时跳过。启动脚本的 `--instance` 和客户端的 `instance` 按 ID 前缀指定实例。
 - `meshcall` 0.5.0 已在上游修复未处理拒绝问题（#1574）；启动脚本保留 `unhandledRejection` 兜底日志作为纵深防御。
-- Windows 命名管道为 `\\.\pipe\agents-anywhere-dsh-acp-<ID 前 16 位>`，同样依靠上面的证明和令牌区分双方。
 - 启动脚本运行前先检查本包的 `lib/stdio.js` 和运行环境（是绝对路径时）还在不在：插件已卸载、DSH 已卸载或移动时，打印原因并以 1 退出，不交给 Node.js 报模块错误。AppImage 版的程序只在它运行时存在（挂载在 `/tmp/.mount_*` 下），这时提示先打开 DSH。Windows 的 `.cmd` 先切换到代码页 65001，再读出中文提示。
 
 ### 自动启动 DSH Desktop
@@ -102,21 +102,21 @@ await dsh.close()
 - Windows 和 Linux 以分离方式直接启动可执行文件，仅 Next/Beta 使用 `--next-background` 参数；环境变量去掉 `ELECTRON_RUN_AS_NODE`、`ELECTRON_NO_ATTACH_CONSOLE` 和 `NODE_OPTIONS`，应用按自己的方式启动。窗口按应用自己的方式显示：隐藏第一个窗口（`windowsHide`）会吞掉 Next/Beta 第一次点托盘时打开的窗口。
 - Windows 上没有后台启动的应用（官方桌面端）改由资源管理器启动。Windows PowerShell 请桌面的文件夹视图以显示方式 `SW_HIDE` 执行 `ShellExecute`：应用的第一个窗口保持隐藏；应用是资源管理器而不是编辑器的子进程，拿不走编辑器的前台。之后从托盘或再次启动显示窗口都照常。应用拿到的是资源管理器的环境变量，所以只有这份环境给出的数据目录（用户的 `DSH_HOME`，否则系统的，否则 `~\.dsh`）与登记的一致时才这样启动；以管理员身份运行的编辑器启动的应用不带管理员权限。不一致，或 PowerShell、资源管理器不可用时，直接启动应用，可能显示窗口，启动脚本会说明原因。
 - DSH Desktop（Next 和 Beta）带 `--next-background` 启动时照常启动 Host，但只显示托盘图标、不打开窗口；托盘不可用时仍然打开窗口。已经运行的实例收到带这个参数的第二次启动时，不聚焦窗口。这个参数不会带进之后的重启。较早的版本会忽略它并打开窗口。
-- 随后每 0.5 秒连接一次，遇到 `DshAcpError`（还没有实例或暂时连不上）就继续等，最多等 `--start-timeout` 秒（默认 90；DSH Desktop 的 Host 启动上限默认 60 秒）。等到超时说明插件没有加载：DSH 当前的 Profile 没有启用插件，或者 DSH 停在首次设置、恢复或升级。
+- 随后每 0.5 秒连接一次，遇到 `DshBridgeError`（还没有实例或暂时连不上）就继续等，最多等 `--start-timeout` 秒（默认 90；DSH Desktop 的 Host 启动上限默认 60 秒）。等到超时说明插件没有加载：DSH 当前的 Profile 没有启用插件，或者 DSH 停在首次设置、恢复或升级。
 - 已有别的 DSH 在运行时，启动脚本不启动应用，在同样的时限内等它的插件就绪，并每 2 秒检查一次是否还有 DSH 在运行。一旦没有了（例如检查时应用还在退出），就按上面的方式启动应用，而不是一直等到超时。启动脚本自己的进程（运行时执行某个 `.js` 脚本，路径带不带引号都一样）不算正在运行的应用。
 
 ## 原生 AAP v0.1 映射与传输
 
 `DshAapHandler`（`src/aap/handler.ts`）直接对接 DSH 的 `SessionController`、`InteractionHub`、`AttachmentStore`、`FileUploads` 与子代理服务，并借助 `@anywhere-labs/aap` 的 `AapSessionEngine` 实现完整的 AAP v0.1 `AapHandler` 契约。
 
-### 四种传输与安全边界
+### 传输方式与安全边界
 
 | 传输方式 | 入口 | 安全模型 |
 | --- | --- | --- |
-| MeshCall（默认） | 插件 `MeshCallServer` 同端点托管 `aap.v1.Agents` 与 `aap.v1.Sessions`，经 `connectDsh().openAapClient()` 调用 | 仅当前用户可读写的 Unix 套接字 / 命名管道 + 发送令牌前校验 `hello` HMAC 证明 + 常量时间 `aa-acp-token` metadata 校验 |
-| stdio NDJSON（默认启动脚本） | `dsh-acp`（默认 `--protocol auto`）或 `dsh-acp --protocol aap`（`lib/stdio.js`） | 在 stdin/stdout 上代理 6 帧 AAP NDJSON 到已鉴权的本机 MeshCall 连接（首帧自动识别或显式 `--protocol aap` 锁定）；stdin 结束或 `{t:"cancel"}` 仅释放本地流，从不中断运行中的 DSH 轮次 |
-| 本机 WebSocket（按需开启） | `ws://127.0.0.1:<port>/v0.1/ws`，通过 `aapLocalHttp: true`（或 `DSH_AGENT_BRIDGE_AAP_HTTP=1`）启用 | 默认关闭；严格绑定 `127.0.0.1`，校验回环 `Host` 头与端口（防 DNS rebinding），拒绝携带浏览器 `Origin` 头（防 CSWSH），并要求 `Authorization: Bearer <token>` 或 `X-AA-Token`（常量时间 `sameToken`） |
-| 本机 Streamable HTTP+SSE（按需开启） | 同一回环服务上的 `http://127.0.0.1:<port>/v0.1/<method>` | 复用同一 `127.0.0.1`、`Host`、`Origin` 与 Bearer 令牌校验；SSE 流周期性输出 `: ping` 注释心跳 |
+| MeshCall Router WebSocket（默认） | `ws://127.0.0.1:<port>`（`endpoints/<instance_id>.json` 中的 `router_url`），在 `instance_id` 下托管 `aap.v1.Agents` 与 `aap.v1.Sessions` | 严格绑定 `127.0.0.1`；`0600` 鉴权文件无 `anonymous` 权限，仅签发作用域受限的 256-bit API Key（`server` 绑定 `instance_ids`，`client` 仅限调用） |
+| MeshCall Router HTTP（`meshcall/web`） | 同一 `meshcall-router` 上的 `http://127.0.0.1:<port>`（`http_url`） | 复用同一 `127.0.0.1` 绑定与 Bearer `mk_client_...` API Key 校验 |
+| 公开客户端接口 | `connectDsh().openAapClient()` | 经同一已鉴权本机 MeshCall Router 接入（校验 `info.pid` 与 `instanceId`） |
+| stdio NDJSON（默认启动脚本） | `dsh-agent-bridge`（默认 `--protocol auto`）或 `dsh-agent-bridge --protocol aap`（`lib/stdio.js`） | 在 stdin/stdout 上代理 6 帧 AAP NDJSON 到已鉴权的本机 MeshCall Router（首帧自动识别或显式 `--protocol aap` 锁定）；stdin 结束或 `{t:"cancel"}` 仅释放本地流，从不中断运行中的 DSH 轮次 |
 
 ### 8 条不变量与 DSH 映射
 
@@ -125,7 +125,7 @@ await dsh.close()
 3. **`epoch` 连续性、`stable_id` 补填与有界分页（#4）**：同一 `epoch` 内流式轮次与条目保持 `id` 和 `seq` 恒定，落盘后仅补填持久 `stable_id`；`get_snapshot` 与 `get_timeline` 严格满足 `turns.length <= max_turns`，过期 `epoch` 拒绝并返回 `epoch_mismatch`。
 4. **即时接纳、发送幂等与队列控制（#5）**：`sessions.send` 对并发与顺序 `client_msg_id` 重试去重并统一广播单条 `UserItem`（按 `source.rpcId` 吸收 DSH 回显），同时从 `agent.inbox` 解析真实队列 ID 以支持 `cancel_queued` 与 `promote_queued`（`steer` / `interrupt_and_send`）。
 5. **多态 Slots 与子代理交互冒泡（#6）**：待办清单投影为 `slot_id: "todos"`（`kind: "checklist"`），`exit_plan_mode` 计划投影为 `slot_id: "plan"`（`kind: "document"`、`text/markdown`，并与 `plan_review` 交互联动），直接子代理以懒加载 `kind: "timeline"` Slot 暴露（仅在 `get_slot` / `watch_slot` / `get_timeline({ slot_id })` 时开启 `controller.follow`）。支持独立 `interrupt({ slot_id })`、可续聊子代理 `send({ slot_id })`（`one-shot`/`external` 返回 `unsupported_capability`），并将子代理审批自动附带 `slot_id` 冒泡到主会话 `Snapshot.interactions` 且置 `SlotSummary.status = "waiting_interaction"`。
-6. **观察流与执行控制解耦（#7）**：中止 `watch` / `watch_slot` 或断开 stdio / WebSocket / SSE / MeshCall 仅释放观察者，运行中的轮次继续执行直到完成或收到显式 `sessions.interrupt`。
+6. **观察流与执行控制解耦（#7）**：中止 `watch` / `watch_slot` 或断开 stdio / MeshCall 仅释放观察者，运行中的轮次继续执行直到完成或收到显式 `sessions.interrupt`。
 7. **宿主文件系统路径引用（#8）**：`ContentPart` 中的图片与文件（`file_ref`、`attachment`）通过宿主路径引用（`AttachmentStore.imageHostPath` / `fileHostPath` 与 `FileUploads` 收据），快照与推送帧零 Base64 膨胀。
 
 ## ACP 映射
@@ -266,10 +266,10 @@ pnpm run check
 - 待办清单作为计划、`session/delete`（包括 DSH Desktop 还在运行的会话）、`session/fork`，以及 `session/list` 经过符号链接的 `cwd` 过滤；
 - 配置与 DSH 端切换模型的同步（模型值用官方格式，也接受早期的 `provider/model`）、智能体团队协作开关的双向同步（按基础 bundle 的方式挂载智能体团队）、斜杠命令；
 - 客户端声明的 MCP 服务器（用测试里的本地 stdio 服务器）：新会话第一条消息时挂上、只属于这个会话、关闭后进程结束；声明有误时在创建或复制会话之前返回参数错误；服务器起不来时消息报错并给出名称；两个客户端共用同一个声明、同名不同配置被拒绝；`session/load` 时挂上、断开连接后卸下；
-- 令牌校验、端点身份证明、超长路径改用临时目录、启动脚本、不连接 DSH 的 `--version`，以及启动脚本遇到迟到的未处理拒绝后继续转发；
+- 端点发现记录（`0600`）、本机 `meshcall-router`（`127.0.0.1:0`、`0600` 双 API Key 鉴权文件且无匿名访问）、启动脚本、不连接 DSH 的 `--version`，以及启动脚本遇到迟到的未处理拒绝后继续转发；
 - 自动启动 DSH Desktop：各平台的启动方式、Windows 上经资源管理器隐藏窗口启动以及它无法启动时改为直接启动、Next/Beta 的窗口从不隐藏、Windows 进程列表中的非 ASCII 路径、去掉 Node 模式的环境变量、`open` 失败和可执行文件不存在、插件在启动脚本找过一次之后才发布记录时照样连上；插件或 DSH 不在时启动脚本给出的提示（在 shell 里实际运行生成的脚本；Windows 脚本只检查文本）；启动脚本在 DSH 退出时保留、只卸载插件时删除，以及两个 DSH 共用主目录时由另一个接手；启动描述随启动脚本写入、保留、交接和删除，按它直接启动能连上 DSH；
-- 公开客户端（从构建产物加载）：经它的流使用 ACP SDK、原始调用、通过 `openAapClient()` / `openAapWebSocket()` / `openAapHttpSse()` 使用原生 AAP v0.1、对无法证明身份的端点在发出令牌前就拒绝、只提供正在运行的契约版本 1 实例、DSH 退出后立即失败、除 Node.js、`meshcall`、`ws` 和 `zod` 外没有其他依赖（`@anywhere-labs/aap` 已内联打包进 `lib/`）；以及固定下来的契约值；
-- 原生 AAP v0.1 核心、交互、Slots 与 4 传输合规套件：覆盖 MeshCall（含跨进程 Node 客户端与无令牌拒访）、stdio NDJSON（`lib/stdio.js --protocol aap`）、本机 WebSocket 与本机 HTTP+SSE（含非法 `Host` 防 DNS rebinding、携带 `Origin` 防 CSWSH 与缺/错 Bearer 令牌拒访）的单元测试与真实进程内 DSH Host 集成测试，端到端验证全部 8 条 AAP v0.1 不变量；
+- 公开客户端（从构建产物加载）：经它的流使用 ACP SDK、原始调用、通过 `openAapClient()` 使用原生 AAP v0.1、对身份不匹配的端点跳过、只提供正在运行的契约版本 1 实例、DSH 退出后立即失败、除 Node.js、`meshcall`、`ws` 和 `zod` 外没有其他依赖（`@anywhere-labs/aap` 已内联打包进 `lib/`）；以及固定下来的契约值；
+- 原生 AAP v0.1 核心、交互、Slots 与多传输合规套件：覆盖直连 MeshCall Router WebSocket（`Mesh` + `Router` + `connectMeshCall`）、MeshCall Router HTTP（`meshcall/web`）、`connectDsh().openAapClient()` 与 stdio NDJSON（`lib/stdio.js --protocol aap`），以及跨进程 Node 客户端和 Router 安全边界校验（无匿名访问、拒绝错误 Bearer 令牌、`client` key 禁止注册服务）的单元测试与真实进程内 DSH Host 集成测试，端到端验证全部 8 条 AAP v0.1 不变量；
 - 客户端在创建会话、打开会话或执行中途被杀死、`session/close`、重复 load 之后不残留跟随，DSH 不受影响。
 
 链接安装到本机 DSH 做手动联调：
@@ -280,7 +280,7 @@ pnpm run build
 dsh plugin --profile desktop add "link:$PWD"
 ```
 
-重启 DSH 后，用 `~/.agents-anywhere/dsh-acp/bin/dsh-acp --check` 确认插件已就绪。
+重启 DSH 后，用 `~/.agents-anywhere/dsh-agent-bridge/bin/dsh-agent-bridge --check` 确认插件已就绪。
 
 手动联调记录（2026-11-17）：用 npm 发布的 DSH 0.2.2-rc.3 CLI、临时 `DSH_HOME` 和官方 `web` profile，以 `link:` 安装本插件并启动 `dsh --profile web`。插件经 DSH 插件机制加载，写出私有权限的端点记录、套接字和启动脚本；`--check` 显示审批和提问已接通；ACP 客户端完成了新建会话、读取真实的模型/权限/Agent 模式选项、斜杠菜单（DSH 命令和技能）、会话列表（含 DSH 生成的标题）、另一连接回放、切换权限和开关计划模式；没有模型密钥时，发送消息返回带 DSH 原因的错误，DSH 不受影响；DSH 正常退出时删除端点记录和套接字。
 
@@ -292,13 +292,13 @@ MCP 联调记录（2026-11-18）：在进程内的测试 DSH 里用 DSH 的 MCP 
 
 ## 管理面板与启动设置
 
-Web 客户端通过 `plugins.bundle.config` 注册插件详情页的控制面板，键为包名 `@agents-anywhere/dsh-agent-bridge`。不再注册独立设置分类。面板提供全机默认应用、固定应用参数、自动启动开关和等待超时；保留的 CLI 设置按应用绑定。面板没有自己的样式：小节标题、事实列表和状态文字沿用插件详情页（与「来源信息」「版本」相同），表单和控件是官方共享组件。构建时从已安装的官方包编译 `PluginManagerPage.module.css` 和设置表单的 `fields.module.css`，详情页样式只保留用到的类；新版本删掉其中某个类时构建会失败。`./client` 导出的 `node` 条件保留已有 Node API，`default` 指向 DSH 客户端模块加载器需要的浏览器工厂 `lib/panel.js`。面板使用 Connection 的仅 owner 可访问路由 `/api/agents-anywhere/acp`：GET 读取快照，POST 保存或修复。卸载插件会撤销路由和客户端贡献。快照包含新增的 `aap` 传输元数据（`protocolVersion`、`services`、`stdioCommand`、`localHttpEnabled`，开启本机 HTTP/WS 时另含 `wsUrl`/`httpUrl`）以及 `ConnectionState.aap` 中的实时 AAP 订阅/会话/WebSocket 计数，不包含端点令牌或对话正文。
+Web 客户端通过 `plugins.bundle.config` 注册插件详情页的控制面板，键为包名 `@agents-anywhere/dsh-agent-bridge`。不再注册独立设置分类。面板提供全机默认应用、固定应用参数、自动启动开关和等待超时；保留的 CLI 设置按应用绑定。面板没有自己的样式：小节标题、事实列表和状态文字沿用插件详情页（与「来源信息」「版本」相同），表单和控件是官方共享组件。构建时从已安装的官方包编译 `PluginManagerPage.module.css` 和设置表单的 `fields.module.css`，详情页样式只保留用到的类；新版本删掉其中某个类时构建会失败。`./client` 导出的 `node` 条件保留已有 Node API，`default` 指向 DSH 客户端模块加载器需要的浏览器工厂 `lib/panel.js`。面板使用 Connection 的仅 owner 可访问路由 `/api/agents-anywhere/agent-bridge`：GET 读取快照，POST 保存或修复。卸载插件会撤销路由和客户端贡献。快照包含新增的 `aap` 传输元数据（`protocolVersion`、`services`、`instanceId`、`routerUrl`、`httpUrl`、`stdioCommand`）以及 `ConnectionState.aap` 中的实时 AAP 订阅/会话计数，不包含端点令牌或对话正文。
 
-连接状态通过仅 owner 可访问的 `/api/agents-anywhere/acp/connections` 读取；`?watch=1` 返回 NDJSON 实时流。建立、初始化、断开连接，以及添加、关闭会话、会话跟随终止或标题变化时推送新快照；会话总数按 ID 去重，包含尚未发送首条消息的 ACP 会话。面板只显示总数；快照和复制的诊断信息里还有各个客户端和它们的会话。客户端名称和版本来自 ACP initialize 上报，缺失时不猜测。流每 20 秒发空行心跳，不轮询状态；客户端 45 秒未收到数据会中断并重连，断线后 2 秒重试并标记旧快照。慢读取方只保留一个排队快照及最新待发状态。关闭面板或卸载插件会释放读取器、订阅和计时器。手动刷新单独读取连接快照，不修改设置草稿，也不会覆盖请求期间收到的新推送。
+连接状态通过仅 owner 可访问的 `/api/agents-anywhere/agent-bridge/connections` 读取；`?watch=1` 返回 NDJSON 实时流。建立、初始化、断开连接，以及添加、关闭会话、会话跟随终止或标题变化时推送新快照；会话总数按 ID 去重，包含尚未发送首条消息的 ACP 会话。面板只显示总数；快照和复制的诊断信息里还有各个客户端和它们的会话。客户端名称和版本来自 ACP initialize 上报，缺失时不猜测。流每 20 秒发空行心跳，不轮询状态；客户端 45 秒未收到数据会中断并重连，断线后 2 秒重试并标记旧快照。慢读取方只保留一个排队快照及最新待发状态。关闭面板或卸载插件会释放读取器、订阅和计时器。手动刷新单独读取连接快照，不修改设置草稿，也不会覆盖请求期间收到的新推送。
 
-ACP 目录中的 `startup.json` 以 0600 权限原子替换，DSH 关闭后启动器仍可读取，同目录的启动器共享设置。损坏的设置会让启动器停止自动启动；面板显示错误并允许覆盖修复。命令行参数优先于保存设置。`startup.lock` 协调多个编辑器的启动请求，`applications.lock` 协调各应用同时登记。持有者已退出的锁会被回收；两秒后仍没有写明持有者的锁（进程在创建之后、写入之前被杀掉会留下这样的锁）也会被回收。登记失败只记日志，不影响端点发布。`last-start.json` 记录最近一次启动就绪结果。启动脚本携带自己的 ACP 目录和 DSH 目录，自定义目录不再依赖编辑器额外传参。
+桥接目录中的 `startup.json` 以 0600 权限原子替换，DSH 关闭后启动器仍可读取，同目录的启动器共享设置。损坏的设置会让启动器停止自动启动；面板显示错误并允许覆盖修复。命令行参数优先于保存设置。`startup.lock` 协调多个编辑器的启动请求，`applications.lock` 协调各应用同时登记。持有者已退出的锁会被回收；两秒后仍没有写明持有者的锁（进程在创建之后、写入之前被杀掉会留下这样的锁）也会被回收。登记失败只记日志，不影响端点发布。`last-start.json` 记录最近一次启动就绪结果。启动脚本携带自己的桥接目录和 DSH 目录，自定义目录不再依赖编辑器额外传参。
 
-端点版本 1 新增可选的 `profileDirectory`，launcher 元数据新增可选 `home` 和 `dshHome`，旧读取方忽略它们。新启动的 CLI 按规范化 Profile 目录匹配，避免误连启动期间出现的其他实例。CLI 入口从官方 Desktop 安装布局推导，面板不接受任意命令。初步校验只接受已声明 Web 和 ACP bundle 的已有 Web Profile，最终以实际端点就绪为准。不自动创建或迁移 Profile，也不接管桌面会话。后台 CLI 进程当前持续运行，生命周期监管与真实安装包冷启动验收仍为独立工作。
+端点版本 1 携带 `profile_directory`，launcher 元数据新增可选 `home` 和 `dshHome`，旧读取方忽略它们。新启动的 CLI 按规范化 Profile 目录匹配，避免误连启动期间出现的其他实例。CLI 入口从官方 Desktop 安装布局推导，面板不接受任意命令。初步校验只接受已声明 Web 和 Bridge bundle 的已有 Web Profile，最终以实际端点就绪为准。不自动创建或迁移 Profile，也不接管桌面会话。后台 CLI 进程当前持续运行，生命周期监管与真实安装包冷启动验收仍为独立工作。
 
 ### 应用路由
 

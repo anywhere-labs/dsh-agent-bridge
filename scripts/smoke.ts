@@ -10,7 +10,8 @@ import {
   client as acpClient, methods, ndJsonStream, type ContentBlock, type RequestPermissionRequest, type RequestPermissionResponse,
   type SessionConfigOption, type SessionNotification, type ToolCallContent,
 } from '@agentclientprotocol/sdk'
-import { MeshCallClient } from 'meshcall'
+import { connectMeshCall } from '@anywhere-labs/aap/meshcall'
+import { Mesh, Router } from 'meshcall'
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -21,8 +22,8 @@ import { Readable, Writable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { connectDsh } from '../src/client.js'
-import { processAlive, readRecords, validProof } from '../src/endpoint.js'
-import { defaultHome, endpointsDirectory, launcherPath, RPC_SERVICE, TOKEN_METADATA } from '../src/paths.js'
+import { processAlive, readRecords } from '../src/endpoint.js'
+import { defaultHome, endpointsDirectory, launcherPath, routerAuthPath, RPC_SERVICE } from '../src/paths.js'
 
 type Message = Record<string, unknown>
 type Approve = 'ask' | 'allow' | 'reject'
@@ -36,7 +37,7 @@ acp  像编辑器一样启动生成的启动脚本，作为 ACP 客户端操作 
      initialize → session/list、session/new 或 session/load → 配置 → prompt
 
 通用选项：
-  --home <目录>          端点记录和启动脚本所在目录（默认 ~/.agents-anywhere/dsh-acp）
+  --home <目录>          端点记录和启动脚本所在目录（默认 ~/.agents-anywhere/dsh-agent-bridge）
 acp 选项：
   --list                 只列出 DSH 的会话（给了 --cwd 时只列这个目录的）
   --cwd <目录>           会话的工作目录（默认运行命令的目录）
@@ -81,7 +82,7 @@ async function rpc(home: string): Promise<number> {
     return 1
   }
   for (const { record } of stored) {
-    console.log(`  ${record.instanceId}  pid ${record.pid}${processAlive(record.pid) ? '' : '（已退出）'}  启动于 ${record.startedAt}  DSH ${record.runtimeVersion ?? '未知'}  插件 ${record.bridgeVersion}`)
+    console.log(`  ${record.instance_id}  pid ${record.pid}${processAlive(record.pid) ? '' : '（已退出）'}  启动于 ${record.started_at}  DSH ${record.runtime_version ?? '未知'}  插件 ${record.bridge_version}`)
   }
   const live = stored.find(item => processAlive(item.record.pid))
   if (!live) {
@@ -94,39 +95,38 @@ async function rpc(home: string): Promise<number> {
     if (!passed) failed++
     console.log(`${passed ? '✔' : '✘'} ${label}${detail ? `：${detail}` : ''}`)
   }
-  console.log(`\n检查最新的实例 ${record.instanceId}（${'unixPath' in record.endpoint ? record.endpoint.unixPath : record.endpoint.pipe}）`)
+  console.log(`\n检查最新的实例 ${record.instance_id}（${record.router_url}）`)
   if (process.platform !== 'win32') {
     const mode = (await stat(path)).mode & 0o777
     check((mode & 0o077) === 0, '端点记录只有本人可读', mode.toString(8))
-    if ('unixPath' in record.endpoint) {
-      const socket = (await stat(record.endpoint.unixPath)).mode & 0o777
-      check((socket & 0o077) === 0, 'socket 只有本人可连', socket.toString(8))
-    }
+    const authMode = (await stat(routerAuthPath(home, record.instance_id))).mode & 0o777
+    check((authMode & 0o077) === 0, 'Router 鉴权文件只有本人可读', authMode.toString(8))
   }
-  const client = new MeshCallClient(record.endpoint, `dsh-acp-smoke-${process.pid}`, { retry: false })
-  const metadata = { [TOKEN_METADATA]: record.token }
+  const unauthMesh = new Mesh(new Router(record.router_url), { peerId: `dsh-agent-bridge-smoke-anon-${process.pid}`, retry: false })
+  const badMesh = new Mesh(new Router(record.router_url), { token: `mk_bad_${randomBytes(32).toString('hex')}`, peerId: `dsh-agent-bridge-smoke-bad-${process.pid}`, retry: false })
+  const mesh = new Mesh(new Router(record.router_url), { token: record.token, peerId: `dsh-agent-bridge-smoke-${process.pid}`, retry: false })
   try {
-    const nonce = randomBytes(24).toString('base64url')
-    const hello = await client.unary<Message, Message>(RPC_SERVICE, 'hello', { nonce }, { timeoutMs: 5_000 })
-    check(validProof(record.token, nonce, hello.proof), 'hello：端点证明自己持有记录里的令牌，令牌没有发出去')
-    const anonymous = await rejection(client.unary(RPC_SERVICE, 'info', {}, { timeoutMs: 5_000 }))
+    const anonymous = await rejection(unauthMesh.unary(RPC_SERVICE, 'info', {}, { instance: record.instance_id, timeoutMs: 5_000 }))
     check(anonymous !== undefined, 'info 不带令牌被拒绝', anonymous)
-    const forged = await rejection(client.unary(RPC_SERVICE, 'info', {},
-      { metadata: { [TOKEN_METADATA]: randomBytes(32).toString('base64url') }, timeoutMs: 5_000 }))
+    const forged = await rejection(badMesh.unary(RPC_SERVICE, 'info', {}, { instance: record.instance_id, timeoutMs: 5_000 }))
     check(forged !== undefined, 'info 带错误令牌被拒绝', forged)
-    const info = await client.unary<Message, Message>(RPC_SERVICE, 'info', {}, { metadata, timeoutMs: 5_000 })
+    const info = await mesh.unary<Message, Message>(RPC_SERVICE, 'info', {}, { instance: record.instance_id, timeoutMs: 5_000 })
     check(info.acpProtocolVersion === 1, 'info 带令牌返回插件状态', JSON.stringify(info))
     const interactions = fields(info.interactions)
     check(interactions.approvals === true && interactions.questions === true, '审批和提问已接入 DSH', JSON.stringify(interactions))
 
-    const denied = client.duplex<Message, Message, Message>(RPC_SERVICE, 'connect', {}, {})
+    const aap = connectMeshCall(mesh, { instance: record.instance_id })
+    const { agents } = await aap.getAgents()
+    check(agents.length === 1 && agents[0]?.id === 'dsh', '经本地 MeshCall Router 调用原生 AAP getAgents()', JSON.stringify(agents[0]?.id))
+
+    const denied = unauthMesh.duplex<Message, Message, Message>(RPC_SERVICE, 'connect', {}, { instance: record.instance_id })
     const refused = await rejection(withTimeout(denied[Symbol.asyncIterator]().next(), 10_000, 'connect'))
     check(refused !== undefined, 'connect 不带令牌被拒绝', refused)
 
-    const call = client.duplex<Message, Message, Message>(RPC_SERVICE, 'connect', {}, { metadata })
+    const call = mesh.duplex<Message, Message, Message>(RPC_SERVICE, 'connect', {}, { instance: record.instance_id })
     const output = call[Symbol.asyncIterator]()
     await call.send({ jsonrpc: '2.0', id: 1, method: 'initialize',
-      params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'dsh-acp-smoke', version: '1.0.0' } } })
+      params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'dsh-agent-bridge-smoke', version: '1.0.0' } } })
     let reply: Message | undefined
     while (reply?.id !== 1) {
       const next = await withTimeout(output.next(), 10_000, 'initialize')
@@ -141,13 +141,15 @@ async function rpc(home: string): Promise<number> {
   } catch (error) {
     check(false, 'RPC 调用失败', message(error))
   } finally {
-    await client.close().catch(() => undefined)
+    await unauthMesh.close().catch(() => undefined)
+    await badMesh.close().catch(() => undefined)
+    await mesh.close().catch(() => undefined)
   }
   // The public client other programs use, with the ACP SDK on its stream.
   try {
-    const dsh = await connectDsh({ home, instance: record.instanceId })
+    const dsh = await connectDsh({ home, instance: record.instance_id })
     try {
-      const connection = acpClient({ name: 'dsh-acp-smoke' }).connect(dsh.openAcpStream())
+      const connection = acpClient({ name: 'dsh-agent-bridge-smoke' }).connect(dsh.openAcpStream())
       const initialized = await withTimeout(connection.agent.request(methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {} }), 10_000, 'initialize')
       check(initialized.protocolVersion === 1, '公开客户端接口（connectDsh 加 ACP SDK）连上 DSH 并完成 initialize',
         `契约版本 ${dsh.info.version}，插件 ${dsh.info.bridgeVersion}`)
@@ -308,13 +310,13 @@ async function acp(options: AcpOptions): Promise<number> {
   const call = <T>(request: Promise<T>): Promise<T> =>
     Promise.race([request, exited.then(code => { throw new Error(`启动脚本已退出（退出码 ${code}），原因见上面的输出`) })])
   const output = new Output()
-  const connection = acpClient({ name: 'dsh-acp-smoke' })
+  const connection = acpClient({ name: 'dsh-agent-bridge-smoke' })
     .onNotification(methods.client.session.update, ({ params }) => { output.update(params) })
     .onRequest(methods.client.session.requestPermission, ({ params, signal }) => permission(params, signal, options.approve, output))
     .connect(ndJsonStream(Writable.toWeb(child.stdin) as WritableStream<Uint8Array>, Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>))
   try {
     const initialized = await call(connection.agent.request(methods.agent.initialize,
-      { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'dsh-acp-smoke', version: '1.0.0' } }))
+      { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'dsh-agent-bridge-smoke', version: '1.0.0' } }))
     const capabilities = initialized.agentCapabilities
     console.log(`✔ initialize：${initialized.agentInfo?.title ?? initialized.agentInfo?.name ?? '?'} ${initialized.agentInfo?.version ?? ''}，ACP ${initialized.protocolVersion}`
       + `，加载会话 ${capabilities?.loadSession ? '是' : '否'}，图片 ${capabilities?.promptCapabilities?.image ? '是' : '否'}`)

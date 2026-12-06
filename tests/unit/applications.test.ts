@@ -17,7 +17,7 @@ function app(kind: Application['kind'], root = '/apps'): Application {
     launcher: { runtime, script: `${root}/${kind}.js`, electron: true, dshHome } }
 }
 const next = app('next'), beta = app('beta'), official = app('official')
-const record = (a: Application, startedAt = '') => ({ application: a, instanceId: a.id, profileDirectory: a.profileDirectory, startedAt }) as EndpointRecord
+const record = (a: Application, startedAt = '') => ({ application: a, instance_id: a.id, profile_directory: a.profileDirectory, started_at: startedAt }) as EndpointRecord
 
 test('selection is independent of launch order; same Profile fallback precedes another home; pinning never falls back', () => {
   for (const apps of [[next, beta, official], [official, next, beta], [beta, official, next]]) {
@@ -111,8 +111,8 @@ test('process inspection recognizes a pending app but excludes Node-mode launche
     { pid: 10, command: `${next.launcher.runtime} /plugin/stdio.js` },
     { pid: 11, command: `${beta.launcher.runtime} --expose-internals /host/index.js` },
     { pid: 12, command: `${official.launcher.runtime} --type=renderer` },
-    // The Windows launcher, dsh-acp.cmd, quotes the script path: another editor's launcher is not the app running.
-    { pid: 14, command: `"${official.launcher.runtime}" "C:\\Users\\张三\\dsh-agent-bridge\\lib\\stdio.js" --home "C:\\Users\\张三\\.agents-anywhere\\dsh-acp"` },
+    // The Windows launcher, dsh-agent-bridge.cmd, quotes the script path: another editor's launcher is not the app running.
+    { pid: 14, command: `"${official.launcher.runtime}" "C:\\Users\\张三\\dsh-agent-bridge\\lib\\stdio.js" --home "C:\\Users\\张三\\.agents-anywhere\\dsh-agent-bridge"` },
   ]
   assert.deepEqual(applicationsInProcesses([next, beta, official], rows, 99), [])
   rows.push({ pid: 13, command: `"${official.launcher.runtime}"` })

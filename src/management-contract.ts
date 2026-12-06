@@ -1,5 +1,5 @@
 /** JSON-only contract shared by the panel and Host. No endpoint tokens or credentials. */
-export const MANAGEMENT_PATH = '/api/agents-anywhere/acp'
+export const MANAGEMENT_PATH = '/api/agents-anywhere/agent-bridge'
 export const CONNECTIONS_PATH = `${MANAGEMENT_PATH}/connections`
 export interface ConnectionDetails {
   id: string
@@ -9,7 +9,6 @@ export interface ConnectionDetails {
   sessions: { id: string; cwd: string; title?: string }[]
 }
 export interface AapConnectionSummary {
-  wsConnections: number
   activeWatchers: number
   trackedSessions: number
 }
@@ -25,10 +24,10 @@ export interface ConnectionState {
 export interface AapManagementInfo {
   protocolVersion: string
   services: readonly string[]
+  instanceId: string
+  routerUrl: string
+  httpUrl: string
   stdioCommand: string
-  localHttpEnabled: boolean
-  wsUrl?: string
-  httpUrl?: string
 }
 export interface StartupSettings {
   enabled: boolean

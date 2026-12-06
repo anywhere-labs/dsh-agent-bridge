@@ -1,42 +1,53 @@
 /**
- * Endpoint records: one JSON file per running plugin instance, written by the
- * plugin and read by its RPC clients. Part of the local RPC contract (see
- * contract.ts): records of another contract version are skipped. Node built-ins only.
+ * Endpoint discovery records: one 0600 JSON file per running plugin instance,
+ * written atomically by the plugin and read by AA Connector and local RPC clients.
+ * Part of the local RPC contract (see contract.ts): records of another contract
+ * version are skipped. Node built-ins only.
  */
 
-import { parseApplication } from './applications.js'
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { chmod, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { CONTRACT_VERSION, parseAapInfo, PROTOCOL, RPC_SERVICE, type AapEndpointInfo } from './contract.js'
+import { parseApplication, type Application } from './applications.js'
+import { CONTRACT_VERSION } from './contract.js'
 import type { LauncherTarget } from './launcher.js'
-import { endpointsDirectory, type LocalEndpoint } from './paths.js'
+import { endpointsDirectory } from './paths.js'
 
 export interface EndpointRecord {
-  version: typeof CONTRACT_VERSION
+  v: typeof CONTRACT_VERSION
   protocol: 'meshcall'
-  service: typeof RPC_SERVICE
-  instanceId: string
+  instance_id: string
   pid: number
   /** ISO time the plugin instance started serving; clients prefer the newest. */
-  startedAt: string
-  endpoint: LocalEndpoint
-  /** Required as call metadata; the record file is readable by its owner only. */
+  started_at: string
+  router_url: string
+  http_url: string
+  /** Scoped MeshCall client API key (`mk_client_...`); the record file is readable by its owner only (0600). */
   token: string
-  bridgeVersion: string
-  runtimeVersion?: string
+  services: readonly string[]
+  aap_protocol_version: string
+  bridge_version: string
+  runtime_version?: string
+  profile_directory?: string
   /** What this instance's launcher runs, so that it can take the launcher over when another instance unloads. */
-  application?: import('./applications.js').Application
-  profileDirectory?: string
+  application?: Application
   launcher?: LauncherTarget
-  /** Native AAP v0.1 services co-hosted on the same MeshCall endpoint. */
-  aap?: AapEndpointInfo
 }
 
 export interface StoredRecord { path: string, record: EndpointRecord }
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+}
+
+function validUrl(value: unknown, protocols: readonly string[]): string | undefined {
+  if (typeof value !== 'string' || !value) return undefined
+  try {
+    const parsed = new URL(value)
+    return protocols.includes(parsed.protocol) ? value : undefined
+  } catch {
+    return undefined
+  }
 }
 
 function launcherTarget(value: unknown): LauncherTarget | undefined {
@@ -54,27 +65,37 @@ export function parseRecord(text: string): EndpointRecord | undefined {
   let value: Record<string, unknown> | undefined
   try { value = object(JSON.parse(text)) } catch { return undefined }
   if (!value) return undefined
-  const endpoint = object(value.endpoint)
-  const local = typeof endpoint?.unixPath === 'string' && endpoint.unixPath ? { unixPath: endpoint.unixPath }
-    : typeof endpoint?.pipe === 'string' && endpoint.pipe ? { pipe: endpoint.pipe } : undefined
-  if (value.version !== CONTRACT_VERSION || value.protocol !== 'meshcall' || value.service !== RPC_SERVICE || !local
-    || typeof value.instanceId !== 'string' || !value.instanceId
+  const routerUrl = validUrl(value.router_url, ['ws:', 'wss:'])
+  const httpUrl = validUrl(value.http_url, ['http:', 'https:'])
+  if (value.v !== CONTRACT_VERSION || value.protocol !== 'meshcall'
+    || typeof value.instance_id !== 'string' || !value.instance_id
     || typeof value.pid !== 'number' || !Number.isSafeInteger(value.pid) || value.pid <= 0
-    || typeof value.startedAt !== 'string' || Number.isNaN(Date.parse(value.startedAt))
+    || typeof value.started_at !== 'string' || Number.isNaN(Date.parse(value.started_at))
+    || !routerUrl || !httpUrl
     || typeof value.token !== 'string' || value.token.length < 32
-    || typeof value.bridgeVersion !== 'string') return undefined
+    || !Array.isArray(value.services) || value.services.length === 0
+    || !value.services.every((s): s is string => typeof s === 'string' && s.length > 0)
+    || typeof value.aap_protocol_version !== 'string' || !value.aap_protocol_version
+    || typeof value.bridge_version !== 'string') return undefined
   // Optional fields that do not parse are left out; the record itself stays usable.
   const launcher = launcherTarget(value.launcher)
   const application = parseApplication(value.application)
-  const aap = parseAapInfo(value.aap)
   return {
-    version: CONTRACT_VERSION, protocol: 'meshcall', service: RPC_SERVICE, instanceId: value.instanceId, pid: value.pid,
-    startedAt: value.startedAt, endpoint: local, token: value.token, bridgeVersion: value.bridgeVersion,
-    ...(typeof value.runtimeVersion === 'string' ? { runtimeVersion: value.runtimeVersion } : {}),
-    ...(launcher ? { launcher } : {}),
+    v: CONTRACT_VERSION,
+    protocol: 'meshcall',
+    instance_id: value.instance_id,
+    pid: value.pid,
+    started_at: value.started_at,
+    router_url: routerUrl,
+    http_url: httpUrl,
+    token: value.token,
+    services: [...value.services],
+    aap_protocol_version: value.aap_protocol_version,
+    bridge_version: value.bridge_version,
+    ...(typeof value.runtime_version === 'string' ? { runtime_version: value.runtime_version } : {}),
+    ...(typeof value.profile_directory === 'string' ? { profile_directory: value.profile_directory } : {}),
     ...(application ? { application } : {}),
-    ...(typeof value.profileDirectory === 'string' ? { profileDirectory: value.profileDirectory } : {}),
-    ...(aap ? { aap } : {}),
+    ...(launcher ? { launcher } : {}),
   }
 }
 
@@ -86,8 +107,8 @@ export function recordPath(home: string, instanceId: string): string {
 export async function writeRecord(home: string, record: EndpointRecord): Promise<string> {
   const directory = endpointsDirectory(home)
   await mkdir(directory, { recursive: true, mode: 0o700 })
-  const path = recordPath(home, record.instanceId)
-  const temporary = join(directory, `.${record.instanceId}.${randomUUID()}.tmp`)
+  const path = recordPath(home, record.instance_id)
+  const temporary = join(directory, `.${record.instance_id}.${randomUUID()}.tmp`)
   try {
     await writeFile(temporary, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600, flag: 'wx' })
     if (process.platform !== 'win32') await chmod(temporary, 0o600)
@@ -110,26 +131,10 @@ export async function readRecords(home: string): Promise<StoredRecord[]> {
     const path = join(directory, name)
     try {
       const record = parseRecord(await readFile(path, 'utf8'))
-      if (record && `${record.instanceId}.json` === name) records.push({ path, record })
+      if (record && `${record.instance_id}.json` === name) records.push({ path, record })
     } catch { /* A record removed while listing is simply gone. */ }
   }
-  return records.sort((a, b) => Date.parse(b.record.startedAt) - Date.parse(a.record.startedAt))
-}
-
-/**
- * What the endpoint answers to a client's nonce before the client reveals the
- * token: only the process that wrote the record can compute it. A reused PID
- * or a squatted pipe name therefore never receives the token or ACP traffic.
- */
-export function endpointProof(token: string, nonce: string): string {
-  return createHmac('sha256', token).update(`${PROTOCOL}/${CONTRACT_VERSION} endpoint ${nonce}`).digest('base64url')
-}
-
-export function validProof(token: string, nonce: string, proof: unknown): boolean {
-  if (typeof proof !== 'string') return false
-  const expected = Buffer.from(endpointProof(token, nonce))
-  const given = Buffer.from(proof)
-  return given.length === expected.length && timingSafeEqual(given, expected)
+  return records.sort((a, b) => Date.parse(b.record.started_at) - Date.parse(a.record.started_at))
 }
 
 /** Whether a process with this id exists; EPERM still proves it does. */

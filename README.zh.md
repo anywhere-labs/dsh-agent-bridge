@@ -6,11 +6,10 @@
 
 这是一个 DSH 插件，以 npm 包 `@agents-anywhere/dsh-agent-bridge` 发布。它运行在 DSH 进程里，和 DSH Desktop 使用同一套会话：在外部客户端开始的对话会出现在 DSH Desktop 的侧边栏，DSH 里已有的对话也可以从客户端继续。它复用 DSH 的运行环境和配置，不需要单独的 profile，也不需要登录 Agents Anywhere。DSH Desktop 没有运行时，启动脚本可以自动启动它。
 
-提供四种接入方式：
+提供两种接入方式：
 
-- **ACP / AAP v0.1 stdio（默认自动识别）**：支持 ACP 或 AAP 的应用和脚本直接运行同一启动脚本（`dsh-acp`），默认以 `--protocol auto` 按首帧自动识别 ACP JSON-RPC 或多路复用 AAP v0.1 NDJSON，也支持显式指定 `--protocol acp` 或 `--protocol aap`。
-- **本机 RPC 客户端接口（MeshCall）**：程序通过 `@agents-anywhere/dsh-agent-bridge/client` 连接运行中的 DSH 私有本机 MeshCall 端点，打开 ACP 连接（`openAcpStream()` / `openAcpCall()`）或原生 AAP v0.1 客户端（`openAapClient()`，访问 `aap.v1.Agents` 与 `aap.v1.Sessions`），见[从其他程序连接](#从其他程序连接)。
-- **可选的本机 WebSocket 与 HTTP+SSE（AAP v0.1）**：默认关闭（`aapLocalHttp: false`）以最小化本机端口暴露面；在插件配置中开启（`aapLocalHttp: true`，可选 `aapLocalPort`）或设置 `DSH_AGENT_BRIDGE_AAP_HTTP=1` 后，仅绑定 `127.0.0.1`，在端点记录中写入 `wsUrl` 与 `httpUrl`，并强制校验每实例 Bearer 令牌、回环 `Host` 头与非浏览器 `Origin` 头。
+- **本机 MeshCall Router（默认开启，供 Agents Anywhere Connector 与程序直连）**：插件随启动在 `127.0.0.1` 拉起一个内嵌 `meshcall-router`（默认随机端口 `routerPort: 0`，可通过 `routerPort` 或环境变量 `DSH_AGENT_BRIDGE_PORT` 指定），配合无 `anonymous` 权限的 `0600` 双 API Key 鉴权文件，在实例 UUID `instance_id` 下同时挂载 `aap.v1.Agents`、`aap.v1.Sessions` 与 `aa.dsh.bridge.v1.Acp`，并在 `~/.agents-anywhere/dsh-agent-bridge/endpoints/<instance_id>.json` 写入 `0600` 发现记录。AA Connector 等任意 MeshCall 客户端可直接通过 `Mesh.connect(new Router(record.router_url), { token: record.token })` 接入，也可使用 `@agents-anywhere/dsh-agent-bridge/client`，见[从其他程序连接](#从其他程序连接)。
+- **ACP / AAP v0.1 stdio（默认自动识别）**：支持 ACP 或 AAP 的应用和脚本直接运行同一启动脚本（`dsh-agent-bridge`），默认以 `--protocol auto` 按首帧自动识别 ACP JSON-RPC 或多路复用 AAP v0.1 NDJSON，也支持显式指定 `--protocol acp` 或 `--protocol aap`。
 
 ## 可以做什么
 
@@ -55,8 +54,8 @@ DSH 加载插件后，会在本机写入一个启动脚本：
 
 | 系统 | 启动脚本 |
 | --- | --- |
-| macOS、Linux | `~/.agents-anywhere/dsh-acp/bin/dsh-acp` |
-| Windows | `%USERPROFILE%\.agents-anywhere\dsh-acp\bin\dsh-acp.cmd` |
+| macOS、Linux | `~/.agents-anywhere/dsh-agent-bridge/bin/dsh-agent-bridge` |
+| Windows | `%USERPROFILE%\.agents-anywhere\dsh-agent-bridge\bin\dsh-agent-bridge.cmd` |
 
 启动脚本使用 DSH 自带的 Node.js 运行环境（DSH Desktop 也是），电脑上不需要另外安装 Node.js。DSH 每次加载插件都会重写它，DSH 升级或移动位置后不用手动修改。
 
@@ -68,21 +67,22 @@ DSH 加载插件后，会在本机写入一个启动脚本：
 - **级联选项与命令目录**：`inspect_context` 与 `set_selections` 暴露 DSH 的 `model`、`reasoning_effort`、`permission`、首轮前 `preset`、`plan_mode` 与 `agent_team` 选项以及斜杠命令和技能。
 - **发送幂等与队列控制**：`sessions.send` 按 `client_msg_id` 对重试去重并统一广播单条 `UserItem`，同时返回真实 DSH 队列 ID，支持 `cancel_queued` 与 `promote_queued`（`steer` / `interrupt_and_send`）。
 - **状态化交互与多态 Slots**：审批、`ask_user_question` 表单与 `plan_review` 统一投影到 `Snapshot.interactions`，任一在线客户端或 DSH Desktop 均可原子作答；子代理时间线（按需懒加载）、待办清单（`todos`）和计划文档（`plan`）以多态 Slot 暴露，子代理审批自动携带 `slot_id` 冒泡到主会话。
-- **退订不中断与宿主路径附件**：取消订阅或断开 stdio / WebSocket / SSE 不会中断运行中的 DSH 轮次（需显式调用 `sessions.interrupt`）；本地图片与文件通过宿主路径引用，帧内零 Base64 膨胀。
+- **退订不中断与宿主路径附件**：取消订阅或断开 stdio / MeshCall 连接不会中断运行中的 DSH 轮次（需显式调用 `sessions.interrupt`）；本地图片与文件通过宿主路径引用，帧内零 Base64 膨胀。
 
 ## 接入 ACP 或 AAP 客户端
 
+- **Agents Anywhere Connector**：读取 `~/.agents-anywhere/dsh-agent-bridge/endpoints/<instance_id>.json`，直接以 `Mesh.connect(new Router(record.router_url), { token: record.token })` + `connectMeshCall(mesh, { instance: record.instance_id })` 接入。
 - **ACP 与 AAP stdio 客户端**：将上表中的启动脚本完整路径配置为客户端的 Agent 命令即可（默认按首帧自动识别 ACP / AAP v0.1）；如需显式锁定协议，可传入 `["--protocol", "aap"]` 或 `["--protocol", "acp"]`。
 
 ## 管理面板
 
-在「插件 → Agent 接入」详情页的控制面板查看 ACP 与 AAP v0.1 就绪状态、复制 ACP 或 AAP stdio 连接命令、查看可选的本机 WebSocket / HTTP+SSE 端点地址，设置自动启动和等待超时（1–600 秒，默认 90 秒），以及检查、修复启动脚本。复制的诊断信息含本机路径、客户端信息、AAP 传输状态和会话标题，不含端点令牌或对话正文。检查不会启动 App；修复会刷新共享连接脚本，不改变默认应用选择。
+在「插件 → Agent 接入」详情页的控制面板查看 ACP 与 AAP v0.1 就绪状态、复制 ACP 或 AAP stdio 连接命令、查看本机 MeshCall Router 地址（`routerUrl`、`httpUrl`）与 `instanceId`，设置自动启动和等待超时（1–600 秒，默认 90 秒），以及检查、修复启动脚本。复制的诊断信息含本机路径、客户端信息、AAP 传输状态和会话标题，不含端点令牌或对话正文。检查不会启动 App；修复会刷新共享连接脚本，不改变默认应用选择。
 
 连接数和会话数会实时更新，也可以点击「刷新」手动读取；同一会话被多个客户端连接时只计一次。面板目前不列出连接的客户端，复制的诊断信息里有各个客户端和它们的会话。实时更新中断时会显示提示并自动重连，刷新不会覆盖未保存的设置。
 
 支持 ACP 草案 `session/set_title` 的客户端可以通过插件重命名 DSH 会话，保存后的标题会同步给已关联客户端。客户端仅修改本地显示名称时，不会更改 DSH 标题。
 
-设置写入 ACP 目录的 `startup.json`，退出 DSH 后仍生效，同一启动脚本的编辑器共享。显式 `--no-start` 禁止自动启动，`--start-timeout` 覆盖保存的超时。已有实例优先复用；多个编辑器请求启动时串行协调。最近一次启动结果保存在 `last-start.json`。
+设置写入插件目录（`~/.agents-anywhere/dsh-agent-bridge`）的 `startup.json`，退出 DSH 后仍生效，同一启动脚本的编辑器共享。显式 `--no-start` 禁止自动启动，`--start-timeout` 覆盖保存的超时。已有实例优先复用；多个编辑器请求启动时串行协调。最近一次启动结果保存在 `last-start.json`。
 
 ## 连接与自动启动
 
@@ -103,10 +103,10 @@ DSH 加载插件后，会在本机写入一个启动脚本：
 启动脚本可以直接在终端运行：
 
 ```bash
-~/.agents-anywhere/dsh-acp/bin/dsh-acp --check
+~/.agents-anywhere/dsh-agent-bridge/bin/dsh-agent-bridge --check
 ```
 
-`--check` 连接正在运行的 DSH（不会启动 DSH），打印 DSH 版本、插件版本、审批和提问是否已经接通，以及对外声明的 AAP 传输元数据（`protocolVersion`、`services`，以及开启本机 HTTP/WS 时的 `wsUrl`/`httpUrl`）；`--protocol <auto|acp|aap>` 选择 stdio 协议模式（默认 `auto`，按首帧自动识别 ACP / AAP v0.1，也可显式锁定 `acp` 或 `aap`）；`--list` 列出可以连接的 DSH；同时运行多个 DSH 时，优先连接面板选择的默认应用，也可以用 `--instance <实例 ID>` 指定。`--version` 只显示插件版本。设置环境变量 `DSH_ACP_DEBUG=1` 后，连接过程的诊断信息会写到标准错误输出。
+`--check` 连接正在运行的 DSH（不会启动 DSH），打印 DSH 版本、插件版本、审批和提问是否已经接通，以及对外声明的 AAP 传输元数据（`protocolVersion`、`services`、`instanceId`、`routerUrl`、`httpUrl`）；`--protocol <auto|acp|aap>` 选择 stdio 协议模式（默认 `auto`，按首帧自动识别 ACP / AAP v0.1，也可显式锁定 `acp` 或 `aap`）；`--list` 列出可以连接的 DSH；同时运行多个 DSH 时，优先连接面板选择的默认应用，也可以用 `--instance <实例 ID>` 指定。`--version` 只显示插件版本。设置环境变量 `DSH_AGENT_BRIDGE_DEBUG=1` 后，连接过程的诊断信息会写到标准错误输出。
 
 插件自身的日志在 DSH 的日志里，以 `agent-bridge` 开头。
 
@@ -129,33 +129,40 @@ DSH 加载插件后，会在本机写入一个启动脚本：
 ## 数据与安全
 
 - 所有通信只在本机进行，不经过 Agents Anywhere Server，也不需要账号。
-- 插件只在当前用户可访问的位置监听：macOS、Linux 上是权限为私有的 Unix 套接字，Windows 上是命名管道。连接还要提供一个随机令牌，令牌保存在只有当前用户能读的文件里，每次 DSH 启动都会重新生成。
-- 本机 AAP WebSocket 与 HTTP+SSE 传输默认关闭（`aapLocalHttp: false`）。显式开启后仅绑定 `127.0.0.1`，要求通过 `Authorization: Bearer <token>`（或 `X-AA-Token`）携带同一个每实例随机令牌，强制校验回环 `Host` 头与端口（防御 DNS rebinding），并拒绝携带浏览器 `Origin` 头的请求（防御跨站网页访问与 CSWSH）。
-- 启动脚本和客户端接口在发送令牌之前，会先让对方证明自己持有这个令牌；证明不对的端点（例如 DSH 退出后被别的程序占用）会被跳过，令牌和对话内容不会交给它。
-- 能运行启动脚本的本机用户，可以像在 DSH Desktop 里一样使用这台电脑上的所有 DSH 会话；这个用户通过客户端接口运行的程序也一样。
+- 内嵌 `meshcall-router` 仅监听 `127.0.0.1`，配合无 `anonymous` 权限的 `0600` 鉴权文件与两套 256-bit 随机 API Key（`server` key 仅可注册绑定该 `instance_id` 的服务；`client` key 仅可调用桥接服务与 `meshcall.router.v1.Registry/*`）。
+- 发现记录（`endpoints/<instance_id>.json`）以 `0600` 权限原子写入（仅当前用户可读），每次 DSH 启动都会重新生成。
+- 能运行启动脚本或读取 `0600` 端点记录的本机用户，可以像在 DSH Desktop 里一样使用这台电脑上的所有 DSH 会话；这个用户通过客户端接口运行的程序也一样。
 - 客户端声明的 stdio MCP 服务器由 DSH 以当前用户的身份启动，和 DSH 自己配置的 MCP 服务器一样不在 DSH 的沙箱里运行。
 
 ## 从其他程序连接
 
-其他程序可以不经过启动脚本，直接通过插件的本机 RPC 连接正在运行的 DSH。这层 RPC 是有兼容约定的公开接口。包的 `client` 入口不依赖 DSH 运行时：它负责找到 DSH、核验端点身份证明，并打开 ACP 连接（`openAcpStream()` / `openAcpCall()`）或原生 AAP v0.1 客户端（`openAapClient()`，以及开启本机 HTTP/WS 时的 `openAapWebSocket()` / `openAapHttpSse()`）。
+其他程序（包括 Agents Anywhere Connector）可以直接通过 `meshcall` 和 `@anywhere-labs/aap/meshcall` 连入内嵌的 `meshcall-router`，也可以使用 `@agents-anywhere/dsh-agent-bridge/client` 打开 ACP 连接（`openAcpStream()` / `openAcpCall()`）或原生 AAP v0.1 客户端（`openAapClient()`）。
 
 ```ts
+// 方式一：直接通过 MeshCall Router 连接（AA Connector 接入方式）
+import { connectMeshCall } from '@anywhere-labs/aap/meshcall'
+import { Mesh, Router } from 'meshcall'
+import { listInstances } from '@agents-anywhere/dsh-agent-bridge/client'
+
+const [record] = await listInstances()
+const mesh = await Mesh.connect(new Router(record.router_url), { token: record.token })
+const aap = connectMeshCall(mesh, { instance: record.instance_id })
+const { agents } = await aap.getAgents()
+```
+
+```ts
+// 方式二：便捷客户端接口（ACP + AAP）
 import { client } from '@agentclientprotocol/sdk'
 import { connectDsh } from '@agents-anywhere/dsh-agent-bridge/client'
 
 const dsh = await connectDsh()
-
-// ACP v1
 const acp = client({ name: 'my-tool' }).connect(dsh.openAcpStream())
-
-// 在同一 MeshCall 连接上打开原生 AAP v0.1 客户端
 const aap = dsh.openAapClient()
-const { agents } = await aap.getAgents()
 ```
 
 此接口连接运行中的 DSH，不会自动启动 Desktop。契约内容、兼容约定和完整的客户端接口见[技术说明](TECHNICAL.zh.md#本机-rpc)。
 
-需要自动启动、但运行不了启动脚本的程序（例如在 Windows 上不经 shell 启动进程、因而运行不了 `.cmd` 的程序），可以读取启动脚本旁边的 `dsh-acp.json`：它写明了启动脚本运行的程序、参数和环境变量，照它直接启动即可，效果和运行启动脚本相同。格式见[技术说明](TECHNICAL.zh.md#端点记录与启动脚本)。
+需要自动启动、但运行不了启动脚本的程序（例如在 Windows 上不经 shell 启动进程、因而运行不了 `.cmd` 的程序），可以读取启动脚本旁边的 `dsh-agent-bridge.json`：它写明了启动脚本运行的程序、参数和环境变量，照它直接启动即可，效果和运行启动脚本相同。格式见[技术说明](TECHNICAL.zh.md#端点记录与启动脚本)。
 
 ## 开发与发布
 

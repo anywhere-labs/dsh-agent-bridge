@@ -191,24 +191,16 @@ export function Panel({ language }: { language: string }) {
         <h4 className={detail.sectionTitle}>{t(`AAP v${state.aap.protocolVersion} 传输`, `AAP v${state.aap.protocolVersion} transports`)}</h4>
         {connections.aap && <span className={detail.sectionCount}>
           {count(connections.aap.activeWatchers, '订阅', 'watcher')} · {count(connections.aap.trackedSessions, '会话', 'session')}
-          {connections.aap.wsConnections > 0 ? ` · ${count(connections.aap.wsConnections, 'WS 连接', 'WS connection')}` : ''}
         </span>}
         <span className={detail.versionSpacer} />
         <CopyButton text={state.aap.stdioCommand} label={t('复制 AAP 命令', 'Copy AAP command')} copiedLabel={t('已复制', 'Copied')} />
       </div>
       <dl className={detail.facts}>
         <Fact label={t('MeshCall 服务', 'MeshCall services')}><code>{state.aap.services.join(', ')}</code></Fact>
+        <Fact label={t('实例 ID', 'Instance ID')}><code>{state.aap.instanceId}</code></Fact>
+        <Fact label={t('MeshCall Router', 'MeshCall Router')}><code>{state.aap.routerUrl}</code></Fact>
+        <Fact label={t('MeshCall HTTP', 'MeshCall HTTP')}><code>{state.aap.httpUrl}</code></Fact>
         <Fact label={t('AAP stdio 命令', 'AAP stdio command')}><code>{state.aap.stdioCommand}</code></Fact>
-        <Fact label={t('本机 WebSocket', 'Local WebSocket')}>
-          {state.aap.wsUrl
-            ? <code>{state.aap.wsUrl}</code>
-            : t('默认关闭（可在插件配置中开启）', 'Disabled by default (enable in plugin config)')}
-        </Fact>
-        <Fact label={t('本机 HTTP+SSE', 'Local HTTP+SSE')}>
-          {state.aap.httpUrl
-            ? <code>{state.aap.httpUrl}</code>
-            : t('默认关闭（仅限 127.0.0.1 + 令牌鉴权）', 'Disabled by default (127.0.0.1 + bearer token only)')}
-        </Fact>
       </dl>
     </section>}
     <section className={detail.detailSection} aria-label={t('首选项', 'Preferences')}>

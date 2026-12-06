@@ -12,8 +12,6 @@ import type { ToolCallView, ToolResultView } from '@deepseek-ai/dsh-tools'
 import { blockText, clip, expandStreamRecords, parseArguments, planEntries } from '../acp/convert.js'
 import { record, type Fields } from '../host/types.js'
 
-const ITEM_SEQ_STRIDE = 1000
-
 export type ResolveAttachmentPath = (kind: 'image' | 'file', attachment: Fields) => string | undefined
 
 export function userItemIdOf(clientMsgId: string): string {
@@ -90,7 +88,7 @@ function toolLocations(view: ToolCallView | undefined): ToolItem['locations'] {
   return locations.length > 0 ? locations : undefined
 }
 
-function toolDiffs(view: ToolResultView | undefined): ToolItem['diffs'] {
+function toolDiffs(view: ToolResultView | ToolCallView | undefined): ToolItem['diffs'] {
   const raw = record(view).diffs
   if (!Array.isArray(raw)) return undefined
   const diffs: NonNullable<ToolItem['diffs']> = []
@@ -104,6 +102,30 @@ function toolDiffs(view: ToolResultView | undefined): ToolItem['diffs'] {
     })
   }
   return diffs.length > 0 ? diffs : undefined
+}
+
+function formatToolResultView(view: ToolResultView | undefined): string | undefined {
+  if (!view) return undefined
+  switch (view.card) {
+    case 'terminal':
+      return typeof view.output === 'string' && view.output ? view.output : undefined
+    case 'search': {
+      const lines = view.shape === 'paths'
+        ? view.paths
+        : view.files.flatMap(file => file.matches.map(match => `${file.path}:${match.lineNumber}: ${match.line}`))
+      if (lines.length === 0 && !view.truncated) return undefined
+      return `${lines.join('\n')}${view.truncated ? `\n…（共 ${view.total} 项，只列出一部分）` : ''}`
+    }
+    case 'generic':
+    case 'read':
+      if (Array.isArray(view.content)) {
+        const text = blockText(view.content)
+        if (text) return text
+      }
+      return undefined
+    default:
+      return undefined
+  }
 }
 
 function dshDomainError(reason: unknown): DomainError | undefined {
@@ -186,13 +208,14 @@ export function dshInboxToQueued(
   resolveAttachmentPath?: ResolveAttachmentPath,
 ): QueuedMessage[] {
   const value = record(inbox)
-  const list = [...(Array.isArray(value['next-step']) ? value['next-step'] : []), ...(Array.isArray(value['next-turn']) ? value['next-turn'] : [])]
+  const list = Array.isArray(value['next-turn']) ? value['next-turn'] : []
   const queued: QueuedMessage[] = []
   for (const raw of list) {
     const entry = record(raw)
     const id = typeof entry.id === 'string' && entry.id ? entry.id : undefined
     if (!id) continue
     const source = record(entry.source)
+    if (source.kind !== 'user') continue
     const clientMsgId = typeof source.rpcId === 'string' && source.rpcId ? source.rpcId : undefined
     const blocks = Array.isArray(entry.content) ? entry.content : []
     queued.push({
@@ -221,7 +244,6 @@ interface ActiveAttemptState {
   attemptId: string
   turnNumber: number
   step: number
-  baseSeq: number
   blocks: Map<number, { kind: 'thought' | 'text' | 'other', text: string }>
 }
 
@@ -230,6 +252,17 @@ interface ToolCallMemo {
   name: string
   args: unknown
   item: ToolItem
+}
+
+interface CompactionMemo {
+  turnNum: number
+  itemId: string
+  trigger: 'manual' | 'auto'
+  status: 'running' | 'completed' | 'failed'
+  title: string
+  detail?: string
+  shadowedCount?: number
+  shadowedTokens?: number
 }
 
 export type SubagentMode = 'one-shot' | 'continuable' | 'external' | 'unknown'
@@ -290,6 +323,7 @@ export interface TimelineMutation {
   subagentCatalogAdded?: SubagentCatalogItem
   inboxChanged?: boolean
   configChanged?: boolean
+  compactionEnded?: boolean
   usageDelta?: UsageSummary
 }
 
@@ -304,12 +338,15 @@ export class DshTimelineProjector {
   private readonly turns = new Map<number, Turn>()
   private readonly turnSeqRange = new Map<number, { startSeq: number, endSeq?: number }>()
   private readonly itemsByTurn = new Map<number, Map<string, TimelineItem>>()
+  private readonly nextItemSeq = new Map<number, number>()
   private readonly toolCalls = new Map<string, ToolCallMemo>()
+  private readonly compactions = new Map<string, CompactionMemo>()
   private readonly userItemsByClientMsgId = new Map<string, { turnNum: number, item: Extract<TimelineItem, { type: 'user' }> }>()
   private readonly pendingCommands = new Map<string, CommandInvocation>()
   private activeTurnNumber: number | undefined
   private activeAttempt: ActiveAttemptState | undefined
   private latestPlan: PlanDocumentUpdate | undefined
+  private touchedTurns: Set<number> | undefined
   private lastEventSeq = 0
   private totalInputTokens = 0
   private totalOutputTokens = 0
@@ -350,9 +387,17 @@ export class DshTimelineProjector {
     this.pendingCommands.set(clientMsgId, command)
   }
 
+  private seqForItem(turnNum: number, itemId: string): number {
+    const existing = this.itemsByTurn.get(turnNum)?.get(itemId)
+    if (existing) return existing.seq
+    const seq = this.nextItemSeq.get(turnNum) ?? 0
+    this.nextItemSeq.set(turnNum, seq + 1)
+    return seq
+  }
+
   /**
    * Optimistically project a user message entering execution (Invariant #5).
-   * Preserves deterministic `user:cmsg:${clientMsgId}` id and stable `seq` so DSH's
+   * Preserves deterministic `user:cmsg:${clientMsgId}` id and stable per-turn `seq` so DSH's
    * subsequent `user/message` echo merges into the exact same item without duplicating
    * or violating monotonic `item.seq`.
    */
@@ -362,7 +407,7 @@ export class DshTimelineProjector {
     parts: ContentPart[],
     command: CommandInvocation | undefined,
     time: string,
-    isSteer: boolean,
+    _isSteer: boolean,
   ): { turnId: string, itemId: string, mutation: TimelineMutation } {
     const existing = this.userItemsByClientMsgId.get(clientMsgId)
     if (existing) {
@@ -375,17 +420,10 @@ export class DshTimelineProjector {
     const mutation = this.emptyMutation()
     this.activeTurnNumber = turnNum
     this.ensureTurn(turnNum, this.lastEventSeq + 1, time, mutation, true)
-    const existingItems = this.itemsByTurn.get(turnNum)
-    let itemSeq = 0
-    if (isSteer) {
-      let maxSeq = -1
-      for (const it of existingItems?.values() ?? []) {
-        if (it.seq > maxSeq) maxSeq = it.seq
-      }
-      itemSeq = Math.max(maxSeq + 1, this.lastEventSeq * ITEM_SEQ_STRIDE + 900)
-    }
+    const itemId = userItemIdOf(clientMsgId)
+    const itemSeq = this.seqForItem(turnNum, itemId)
     const item: Extract<TimelineItem, { type: 'user' }> = {
-      id: userItemIdOf(clientMsgId),
+      id: itemId,
       seq: itemSeq,
       type: 'user',
       client_msg_id: clientMsgId,
@@ -401,6 +439,12 @@ export class DshTimelineProjector {
     return [...this.turns.entries()]
       .sort((a, b) => a[0] - b[0])
       .map(([turnNum, turn]) => this.materializeTurn(turnNum, turn))
+  }
+
+  /** Materialize only the turns matching `turnNums` in ascending turn order (for O(page) pagination upserts). */
+  getTurnsByNumbers(turnNums: Iterable<number>): Turn[] {
+    const nums = [...new Set(turnNums)].filter(num => this.turns.has(num)).sort((a, b) => a - b)
+    return nums.map(turnNum => this.materializeTurn(turnNum, this.turns.get(turnNum)!))
   }
 
   getTurnEndSeq(turnId: string): number | undefined {
@@ -420,10 +464,18 @@ export class DshTimelineProjector {
   }
 
   /** Apply a historical page (either initial snapshot records or an older `controller.events` slice). */
-  applyRecords(records: readonly SessionHistoryRecord[]): void {
-    for (const entry of records) {
-      if (entry.type === 'event') this.applyEvent(entry.event, false)
+  applyRecords(records: readonly SessionHistoryRecord[]): Set<number> {
+    const touched = new Set<number>()
+    const prev = this.touchedTurns
+    this.touchedTurns = touched
+    try {
+      for (const entry of records) {
+        if (entry.type === 'event') this.applyEvent(entry.event, false)
+      }
+    } finally {
+      this.touchedTurns = prev
     }
+    return touched
   }
 
   /** Apply compact detached stream from `snapshot.assistantStream.activeAttempt`. */
@@ -441,7 +493,6 @@ export class DshTimelineProjector {
       attemptId: active.attemptId,
       turnNumber: active.turn,
       step: active.step,
-      baseSeq: (Number(active.startedAfterSeq) + 1) * ITEM_SEQ_STRIDE,
       blocks: new Map(),
     }
     this.ensureTurn(active.turn, Number(active.startedAfterSeq), undefined, mutation)
@@ -459,7 +510,6 @@ export class DshTimelineProjector {
         attemptId: frame.attemptId,
         turnNumber: frame.turn,
         step: frame.step,
-        baseSeq: (Number(frame.startedAfterSeq) + 1) * ITEM_SEQ_STRIDE,
         blocks: new Map(),
       }
       this.ensureTurn(frame.turn, Number(frame.startedAfterSeq), undefined, mutation)
@@ -544,11 +594,10 @@ export class DshTimelineProjector {
         }
 
         const itemId = clientMsgId && !prior ? userItemIdOf(clientMsgId) : `user:${seq}`
-        const existingInTurn = this.itemsByTurn.get(turnNum)?.get(itemId)
         const item: Extract<TimelineItem, { type: 'user' }> = {
           id: itemId,
           ...(stableId ? { stable_id: stableId } : {}),
-          seq: existingInTurn ? existingInTurn.seq : seq * ITEM_SEQ_STRIDE,
+          seq: this.seqForItem(turnNum, itemId),
           type: 'user',
           ...(clientMsgId ? { client_msg_id: clientMsgId } : {}),
           ...(rememberedCommand ? { command: rememberedCommand } : {}),
@@ -576,16 +625,16 @@ export class DshTimelineProjector {
           mutation.usageDelta = { input_tokens: this.totalInputTokens, output_tokens: this.totalOutputTokens }
         }
 
-        const baseSeq = this.existingAttemptBaseSeq(turnNum, step) ?? seq * ITEM_SEQ_STRIDE
         const messageBlocks: unknown[] = []
         let thoughtIndex = 0
         for (let i = 0; i < blocks.length; i++) {
           const block = record(blocks[i])
           if (block.type === 'reasoning' && typeof block.text === 'string' && block.text) {
+            const thoughtId = `asst:${turnNum}:${step}:thought:${thoughtIndex}`
             const item: TimelineItem = {
-              id: `asst:${turnNum}:${step}:thought:${thoughtIndex}`,
+              id: thoughtId,
               stable_id: `${stableId}:thought:${thoughtIndex}`,
-              seq: baseSeq + thoughtIndex,
+              seq: this.seqForItem(turnNum, thoughtId),
               type: 'thinking',
               text: clip(block.text),
             }
@@ -597,10 +646,11 @@ export class DshTimelineProjector {
         }
         const parts = dshBlocksToAapParts(this.sessionId, messageBlocks, this.hooks.resolveAttachmentPath)
         if (parts.length > 0) {
+          const messageId = `asst:${turnNum}:${step}:message`
           const item: TimelineItem = {
-            id: `asst:${turnNum}:${step}:message`,
+            id: messageId,
             stable_id: stableId,
-            seq: baseSeq + 500,
+            seq: this.seqForItem(turnNum, messageId),
             type: 'message',
             parts,
           }
@@ -616,16 +666,19 @@ export class DshTimelineProjector {
         const args = parseArguments(data.arguments)
         const view = this.hooks.presentCall?.(name, args)
         const locations = toolLocations(view)
+        const diffs = toolDiffs(view)
+        const toolId = `tool:${data.callId}`
         const item: ToolItem = {
-          id: `tool:${data.callId}`,
+          id: toolId,
           stable_id: data.callId,
-          seq: seq * ITEM_SEQ_STRIDE,
+          seq: this.seqForItem(turnNum, toolId),
           type: 'tool',
           title: view?.title || name,
           kind: mapToolKind(name, view),
           status: 'in_progress',
           input: args,
           ...(locations ? { locations } : {}),
+          ...(diffs ? { diffs } : {}),
         }
         this.toolCalls.set(data.callId, { turnNumber: turnNum, name, args, item })
         this.putItem(turnNum, item, mutation, trackMutations)
@@ -658,11 +711,7 @@ export class DshTimelineProjector {
           ? this.hooks.presentResult?.(memo.name, memo.args, { content, isError: false, ...(data.meta !== undefined ? { meta: data.meta } : {}) })
           : undefined
         const rawText = blockText(content)
-        const viewOutput = view && view.card === 'terminal' && typeof view.output === 'string' && view.output
-          ? view.output
-          : typeof record(view).summary === 'string' && record(view).summary
-            ? String(record(view).summary)
-            : undefined
+        const viewOutput = formatToolResultView(view)
         const output = viewOutput
           ? clip(viewOutput)
           : rawText
@@ -670,18 +719,23 @@ export class DshTimelineProjector {
             : undefined
         const diffs = toolDiffs(view)
         const prev = memo?.item
+        const nextDiffs = diffs ?? prev?.diffs
+        const nextTitle = view && typeof view.title === 'string' && view.title
+          ? view.title
+          : (prev?.title ?? '工具调用')
+        const toolId = prev?.id ?? `tool:${callId}`
         const item: ToolItem = {
-          id: prev?.id ?? `tool:${callId}`,
+          id: toolId,
           stable_id: callId,
-          seq: prev?.seq ?? seq * ITEM_SEQ_STRIDE,
+          seq: prev?.seq ?? this.seqForItem(turnNum, toolId),
           type: 'tool',
-          title: prev?.title ?? '工具调用',
+          title: nextTitle,
           kind: prev?.kind ?? 'other',
           status: failed ? 'failed' : 'completed',
           ...(prev?.input !== undefined ? { input: prev.input } : {}),
           ...(output !== undefined ? { output } : {}),
           ...(prev?.locations ? { locations: prev.locations } : {}),
-          ...(diffs ? { diffs } : {}),
+          ...(nextDiffs ? { diffs: nextDiffs } : {}),
         }
         this.toolCalls.delete(callId)
         this.putItem(turnNum, item, mutation, trackMutations)
@@ -726,6 +780,112 @@ export class DshTimelineProjector {
         break
       }
 
+      case 'compaction/start': {
+        const compactionId = typeof data.compactionId === 'string' && data.compactionId ? data.compactionId : `seq-${seq}`
+        const trigger: 'manual' | 'auto' = typeof data.turn === 'number' && Number.isInteger(data.turn) ? 'auto' : 'manual'
+        let turnNum: number
+        if (typeof data.turn === 'number' && Number.isInteger(data.turn)) {
+          turnNum = data.turn
+          this.ensureTurn(turnNum, seq, time, mutation, trackMutations)
+        } else {
+          const lastNum = this.getLastTurnNumber()
+          if (lastNum > 0 && this.turns.has(lastNum)) {
+            turnNum = lastNum
+          } else {
+            turnNum = 0
+            this.ensureTurn(0, seq, time, mutation, trackMutations)
+          }
+        }
+        const itemId = `compaction:${compactionId}`
+        const memo: CompactionMemo = {
+          turnNum,
+          itemId,
+          trigger,
+          status: 'running',
+          title: '正在压缩上下文',
+        }
+        this.compactions.set(compactionId, memo)
+        this.putCompactionItem(compactionId, memo, mutation, trackMutations)
+        break
+      }
+
+      case 'compaction/summary': {
+        const compactionId = typeof data.compactionId === 'string' && data.compactionId ? data.compactionId : `seq-${seq}`
+        let memo = this.compactions.get(compactionId)
+        if (!memo) {
+          const trigger: 'manual' | 'auto' = typeof data.turn === 'number' && Number.isInteger(data.turn) ? 'auto' : 'manual'
+          const turnNum = typeof data.turn === 'number' && Number.isInteger(data.turn) ? data.turn : this.getLastTurnNumber()
+          if (!this.turns.has(turnNum)) {
+            this.ensureTurn(turnNum, seq, time, mutation, trackMutations)
+          }
+          memo = {
+            turnNum,
+            itemId: `compaction:${compactionId}`,
+            trigger,
+            status: 'completed',
+            title: '已压缩上下文',
+          }
+          this.compactions.set(compactionId, memo)
+        }
+        const summaryText = blockText(Array.isArray(data.summary) ? data.summary : [])
+        const shadowedCount = Array.isArray(data.shadowedSeqs) ? data.shadowedSeqs.length : undefined
+        const shadowedTokens = typeof data.shadowedTokenCount === 'number' && Number.isFinite(data.shadowedTokenCount)
+          ? data.shadowedTokenCount
+          : undefined
+        memo.status = 'completed'
+        memo.title = shadowedCount !== undefined && shadowedTokens !== undefined
+          ? `已压缩 ${shadowedCount} 条历史记录（约 ${shadowedTokens} tokens）`
+          : shadowedCount !== undefined
+            ? `已压缩 ${shadowedCount} 条历史记录`
+            : '已压缩上下文'
+        if (summaryText) memo.detail = clip(summaryText)
+        else delete memo.detail
+        if (shadowedCount !== undefined) memo.shadowedCount = shadowedCount
+        else delete memo.shadowedCount
+        if (shadowedTokens !== undefined) memo.shadowedTokens = shadowedTokens
+        else delete memo.shadowedTokens
+        this.putCompactionItem(compactionId, memo, mutation, trackMutations)
+        break
+      }
+
+      case 'compaction/end': {
+        const compactionId = typeof data.compactionId === 'string' && data.compactionId ? data.compactionId : `seq-${seq}`
+        const memo = this.compactions.get(compactionId)
+        const errorText = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : undefined
+        if (memo) {
+          if (errorText) {
+            memo.status = 'failed'
+            memo.title = '压缩上下文失败'
+            memo.detail = clip(errorText)
+            this.putCompactionItem(compactionId, memo, mutation, trackMutations)
+          } else if (memo.status === 'running') {
+            memo.status = 'completed'
+            memo.title = '已压缩上下文'
+            this.putCompactionItem(compactionId, memo, mutation, trackMutations)
+          }
+          if (memo.turnNum === 0) {
+            const turn0 = this.turns.get(0)
+            if (turn0) {
+              turn0.status = errorText ? 'error' : 'completed'
+              turn0.ended_at = time
+              if (trackMutations) mutation.turnsUpserted.push(this.materializeTurn(0, turn0))
+            }
+          }
+        }
+        mutation.compactionEnded = true
+        break
+      }
+
+      case 'session/end-seed': {
+        for (const [compactionId, memo] of this.compactions.entries()) {
+          if (memo.status !== 'running') continue
+          memo.status = 'failed'
+          memo.title = '压缩上下文已中断'
+          this.putCompactionItem(compactionId, memo, mutation, trackMutations)
+        }
+        break
+      }
+
       default:
         break
     }
@@ -754,9 +914,10 @@ export class DshTimelineProjector {
       for (const [k, v] of attempt.blocks.entries()) {
         if (k < index && v.kind === 'thought') thoughtIndex++
       }
+      const thoughtId = `asst:${attempt.turnNumber}:${attempt.step}:thought:${thoughtIndex}`
       const item: TimelineItem = {
-        id: `asst:${attempt.turnNumber}:${attempt.step}:thought:${thoughtIndex}`,
-        seq: attempt.baseSeq + thoughtIndex,
+        id: thoughtId,
+        seq: this.seqForItem(attempt.turnNumber, thoughtId),
         type: 'thinking',
         text: clip(entry.text),
       }
@@ -768,25 +929,16 @@ export class DshTimelineProjector {
         .map(([, v]) => v.text)
         .join('')
       if (combined) {
+        const messageId = `asst:${attempt.turnNumber}:${attempt.step}:message`
         const item: TimelineItem = {
-          id: `asst:${attempt.turnNumber}:${attempt.step}:message`,
-          seq: attempt.baseSeq + 500,
+          id: messageId,
+          seq: this.seqForItem(attempt.turnNumber, messageId),
           type: 'message',
           parts: [{ type: 'text', text: clip(combined) }],
         }
         this.putItem(attempt.turnNumber, item, mutation, true)
       }
     }
-  }
-
-  private existingAttemptBaseSeq(turnNum: number, step: number): number | undefined {
-    const map = this.itemsByTurn.get(turnNum)
-    if (!map) return undefined
-    const msg = map.get(`asst:${turnNum}:${step}:message`)
-    if (msg) return msg.seq - 500
-    const thought = map.get(`asst:${turnNum}:${step}:thought:0`)
-    if (thought) return thought.seq
-    return undefined
   }
 
   private resolveTurnNumber(
@@ -811,6 +963,7 @@ export class DshTimelineProjector {
     mutation: TimelineMutation,
     trackMutations = true,
   ): Turn {
+    this.touchedTurns?.add(turnNum)
     const existing = this.turns.get(turnNum)
     if (existing) {
       const range = this.turnSeqRange.get(turnNum)
@@ -832,7 +985,32 @@ export class DshTimelineProjector {
     return turn
   }
 
+  private putCompactionItem(
+    compactionId: string,
+    memo: CompactionMemo,
+    mutation: TimelineMutation,
+    trackMutations: boolean,
+  ): void {
+    const item: Extract<TimelineItem, { type: 'notice' }> = {
+      id: memo.itemId,
+      stable_id: compactionId,
+      seq: this.seqForItem(memo.turnNum, memo.itemId),
+      type: 'notice',
+      kind: 'compaction',
+      title: memo.title,
+      ...(memo.detail !== undefined ? { detail: memo.detail } : {}),
+      ext: {
+        'aap/status': memo.status,
+        'dsh/compaction_trigger': memo.trigger,
+        ...(memo.shadowedCount !== undefined ? { 'dsh/shadowed_count': memo.shadowedCount } : {}),
+        ...(memo.shadowedTokens !== undefined ? { 'dsh/shadowed_tokens': memo.shadowedTokens } : {}),
+      },
+    }
+    this.putItem(memo.turnNum, item, mutation, trackMutations)
+  }
+
   private putItem(turnNum: number, item: TimelineItem, mutation: TimelineMutation, trackMutations: boolean): void {
+    this.touchedTurns?.add(turnNum)
     let map = this.itemsByTurn.get(turnNum)
     if (!map) {
       map = new Map()

@@ -4,29 +4,26 @@
  *
  * Within a contract version only additions are allowed: new optional fields in
  * endpoint records and in `info`, and new methods. Anything else (renaming or
- * removing a field, a method or the metadata key, or changing the endpoint
- * proof) takes the next version, which renames the service and the proof
- * prefix and writes records of that version; clients of another version skip
- * such records. The package version follows semver for this contract.
+ * removing a field, a method, or changing the endpoint record schema) takes
+ * the next version, which renames the service and writes records of that
+ * version; clients of another version skip such records. The package version
+ * follows semver for this contract.
  */
 
-/** The contract version, carried by the service name, endpoint records, `info` and the endpoint proof. */
+/** The contract version, carried by the service name, endpoint records and `info`. */
 export const CONTRACT_VERSION = 1
-/** Protocol name reported by `info` and used in the endpoint proof. */
-export const PROTOCOL = 'agents-anywhere-dsh-acp'
-/** MeshCall service the plugin serves; one duplex call per ACP connection. */
-export const RPC_SERVICE = 'aa.dsh.acp.v1.Acp'
-/** Call metadata carrying the endpoint token from the endpoint record. */
-export const TOKEN_METADATA = 'aa-acp-token'
+/** Protocol name reported by `info`. */
+export const PROTOCOL = 'agents-anywhere-dsh-agent-bridge'
+/** Targeted MeshCall service the plugin serves on its local Router; one duplex call per ACP connection. */
+export const RPC_SERVICE = 'aa.dsh.bridge.v1.Acp'
 
-/** Optional AAP metadata advertised in Contract v1 endpoint records and `info` responses. */
+/** AAP metadata advertised in `info` responses (never includes secrets/tokens). */
 export interface AapEndpointInfo {
   protocolVersion: string
   services: readonly string[]
-  /** Loopback WebSocket endpoint URL when local AAP HTTP/WS transport is enabled. */
-  wsUrl?: string
-  /** Loopback HTTP+SSE base URL when local AAP HTTP/WS transport is enabled. */
-  httpUrl?: string
+  instanceId: string
+  routerUrl: string
+  httpUrl: string
 }
 
 /** What `info` reports. Later releases of this contract version may add fields. */
@@ -46,7 +43,7 @@ export type BridgeInfo = {
   followed: number
   /** Whether DSH delivers approvals and questions to the bridge yet. */
   interactions: { approvals: boolean, questions: boolean }
-  /** Native AAP v0.1 services co-hosted on the same MeshCall endpoint. */
+  /** Native AAP v0.1 services co-hosted on the same local MeshCall Router. */
   aap?: AapEndpointInfo
 }
 
@@ -54,19 +51,33 @@ function object(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 }
 
+function validUrlWithProtocols(value: unknown, protocols: readonly string[]): string | undefined {
+  if (typeof value !== 'string' || !value) return undefined
+  try {
+    const parsed = new URL(value)
+    return protocols.includes(parsed.protocol) ? value : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export function parseAapInfo(value: unknown): AapEndpointInfo | undefined {
   const aap = object(value)
   if (!aap || typeof aap.protocolVersion !== 'string' || !aap.protocolVersion) return undefined
-  if (!Array.isArray(aap.services) || !aap.services.every((s): s is string => typeof s === 'string' && s.length > 0)) {
+  if (!Array.isArray(aap.services) || aap.services.length === 0
+    || !aap.services.every((s): s is string => typeof s === 'string' && s.length > 0)) {
     return undefined
   }
-  const wsUrl = typeof aap.wsUrl === 'string' && aap.wsUrl ? aap.wsUrl : undefined
-  const httpUrl = typeof aap.httpUrl === 'string' && aap.httpUrl ? aap.httpUrl : undefined
+  if (typeof aap.instanceId !== 'string' || !aap.instanceId) return undefined
+  const routerUrl = validUrlWithProtocols(aap.routerUrl, ['ws:', 'wss:'])
+  const httpUrl = validUrlWithProtocols(aap.httpUrl, ['http:', 'https:'])
+  if (!routerUrl || !httpUrl) return undefined
   return {
     protocolVersion: aap.protocolVersion,
     services: [...aap.services],
-    ...(wsUrl ? { wsUrl } : {}),
-    ...(httpUrl ? { httpUrl } : {}),
+    instanceId: aap.instanceId,
+    routerUrl,
+    httpUrl,
   }
 }
 
@@ -82,5 +93,9 @@ export function parseInfo(value: unknown): BridgeInfo | undefined {
     || typeof info.bridgeVersion !== 'string' || (info.runtimeVersion !== undefined && typeof info.runtimeVersion !== 'string')
     || !count(info.pid) || !count(info.connections) || !count(info.followed)
     || typeof interactions?.approvals !== 'boolean' || typeof interactions.questions !== 'boolean') return undefined
+  if (info.aap !== undefined) {
+    const aap = parseAapInfo(info.aap)
+    if (!aap) return undefined
+  }
   return info as unknown as BridgeInfo
 }

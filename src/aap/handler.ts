@@ -37,6 +37,7 @@ import {
 import type { ModelSelection, SessionSummary } from '@deepseek-ai/dsh-api-session-controller'
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { DomainChanged } from '@deepseek-ai/dsh-storage-domain'
 import type { SubagentRunEndInfo, SubagentRunInfo } from '@deepseek-ai/dsh-subagent'
 import { randomUUID } from 'node:crypto'
 import { realpath } from 'node:fs/promises'
@@ -68,11 +69,26 @@ async function canonicalPath(path: string): Promise<string> {
   try { return await realpath(path) } catch { return resolve(path) }
 }
 
-function listableSession(summary: SessionSummary, archived: readonly string[]): boolean {
+function workspaceSessionIds(workspaces: DshHost['workspaces']): ReadonlySet<string> {
+  const ids = new Set<string>()
+  for (const workspace of workspaces.list()) {
+    for (const sessionId of workspace.sessionIds) ids.add(sessionId)
+  }
+  return ids
+}
+
+function listableSession(
+  summary: SessionSummary,
+  archived: readonly string[],
+  workspaceSessions: ReadonlySet<string>,
+): boolean {
   return summary.origin !== 'subagent'
+    && summary.origin !== 'side'
     && summary.parentSessionId === undefined
     && !summary.blank
+    && typeof summary.cwd === 'string'
     && !archived.includes(summary.sessionId)
+    && workspaceSessions.has(summary.sessionId)
 }
 
 export interface DshAapHandlerOptions {
@@ -156,9 +172,33 @@ export class DshAapHandler implements AapHandler {
   private readonly interactionObserver: InteractionObserver
   private readonly disposers: (() => void)[] = []
   private readonly controlAbort = new AbortController()
+  private readonly closeAbort = new AbortController()
   private controlStarted = false
   private closed = false
   private activeWatchers = 0
+  private workspaceSyncPending = false
+  private workspaceSyncRunning: Promise<void> | undefined
+
+  private scheduleWorkspaceSync(): void {
+    if (this.closed) return
+    this.workspaceSyncPending = true
+    if (this.workspaceSyncRunning) return
+    this.workspaceSyncRunning = (async () => {
+      try {
+        while (!this.closed && this.workspaceSyncPending) {
+          this.workspaceSyncPending = false
+          await this.syncSessionListFromDsh(this.closeAbort.signal)
+            .catch(err => this.log.debug('agent-bridge: workspace session sync failed', err))
+        }
+      } finally {
+        this.workspaceSyncRunning = undefined
+      }
+    })()
+  }
+
+  private watchSignal(callerSignal?: AbortSignal): AbortSignal {
+    return callerSignal ? AbortSignal.any([this.closeAbort.signal, callerSignal]) : this.closeAbort.signal
+  }
 
   /** Live counts for diagnostics and the management panel. */
   stats(): { activeWatchers: number, trackedSessions: number } {
@@ -204,6 +244,35 @@ export class DshAapHandler implements AapHandler {
       this.host.ctx.on('subagent/end', (info: SubagentRunEndInfo) => {
         if (!this.closed) this.handleSubagentEnd(info)
       }, { global: true }),
+      this.host.ctx.on('api-session/added', (summary: SessionSummary) => {
+        if (this.closed || !listableSession(summary, this.host.workspaces.archivedSessionIds, workspaceSessionIds(this.host.workspaces))) return
+        void this.host.catalog().then((catalog) => {
+          if (!this.closed) return this.upsertSessionFromSummary(summary, catalog)
+          return undefined
+        }).catch(() => undefined)
+      }, { global: true }),
+      this.host.ctx.on('domain/changed', (change: DomainChanged) => {
+        if (!this.closed && change.domain === 'workspace') this.scheduleWorkspaceSync()
+      }, { global: true }),
+      this.host.ctx.on('api-session/removed', (sessionId: SessionId) => {
+        if (!this.closed && this.engine.hasSession(sessionId)) {
+          this.removeSession(sessionId)
+        }
+      }, { global: true }),
+      this.host.ctx.on('api-session/status', (sessionId: SessionId, running: boolean) => {
+        if (this.closed || !this.engine.hasSession(sessionId)) return
+        const current = this.engine.getSession(sessionId)
+        if (running ? current.status !== 'running' : current.status === 'running') {
+          this.engine.setSessionStatus(sessionId, running ? 'running' : 'idle', current.updated_at)
+        }
+      }, { global: true }),
+      this.host.ctx.on('api-session/activity', (sessionId: SessionId, updatedAt: number) => {
+        if (this.closed || !this.engine.hasSession(sessionId)) return
+        this.engine.updateSession(sessionId, current => ({
+          ...current,
+          updated_at: isoInstant(updatedAt),
+        }))
+      }, { global: true }),
     )
   }
 
@@ -211,6 +280,7 @@ export class DshAapHandler implements AapHandler {
   close(): void {
     if (this.closed) return
     this.closed = true
+    this.closeAbort.abort()
     for (const dispose of this.disposers.splice(0)) dispose()
     this.hub.removeObserver(this.interactionObserver)
     this.pendingInteractions.clear()
@@ -233,7 +303,8 @@ export class DshAapHandler implements AapHandler {
 
   watchAgents(_params: Record<string, never>, ctx: CallOptions): AsyncIterable<AgentsWatchEvent> {
     this.syncAgentDescriptor()
-    return this.trackWatcher(this.engine.watchAgents(ctx.signal))
+    const signal = this.watchSignal(ctx.signal)
+    return this.trackWatcher(this.engine.watchAgents(signal))
   }
 
   async authenticate(
@@ -332,15 +403,16 @@ export class DshAapHandler implements AapHandler {
   watchSessions(params: { agent?: string, cwd?: string }, ctx: CallOptions): AsyncIterable<SessionsWatchEvent> {
     this.ensureControlLoop()
     const self = this
+    const signal = this.watchSignal(ctx.signal)
     return this.trackWatcher({
       async *[Symbol.asyncIterator](): AsyncGenerator<SessionsWatchEvent> {
         if (params.agent && params.agent !== DSH_AGENT_ID) {
           yield { type: 'sessions_snapshot', sessions: [] }
           return
         }
-        await self.syncSessionListFromDsh(ctx.signal)
+        await self.syncSessionListFromDsh(signal)
         const filterCwd = params.cwd ? await canonicalPath(params.cwd) : undefined
-        for await (const event of self.engine.watchSessions({ agent: DSH_AGENT_ID }, ctx.signal)) {
+        for await (const event of self.engine.watchSessions({ agent: DSH_AGENT_ID }, signal)) {
           if (!filterCwd) {
             yield event
             continue
@@ -544,14 +616,15 @@ export class DshAapHandler implements AapHandler {
   watchSession(params: { session_id: ID, max_turns?: number }, ctx: CallOptions): AsyncIterable<WatchEvent> {
     const self = this
     const maxTurns = params.max_turns ?? DEFAULT_MAX_TURNS
+    const signal = this.watchSignal(ctx.signal)
     return this.trackWatcher({
       async *[Symbol.asyncIterator](): AsyncGenerator<WatchEvent> {
-        const track = await self.ensureTrackReady(params.session_id, ctx.signal, maxTurns)
+        const track = await self.ensureTrackReady(params.session_id, signal, maxTurns)
         if (self.engine.getTurns(params.session_id).length < maxTurns && track.hasMoreHistory) {
           await track.ensureHistoryBefore(undefined, maxTurns)
         }
         // Per AAP Invariant #7, aborting watchSession only releases the observer and never cancels the running DSH turn.
-        for await (const event of self.engine.watchSession(params.session_id, maxTurns, ctx.signal)) {
+        for await (const event of self.engine.watchSession(params.session_id, maxTurns, signal)) {
           if (event.type === 'snapshot') {
             yield {
               type: 'snapshot',
@@ -963,14 +1036,15 @@ export class DshAapHandler implements AapHandler {
   watchSlot(params: { session_id: ID, slot_id: ID, max_turns?: number }, ctx: CallOptions): AsyncIterable<SlotWatchEvent> {
     const self = this
     const maxTurns = params.max_turns ?? DEFAULT_MAX_TURNS
+    const signal = this.watchSignal(ctx.signal)
     return this.trackWatcher({
       async *[Symbol.asyncIterator](): AsyncGenerator<SlotWatchEvent> {
-        await self.ensureTrackReady(params.session_id, ctx.signal)
+        await self.ensureTrackReady(params.session_id, signal)
         const subTrack = await self.ensureSubagentTrackReady(params.session_id, params.slot_id, maxTurns)
         if (subTrack && self.engine.getTurns(params.session_id, params.slot_id).length < maxTurns && subTrack.hasMoreHistory) {
           await subTrack.ensureHistoryBefore(undefined, maxTurns)
         }
-        for await (const ev of self.engine.watchSlot(params.session_id, params.slot_id, maxTurns, ctx.signal)) {
+        for await (const ev of self.engine.watchSlot(params.session_id, params.slot_id, maxTurns, signal)) {
           if (ev.type === 'slot_snapshot' && ev.snapshot.kind === 'timeline' && subTrack) {
             yield {
               type: 'slot_snapshot',
@@ -1101,14 +1175,15 @@ export class DshAapHandler implements AapHandler {
       this.host.catalog(),
     ])
     const archived = this.host.workspaces.archivedSessionIds
+    const wsIds = workspaceSessionIds(this.host.workspaces)
     const liveIds = new Set<string>()
     for (const item of items) {
-      if (!listableSession(item, archived)) continue
+      if (!listableSession(item, archived, wsIds)) continue
       liveIds.add(item.sessionId)
       await this.upsertSessionFromSummary(item, catalog, signal)
     }
     for (const existing of this.engine.listSessions({ agent: DSH_AGENT_ID })) {
-      if (!liveIds.has(existing.id) && archived.includes(existing.id as SessionId)) {
+      if (!liveIds.has(existing.id) && (archived.includes(existing.id as SessionId) || !wsIds.has(existing.id))) {
         this.removeSession(existing.id)
       }
     }
@@ -1121,8 +1196,8 @@ export class DshAapHandler implements AapHandler {
   ): Promise<Session> {
     const id = summary.sessionId
     const now = isoInstant(summary.updatedAt)
-    const hints = record(summary.projections)
-    const title = typeof hints.title === 'string' && hints.title ? hints.title : '新对话'
+    const rawTitle = summary.projections?.values.title
+    const title = typeof rawTitle === 'string' && rawTitle ? rawTitle : '新对话'
     const status: Session['status'] = summary.running ? 'running' : 'idle'
 
     if (this.engine.hasSession(id)) {
@@ -1176,7 +1251,8 @@ export class DshAapHandler implements AapHandler {
     if (this.engine.hasSession(sessionId)) return
     const { items } = await this.host.controller.list({}, callSignal(signal))
     const archived = this.host.workspaces.archivedSessionIds
-    const found = items.find(item => item.sessionId === sessionId && listableSession(item, archived))
+    const wsIds = workspaceSessionIds(this.host.workspaces)
+    const found = items.find(item => item.sessionId === sessionId && listableSession(item, archived, wsIds))
     if (!found) throw new AapError('not_found', `Session '${sessionId}' not found`)
     const catalog = await this.host.catalog()
     await this.upsertSessionFromSummary(found, catalog, signal)
@@ -1187,7 +1263,15 @@ export class DshAapHandler implements AapHandler {
       // Allow opening a freshly created session even if it is still marked blank in DSH's list.
       const { items } = await this.host.controller.list({}, callSignal(signal))
       const archived = this.host.workspaces.archivedSessionIds
-      const found = items.find(item => item.sessionId === sessionId && item.origin !== 'subagent' && !archived.includes(item.sessionId))
+      const wsIds = workspaceSessionIds(this.host.workspaces)
+      const found = items.find(item =>
+        item.sessionId === sessionId
+        && item.origin !== 'subagent'
+        && item.origin !== 'side'
+        && item.parentSessionId === undefined
+        && !archived.includes(item.sessionId)
+        && wsIds.has(item.sessionId),
+      )
       if (!found) {
         throw new AapError('not_found', `Session '${sessionId}' not found`)
       }
@@ -1219,22 +1303,39 @@ export class DshAapHandler implements AapHandler {
     return track
   }
 
-  private async currentSessionModel(sessionId: string, catalog: ModelCatalog | undefined): Promise<ModelSelection | undefined> {
+  private async readProjections(sessionId: string): Promise<Record<string, unknown>> {
     try {
       const proj = await this.host.controller.projections(
         { sessionId: sessionId as SessionId },
         NEVER_ABORTED,
       )
-      const next = record(record(proj?.values.modelSelection).next)
-      if (typeof next.provider === 'string' && typeof next.model === 'string') {
-        return {
-          provider: next.provider,
-          model: next.model,
-          ...(typeof next.reasoningEffort === 'string' ? { reasoningEffort: next.reasoningEffort } : {}),
-        }
-      }
+      return record(proj?.values)
     } catch (error) {
-      this.log.debug('agent-bridge/aap: session projections unavailable for model lookup', error)
+      this.log.debug('agent-bridge/aap: session projections unavailable', error)
+      return {}
+    }
+  }
+
+  private async currentSessionModel(
+    sessionId: string,
+    catalog: ModelCatalog | undefined,
+    projValues?: Record<string, unknown>,
+  ): Promise<ModelSelection | undefined> {
+    const values = projValues ?? await this.readProjections(sessionId)
+    const modelSel = record(values.modelSelection)
+    const next = record(modelSel.next)
+    const lastUsed = record(modelSel.lastUsed)
+    const picked = typeof next.provider === 'string' && typeof next.model === 'string'
+      ? next
+      : typeof lastUsed.provider === 'string' && typeof lastUsed.model === 'string'
+        ? lastUsed
+        : undefined
+    if (picked) {
+      return {
+        provider: picked.provider as string,
+        model: picked.model as string,
+        ...(typeof picked.reasoningEffort === 'string' ? { reasoningEffort: picked.reasoningEffort } : {}),
+      }
     }
     return this.host.defaultModel() ?? catalog?.default
   }
@@ -1243,18 +1344,28 @@ export class DshAapHandler implements AapHandler {
     if (!this.engine.hasSession(sessionId)) return
     const current = this.engine.getSession(sessionId)
     const live = this.host.live(sessionId)
-    const [catalog, presetChoices, hostCommands] = await Promise.all([
+    const [catalog, presetChoices, hostCommands, projValues] = await Promise.all([
       this.host.catalog(),
       this.host.presetChoices(),
       this.host.commands(live, current.cwd ?? process.cwd()),
+      this.readProjections(sessionId),
     ])
-    const model = await this.currentSessionModel(sessionId, catalog)
+    const model = await this.currentSessionModel(sessionId, catalog, projValues)
     const permissionChoices = this.host.permissionChoices()
-    const currentPermission = this.host.currentPermission(live) ?? this.host.defaultPermission() ?? permissionChoices[0]?.id
+    const projectedPermission = record(projValues.permissions).currentValue
+    const currentPermission = this.host.currentPermission(live)
+      ?? (typeof projectedPermission === 'string' && projectedPermission ? projectedPermission : undefined)
+      ?? this.host.defaultPermission()
+      ?? permissionChoices[0]?.id
     const planService = live ? this.host.planMode(live) : undefined
     const teamService = this.host.agentTeams()
     const sessionPreset = live ? this.host.ctx.get('agentPresets')?.presetForSession(live.session) ?? undefined : undefined
-    const currentPreset = sessionPreset ?? this.host.defaultPreset() ?? presetChoices[0]?.id
+    const projectedPreset = typeof projValues.agentPreset === 'string' && projValues.agentPreset ? projValues.agentPreset : undefined
+    const currentPreset = sessionPreset ?? projectedPreset ?? this.host.defaultPreset() ?? presetChoices[0]?.id
+    const projectedTeam = record(projValues.agentTeam).enabled
+    const teamActive = live && teamService
+      ? teamService.isEnabled(live)
+      : (typeof projectedTeam === 'boolean' ? projectedTeam : false)
     const hasTurns = this.engine.getTurns(sessionId).length > 0
 
     const selectionState: AapSelectionState = {
@@ -1267,7 +1378,7 @@ export class DshAapHandler implements AapHandler {
         ? { preset: { choices: presetChoices, current: currentPreset, locked: hasTurns } }
         : {}),
       ...(planService && live ? { plan: { active: planService.get(live).active } } : {}),
-      ...(teamService && live ? { team: { active: teamService.isEnabled(live) } } : {}),
+      ...(teamService ? { team: { active: teamActive } } : {}),
     }
 
     const modelAcceptsImage = await this.modelAcceptsImage(model)
@@ -1645,12 +1756,10 @@ export class DshAapHandler implements AapHandler {
   private findDshQueueId(sessionId: string, clientMsgId: string): string | undefined {
     const live = this.host.live(sessionId)
     if (live) {
-      for (const list of [live.inbox.nextTurn, live.inbox.nextStep]) {
-        for (const msg of list) {
-          const source = record(msg.source)
-          if (source.rpcId === clientMsgId && typeof msg.id === 'string' && msg.id) {
-            return msg.id
-          }
+      for (const msg of live.inbox.nextTurn) {
+        const source = record(msg.source)
+        if (source.kind === 'user' && source.rpcId === clientMsgId && typeof msg.id === 'string' && msg.id) {
+          return msg.id
         }
       }
     }
@@ -1662,19 +1771,17 @@ export class DshAapHandler implements AapHandler {
     if (inEngine) return inEngine
     const live = this.host.live(sessionId)
     if (!live) return undefined
-    for (const list of [live.inbox.nextTurn, live.inbox.nextStep]) {
-      const msg = list.find(m => m.id === queueId)
-      if (msg) {
-        const source = record(msg.source)
-        const cmsg = typeof source.rpcId === 'string' && source.rpcId ? source.rpcId : undefined
-        return {
-          id: msg.id,
-          ...(cmsg ? { client_msg_id: cmsg } : {}),
-          parts: msg.content
-            .filter(b => b.type === 'text')
-            .map(b => ({ type: 'text' as const, text: (b as { text: string }).text })),
-          created_at: new Date().toISOString(),
-        }
+    const msg = live.inbox.nextTurn.find(m => m.id === queueId)
+    if (msg && record(msg.source).kind === 'user') {
+      const source = record(msg.source)
+      const cmsg = typeof source.rpcId === 'string' && source.rpcId ? source.rpcId : undefined
+      return {
+        id: msg.id,
+        ...(cmsg ? { client_msg_id: cmsg } : {}),
+        parts: msg.content
+          .filter(b => b.type === 'text')
+          .map(b => ({ type: 'text' as const, text: (b as { text: string }).text })),
+        created_at: new Date().toISOString(),
       }
     }
     return undefined
@@ -1723,7 +1830,6 @@ export class DshAapHandler implements AapHandler {
                 this.engine.updateSession(sessionId, current => ({
                   ...current,
                   title,
-                  updated_at: new Date().toISOString(),
                 }))
               }
             }

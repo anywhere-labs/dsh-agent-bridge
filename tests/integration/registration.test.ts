@@ -51,7 +51,7 @@ test('an app that cannot be registered still serves ACP', { timeout: 60_000 }, a
   try {
     assert.deepEqual(await applications(host.acpHome), [])
     const [stored] = await readRecords(host.acpHome)
-    assert.equal(stored?.record.application?.profileDirectory, await realpath(process.cwd()),
+    assert.equal(stored?.record.profile_directory, await realpath(process.cwd()),
       'the record still says which app this is, so a registration from before keeps its preference')
   } finally {
     await host.close()

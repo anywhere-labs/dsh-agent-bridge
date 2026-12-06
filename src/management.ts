@@ -41,14 +41,16 @@ export async function managementState(bridge: AcpBridge, home: string): Promise<
     settings, desktopAvailable: Boolean(desktop),
     cliAvailable: Boolean(process.versions.electron && cli && await exists(cli)), profiles: await listProfiles(resolveDshHome()), checks,
     ...(lastStart ? { lastStart } : {}),
-    aap: {
-      protocolVersion: aapEndpoint.protocolVersion,
-      services: aapEndpoint.services,
-      stdioCommand: `${launcher} --protocol aap`,
-      localHttpEnabled: bridge.aapLocalHttpEnabled,
-      ...(aapEndpoint.wsUrl ? { wsUrl: aapEndpoint.wsUrl } : {}),
-      ...(aapEndpoint.httpUrl ? { httpUrl: aapEndpoint.httpUrl } : {}),
-    },
+    ...(aapEndpoint ? {
+      aap: {
+        protocolVersion: aapEndpoint.protocolVersion,
+        services: aapEndpoint.services,
+        instanceId: aapEndpoint.instanceId,
+        routerUrl: aapEndpoint.routerUrl,
+        httpUrl: aapEndpoint.httpUrl,
+        stdioCommand: `${launcher} --protocol aap`,
+      },
+    } : {}),
   }
 }
 export function installManagement(ctx: Context, bridge: AcpBridge, home: string, started: Promise<void>): void {

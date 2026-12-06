@@ -1,35 +1,33 @@
 /**
- * Plugin lifecycle: serve the RPC endpoint inside the DSH process, publish the
- * endpoint record and launcher, and close every ACP connection on unload.
+ * Plugin lifecycle: start the local MeshCall Router inside the DSH process,
+ * mount AAP v0.1 and ACP services, publish the discovery record and launcher,
+ * and close every connection on unload.
  */
 
 import { PROTOCOL_VERSION, type Stream } from '@agentclientprotocol/sdk'
 import { AAP_PROTOCOL_VERSION } from '@anywhere-labs/aap'
 import { AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE, createAapMeshServices } from '@anywhere-labs/aap/meshcall'
 import type { Context } from '@deepseek-ai/cordis'
-import {
-  MeshCallServer, PermissionDeniedError, type LogContext, type LogLevel, type RpcLogger, type ServerInterceptor,
-} from 'meshcall'
-import { randomBytes, randomUUID } from 'node:crypto'
-import { chmod, lstat, mkdir, mkdtemp, rm } from 'node:fs/promises'
-import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
+import { type LogContext, type LogLevel, type RpcLogger } from 'meshcall'
+import { randomUUID } from 'node:crypto'
+import { chmod, lstat, mkdir, readdir, rm, stat } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DshAapHandler } from './aap/handler.js'
-import { startAapLocalTransports, type AapLocalTransportsHandle } from './aap/local-transports.js'
+import { startBridgeLocalRouter, type BridgeLocalRouterHandle } from './aap/local-router.js'
 import { AcpConnection } from './acp/connection.js'
+import { applications, identifyApplication, registerApplication, unregisterApplication, type Application } from './applications.js'
+import { CONTRACT_VERSION, PROTOCOL, RPC_SERVICE, type AapEndpointInfo, type BridgeInfo } from './contract.js'
+import { processAlive, readRecords, writeRecord, type EndpointRecord } from './endpoint.js'
 import { DshHost } from './host/dsh-host.js'
 import { InteractionHub } from './host/interactions.js'
 import type { Log } from './host/log.js'
-import { CONTRACT_VERSION, PROTOCOL, TOKEN_METADATA, type AapEndpointInfo, type BridgeInfo } from './contract.js'
-import { processAlive, readRecords, writeRecord, type EndpointRecord } from './endpoint.js'
-import { applications, identifyApplication, registerApplication, unregisterApplication, type Application } from './applications.js'
 import { withdrawLauncher, writeLauncher, type LauncherTarget } from './launcher.js'
-import { endpointName, homeSocket, pipeEndpoint, RPC_SERVICE, type LocalEndpoint } from './paths.js'
-import { AcpRpcService, sameToken, type AcpServer } from './rpc.js'
 import type { ConnectionState } from './management-contract.js'
+import { routerAuthDirectory, routerAuthPath } from './paths.js'
+import { AcpRpcService, type AcpServer } from './rpc.js'
 
 function packageVersion(specifier: string): string | undefined {
   try { return String(createRequire(import.meta.url)(specifier).version) || undefined } catch { return undefined }
@@ -62,28 +60,23 @@ async function privateDirectory(path: string): Promise<void> {
   if (process.platform === 'win32') return
   const info = await lstat(path)
   if (!info.isDirectory() || (process.getuid && info.uid !== process.getuid())) {
-    throw new Error(`ACP endpoint directory is not a directory owned by this user: ${path}`)
+    throw new Error(`Bridge directory is not a directory owned by this user: ${path}`)
   }
   if ((info.mode & 0o077) !== 0) await chmod(path, 0o700)
 }
 
-/** Fresh directories this plugin makes for sockets whose home path is too long. */
-const TEMPORARY_PREFIX = 'aa-dsh-acp-'
-function temporarySocketDirectory(socket: string): string | undefined {
-  const directory = dirname(socket)
-  return dirname(directory) === tmpdir() && basename(directory).startsWith(TEMPORARY_PREFIX) ? directory : undefined
-}
-
 export interface BridgeOptions {
-  /** Where endpoint records, sockets and the launcher live. */
+  /** Where endpoint records, router auth files and the launcher live. */
   home: string
-  /** Whether to expose loopback-only AAP WebSocket & HTTP+SSE transports on 127.0.0.1 (default: false). */
-  aapLocalHttp?: boolean
-  /** Loopback port for local AAP WebSocket & HTTP+SSE transports (`0` = ephemeral). */
-  aapLocalPort?: number
+  /** Loopback port for the local MeshCall Router on 127.0.0.1 (`0` = ephemeral). */
+  routerPort?: number
+  /** Optional explicit `meshcall-router` binary path. */
+  routerBinaryPath?: string
 }
 
 const AAP_BASE_SERVICES = [AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE] as const
+const ALL_SERVICES = [AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE, RPC_SERVICE] as const
+const STALE_AUTH_GRACE_MS = 60_000
 
 export class AcpBridge implements AcpServer {
   private readonly host: DshHost
@@ -93,9 +86,8 @@ export class AcpBridge implements AcpServer {
   private revision = 0
   private readonly statusInstanceId = randomUUID()
   private readonly listeners = new Set<() => void>()
-  private server: MeshCallServer | undefined
-  private localTransports: AapLocalTransportsHandle | undefined
-  private published: { path: string, endpoint: LocalEndpoint } | undefined
+  private router: BridgeLocalRouterHandle | undefined
+  private published: { path: string } | undefined
   /** The app this instance runs in, once it was identified. */
   private applicationId: string | undefined
   /** What the launcher written by this instance runs, once it was written. */
@@ -114,25 +106,25 @@ export class AcpBridge implements AcpServer {
     ctx.on('commands/change', () => { for (const connection of this.connections) connection.refreshCommands() }, { global: true })
   }
 
-  aapEndpointInfo(): AapEndpointInfo {
-    const local = this.localTransports
+  aapEndpointInfo(): AapEndpointInfo | undefined {
+    const router = this.router
+    if (!router) return undefined
     return {
       protocolVersion: AAP_PROTOCOL_VERSION,
       services: AAP_BASE_SERVICES,
-      ...(local ? { wsUrl: local.wsUrl, httpUrl: local.httpUrl } : {}),
+      instanceId: router.instanceId,
+      routerUrl: router.url,
+      httpUrl: router.httpUrl,
     }
   }
 
-  get aapLocalHttpEnabled(): boolean {
-    return Boolean(this.options.aapLocalHttp)
-  }
-
   info(): BridgeInfo {
+    const aap = this.aapEndpointInfo()
     return {
       protocol: PROTOCOL, version: CONTRACT_VERSION, acpProtocolVersion: PROTOCOL_VERSION,
       bridgeVersion: BRIDGE_VERSION, ...(RUNTIME_VERSION ? { runtimeVersion: RUNTIME_VERSION } : {}),
       pid: process.pid, connections: this.connections.size, followed: this.hub.size, interactions: this.hub.available,
-      aap: this.aapEndpointInfo(),
+      ...(aap ? { aap } : {}),
     }
   }
 
@@ -149,7 +141,6 @@ export class AcpBridge implements AcpServer {
       sessions: new Set(clients.flatMap(client => client.sessions.map(session => session.id))).size,
       clients,
       aap: {
-        wsConnections: this.localTransports?.wsConnections ?? 0,
         activeWatchers: aapStats.activeWatchers,
         trackedSessions: aapStats.trackedSessions,
       },
@@ -169,12 +160,12 @@ export class AcpBridge implements AcpServer {
   }
 
   async repairLauncher(): Promise<void> {
-    if (!this.launcher || !this.ready) throw new Error('ACP is not ready')
+    if (!this.launcher || !this.ready) throw new Error('Bridge is not ready')
     await writeLauncher(this.options.home, this.launcher.target)
   }
 
   async serve(stream: Stream, signal: AbortSignal): Promise<void> {
-    if (this.closed) throw new Error('The ACP bridge is closing.')
+    if (this.closed) throw new Error('The agent bridge is closing.')
     const connection = new AcpConnection(this.host, this.hub, this.log, { version: BRIDGE_VERSION }, this.changed)
     this.connections.add(connection)
     this.changed()
@@ -196,53 +187,25 @@ export class AcpBridge implements AcpServer {
   private async open(): Promise<void> {
     const home = this.options.home
     await privateDirectory(home)
+    await privateDirectory(routerAuthDirectory(home))
     await this.removeStale()
     const instanceId = randomUUID()
-    const token = randomBytes(32).toString('base64url')
-    let endpoint: LocalEndpoint
-    if (process.platform === 'win32') endpoint = pipeEndpoint(instanceId)
-    else {
-      const preferred = homeSocket(home, instanceId)
-      if (preferred) {
-        await privateDirectory(dirname(preferred))
-        await rm(preferred, { force: true })
-        endpoint = { unixPath: preferred }
-      } else {
-        // mkdtemp creates a new 0700 directory, so nobody can prepare it in advance.
-        endpoint = { unixPath: join(await mkdtemp(join(tmpdir(), TEMPORARY_PREFIX)), `${endpointName(instanceId)}.sock`) }
-      }
-    }
-    const tokenInterceptor: ServerInterceptor = async (context, _request, next) => {
-      if (!(context.service === RPC_SERVICE && context.method === 'hello')) {
-        if (!sameToken(context.metadata[TOKEN_METADATA], token)) {
-          throw new PermissionDeniedError('A valid endpoint token is required; read it from the endpoint record.')
-        }
-      }
-      return next()
-    }
-    const server = new MeshCallServer({
-      services: [new AcpRpcService(this, token), ...createAapMeshServices(this.aap)],
-      interceptors: [tokenInterceptor],
-      ...endpoint, instanceId,
-      accessLog: false, logger: new BridgeRpcLogger(this.log),
+    const router = await startBridgeLocalRouter({
+      authFilePath: routerAuthPath(home, instanceId),
+      instanceId,
+      services: [new AcpRpcService(this), ...createAapMeshServices(this.aap)],
+      serviceNames: ALL_SERVICES,
+      port: this.options.routerPort ?? 0,
+      ...(this.options.routerBinaryPath ? { binaryPath: this.options.routerBinaryPath } : {}),
+      logger: new BridgeRpcLogger(this.log),
     })
-    await server.start()
-    if (this.closed) { await server.close().catch(() => undefined); return }
-    this.server = server
-    if ('unixPath' in endpoint) await chmod(endpoint.unixPath, 0o600).catch(() => undefined)
-    if (this.options.aapLocalHttp) {
-      const local = await startAapLocalTransports(this.aap, {
-        token,
-        ...(this.options.aapLocalPort !== undefined ? { port: this.options.aapLocalPort } : {}),
-        onConnectionsChanged: this.changed,
-      })
-      if (this.closed) {
-        await local.close().catch(() => undefined)
-        return
-      }
-      this.localTransports = local
-      this.log.info(`agent-bridge: local AAP transports listening at ${local.wsUrl} and ${local.httpUrl}`)
+    if (this.closed) {
+      await router.close().catch(() => undefined)
+      return
     }
+    this.router = router
+    this.log.info(`agent-bridge: local MeshCall Router listening at ${router.url} (HTTP ${router.httpUrl})`)
+
     // DSH Desktop runs its host with ELECTRON_RUN_AS_NODE=1, which proves its binary allows
     // Node mode. Any other Electron host could start a second app instead: use Node from PATH.
     const electron = Boolean(process.versions.electron)
@@ -253,16 +216,27 @@ export class AcpBridge implements AcpServer {
     }
     const application = await this.register(launcher)
     const record: EndpointRecord = {
-      version: CONTRACT_VERSION, protocol: 'meshcall', service: RPC_SERVICE, instanceId, pid: process.pid,
-      startedAt: new Date().toISOString(), endpoint, token, bridgeVersion: BRIDGE_VERSION, profileDirectory: process.cwd(),
-      ...(RUNTIME_VERSION ? { runtimeVersion: RUNTIME_VERSION } : {}), launcher, ...(application ? { application } : {}),
-      aap: this.aapEndpointInfo(),
+      v: CONTRACT_VERSION,
+      protocol: 'meshcall',
+      instance_id: instanceId,
+      pid: process.pid,
+      started_at: new Date().toISOString(),
+      router_url: router.url,
+      http_url: router.httpUrl,
+      token: router.clientToken,
+      services: ALL_SERVICES,
+      aap_protocol_version: AAP_PROTOCOL_VERSION,
+      bridge_version: BRIDGE_VERSION,
+      ...(RUNTIME_VERSION ? { runtime_version: RUNTIME_VERSION } : {}),
+      profile_directory: process.cwd(),
+      ...(application ? { application } : {}),
+      launcher,
     }
-    this.published = { path: await writeRecord(home, record), endpoint }
+    this.published = { path: await writeRecord(home, record) }
     const path = await writeLauncher(home, launcher)
     this.launcher = { instanceId, target: launcher }
     this.changed()
-    this.log.info(`agent-bridge: ACP clients can start ${path}`)
+    this.log.info(`agent-bridge: ACP/AAP clients can start ${path}`)
   }
 
   /**
@@ -293,7 +267,7 @@ export class AcpBridge implements AcpServer {
     if (!launcher) return
     this.launcher = undefined
     const others = (await readRecords(this.options.home)).map(stored => stored.record)
-      .filter(record => record.instanceId !== launcher.instanceId && processAlive(record.pid))
+      .filter(record => record.instance_id !== launcher.instanceId && processAlive(record.pid))
     if (this.applicationId && !others.some(record => record.application?.id === this.applicationId)) {
       await unregisterApplication(this.options.home, this.applicationId)
     }
@@ -304,19 +278,30 @@ export class AcpBridge implements AcpServer {
     else if (succession.action === 'remove') this.log.info('agent-bridge: removed the launcher with the plugin')
   }
 
-  /** Records left by DSH processes that exited without unloading the plugin. */
+  /** Records and router auth files left by DSH processes that exited without unloading the plugin. */
   private async removeStale(): Promise<void> {
+    const liveIds = new Set<string>()
     for (const { path, record } of await readRecords(this.options.home)) {
-      if (processAlive(record.pid)) continue
+      if (processAlive(record.pid)) {
+        liveIds.add(record.instance_id)
+        continue
+      }
       await rm(path, { force: true }).catch(() => undefined)
-      if ('unixPath' in record.endpoint) await this.removeSocket(record.endpoint.unixPath)
+      await rm(routerAuthPath(this.options.home, record.instance_id), { force: true }).catch(() => undefined)
     }
-  }
-
-  private async removeSocket(path: string): Promise<void> {
-    await rm(path, { force: true }).catch(() => undefined)
-    const temporary = temporarySocketDirectory(path)
-    if (temporary) await rm(temporary, { recursive: true, force: true }).catch(() => undefined)
+    const authDir = routerAuthDirectory(this.options.home)
+    const names = await readdir(authDir).catch(() => [] as string[])
+    const now = Date.now()
+    for (const name of names) {
+      if (!name.endsWith('.json') || name.startsWith('.')) continue
+      const instanceId = name.slice(0, -'.json'.length)
+      if (liveIds.has(instanceId)) continue
+      const filePath = join(authDir, name)
+      const info = await stat(filePath).catch(() => undefined)
+      if (info && now - info.mtimeMs > STALE_AUTH_GRACE_MS) {
+        await rm(filePath, { force: true }).catch(() => undefined)
+      }
+    }
   }
 
   async close(): Promise<void> {
@@ -328,12 +313,10 @@ export class AcpBridge implements AcpServer {
     this.published = undefined
     if (published) await rm(published.path, { force: true }).catch(() => undefined)
     await Promise.allSettled([...this.connections].map(connection => connection.close()))
-    const localTransports = this.localTransports
-    this.localTransports = undefined
-    await localTransports?.close().catch(error => this.log.debug('agent-bridge: local AAP transports close failed', error))
     this.aap.close()
-    await this.server?.close().catch(error => this.log.debug('agent-bridge: RPC server close failed', error))
-    if (published && 'unixPath' in published.endpoint) await this.removeSocket(published.endpoint.unixPath)
+    const router = this.router
+    this.router = undefined
+    await router?.close().catch(error => this.log.debug('agent-bridge: local Router close failed', error))
     await this.hub.close()
   }
 }

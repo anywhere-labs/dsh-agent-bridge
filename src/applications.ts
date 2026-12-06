@@ -113,10 +113,10 @@ export function selectApplication(apps: Application[], selector?: string, prefer
 }
 export function orderedInstances(records: EndpointRecord[], preferred?: Application, strict = false): EndpointRecord[] {
   const matching = (r: EndpointRecord) => r.application?.id === preferred?.id
-    || (preferred !== undefined && r.launcher?.runtime === preferred.launcher.runtime && r.profileDirectory === preferred.profileDirectory)
+    || (preferred !== undefined && r.launcher?.runtime === preferred.launcher.runtime && r.profile_directory === preferred.profileDirectory)
   return records.filter(r => !strict || matching(r)).sort((a, b) => {
-    const rank = (r: EndpointRecord) => matching(r) ? 0 : preferred && r.profileDirectory === preferred.profileDirectory ? 1 : 2
-    return rank(a) - rank(b) || (a.application?.id ?? a.instanceId).localeCompare(b.application?.id ?? b.instanceId)
+    const rank = (r: EndpointRecord) => matching(r) ? 0 : preferred && r.profile_directory === preferred.profileDirectory ? 1 : 2
+    return rank(a) - rank(b) || (a.application?.id ?? a.instance_id).localeCompare(b.application?.id ?? b.instance_id)
   })
 }
 export function applicationLaunch(app: Application, platform = process.platform): DesktopLaunch | undefined {
@@ -135,10 +135,10 @@ export function applicationLaunch(app: Application, platform = process.platform)
  */
 const WINDOWS_PROCESSES = `
 $ErrorActionPreference = 'Stop'
-$names = ConvertFrom-Json $env:DSH_ACP_PROCESS_NAMES
+$names = ConvertFrom-Json $env:DSH_BRIDGE_PROCESS_NAMES
 $ids = @(foreach ($name in $names) {
   foreach ($p in [Diagnostics.Process]::GetProcessesByName($name)) {
-    if ($p.Id -ne [int]$env:DSH_ACP_LAUNCHER_PID) { $p.Id }
+    if ($p.Id -ne [int]$env:DSH_BRIDGE_LAUNCHER_PID) { $p.Id }
   }
 })
 $rows = @()
@@ -161,7 +161,7 @@ export async function runningApplications(apps: Application[]): Promise<Applicat
   if (process.platform === 'win32') {
     const names = apps.map(app => win32.basename(app.launcher.runtime).replace(/\.exe$/iu, ''))
     const result = await runPowerShell(WINDOWS_PROCESSES, { ...process.env,
-      DSH_ACP_PROCESS_NAMES: JSON.stringify([...new Set(names)]), DSH_ACP_LAUNCHER_PID: String(process.pid) })
+      DSH_BRIDGE_PROCESS_NAMES: JSON.stringify([...new Set(names)]), DSH_BRIDGE_LAUNCHER_PID: String(process.pid) })
     if (result.code !== 0) throw new Error(`Cannot list processes: ${result.stderr.trim() || `Windows PowerShell exited ${result.code}`}`)
     rows = windowsProcessRows(result.stdout)
   } else {
@@ -177,7 +177,7 @@ export function applicationsInProcesses(apps: Application[], rows: { pid: number
     const command = row.command.replace(/^"([^"\n]+)"/u, '$1')
     if (!command.startsWith(app.launcher.runtime)) return false
     const rest = command.slice(app.launcher.runtime.length)
-    // The Windows launcher (`dsh-acp.cmd`) quotes its script path, so a closing quote may follow the extension.
+    // The Windows launcher (`dsh-agent-bridge.cmd`) quotes its script path, so a closing quote may follow the extension.
     return (rest === '' || /^\s/u.test(rest)) && !/\.(?:[cm]?js|ts)"?(?:\s|$)|--type=|--expose-internals/u.test(rest)
   }))
 }

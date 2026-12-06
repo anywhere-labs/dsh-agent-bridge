@@ -1,11 +1,13 @@
 /**
- * End-to-end AAP v0.1 4-transport conformance & local HTTP/WS security tests
- * against a real in-process DSH 0.2.3 Host (`MeshCall`, `stdio` NDJSON via
- * `lib/stdio.js --protocol aap`, local `WebSocket`, and local `HTTP+SSE`).
+ * End-to-end AAP v0.1 multi-transport conformance & Router security tests
+ * against a real in-process DSH 0.2.3 Host:
+ *   1. Direct MeshCall Router WebSocket (`Mesh` + `Router` + `connectMeshCall`)
+ *   2. Direct MeshCall Router HTTP (`meshcall/web` `Mesh` + `Router` + `connectMeshCall`)
+ *   3. Public client `connectDsh().openAapClient()`
+ *   4. `stdio` NDJSON via `lib/stdio.js --protocol aap`
  *
  * Covers all 8 AAP v0.1 invariants from spec/v0.1/invariants.md across every
- * transport, plus loopback binding, Host DNS-rebinding defense, Origin CSWSH
- * defense, Bearer token enforcement, and opt-in default-OFF behavior.
+ * transport, plus Router API-key security boundaries and ManagementState safety.
  */
 
 import {
@@ -15,19 +17,22 @@ import {
   type ClientSessionView,
   type WatchEvent,
 } from '@anywhere-labs/aap'
+import { connectMeshCall } from '@anywhere-labs/aap/meshcall'
+import { Mesh, Router } from 'meshcall'
+import { Mesh as WebMesh, Router as WebRouter } from 'meshcall/web'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
-import * as http from 'node:http'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { WebSocket } from 'ws'
 import type * as ClientModule from '../../src/client.js'
 import { readRecords } from '../../src/endpoint.js'
 import { interactionPeer } from '../../src/host/interaction-stream.js'
 import { modelValue, OPTION } from '../../src/host/options.js'
-import { CONNECTIONS_PATH, MANAGEMENT_PATH, type ConnectionState, type ManagementState } from '../../src/management-contract.js'
+import { MANAGEMENT_PATH, type ManagementState } from '../../src/management-contract.js'
+import { RPC_SERVICE } from '../../src/paths.js'
 import { startHost, type Host } from '../fixtures/host.js'
 
 /** Valid 1x1 red PNG bytes (67 bytes). */
@@ -47,48 +52,6 @@ async function waitFor(predicate: () => Promise<boolean> | boolean, label: strin
     await new Promise(resolve => setTimeout(resolve, 25))
   }
   throw new Error(`Timed out waiting for: ${label}`)
-}
-
-function rawHttpPost(
-  port: number,
-  path: string,
-  headers: Record<string, string>,
-  body = '{}',
-): Promise<{ status: number, body: string }> {
-  return new Promise((resolve, reject) => {
-    const req = http.request({
-      host: '127.0.0.1',
-      port,
-      path,
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Content-Length': String(Buffer.byteLength(body)),
-        ...headers,
-      },
-    }, (res) => {
-      const chunks: Buffer[] = []
-      res.on('data', chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)))
-      res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }))
-    })
-    req.on('error', reject)
-    req.end(body)
-  })
-}
-
-function rawWsStatus(url: string, headers: Record<string, string>): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url, { headers })
-    ws.once('open', () => { ws.close(); resolve(101) })
-    ws.once('unexpected-response', (_req, res) => {
-      ws.terminate()
-      resolve(res.statusCode ?? 0)
-    })
-    ws.once('error', (error) => {
-      if (ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) return
-      reject(error)
-    })
-  })
 }
 
 function isAapErrorCode(err: unknown, code: string): boolean {
@@ -383,59 +346,39 @@ async function runEightInvariantConformanceSuite(
   }
 }
 
-test('local AAP HTTP/WS transports are disabled by default and opt-in exposes loopback URLs without leaking token', { timeout: 60_000 }, async () => {
-  const rpc = await loadClient()
-  const defaultHost = await startHost()
+test('local MeshCall Router exposes routerUrl & httpUrl, enforces Bearer API key, and never leaks token in ManagementState', { timeout: 60_000 }, async () => {
+  const host = await startHost()
   try {
-    const dsh = await rpc.connectDsh({ home: defaultHost.acpHome })
-    try {
-      assert.equal(dsh.record.aap?.wsUrl, undefined)
-      assert.equal(dsh.record.aap?.httpUrl, undefined)
-      assert.equal(dsh.info.aap?.wsUrl, undefined)
-      assert.equal(dsh.info.aap?.httpUrl, undefined)
-      assert.throws(() => dsh.openAapWebSocket(), /not enabled/u)
-      assert.throws(() => dsh.openAapHttpSse(), /not enabled/u)
-    } finally {
-      await dsh.close()
-    }
+    const [stored] = await readRecords(host.acpHome)
+    assert.ok(stored)
+    const { record } = stored
+    assert.match(record.router_url, /^ws:\/\/127\.0\.0\.1:\d+$/u)
+    assert.match(record.http_url, /^http:\/\/127\.0\.0\.1:\d+$/u)
+
+    // Management API exposes Router URLs & instanceId and never leaks endpoint tokens
+    const handler = host.ctx.connection.createSharedFetchHandler('/api')
+    const res = await handler.fetch(new Request(`http://localhost${MANAGEMENT_PATH}`), interactionPeer(host.ctx.connection))
+    assert.equal(res.status, 200)
+    const state = await res.json() as ManagementState
+    assert.equal(state.aap?.instanceId, record.instance_id)
+    assert.equal(state.aap?.routerUrl, record.router_url)
+    assert.equal(state.aap?.httpUrl, record.http_url)
+    assert.equal(JSON.stringify(state).includes(record.token), false, 'management snapshot must never leak endpoint token')
+
+    // Router HTTP API rejects unauthenticated and wrong-token calls
+    const anonHttp = new WebMesh(new WebRouter(record.http_url), { retry: false })
+    await assert.rejects(
+      () => anonHttp.unary(RPC_SERVICE, 'info', {}, { instance: record.instance_id, timeoutMs: 3_000 }),
+    )
+    const badHttp = new WebMesh(new WebRouter(record.http_url), {
+      token: `mk_client_${randomBytes(32).toString('hex')}`,
+      retry: false,
+    })
+    await assert.rejects(
+      () => badHttp.unary(RPC_SERVICE, 'info', {}, { instance: record.instance_id, timeoutMs: 3_000 }),
+    )
   } finally {
-    await defaultHost.close()
-  }
-
-  const enabledHost = await startHost({ aapLocalHttp: true })
-  try {
-    const dsh = await rpc.connectDsh({ home: enabledHost.acpHome })
-    try {
-      assert.match(dsh.record.aap?.wsUrl ?? '', /^ws:\/\/127\.0\.0\.1:\d+\/v0\.1\/ws$/u)
-      assert.match(dsh.record.aap?.httpUrl ?? '', /^http:\/\/127\.0\.0\.1:\d+\/v0\.1$/u)
-      assert.equal(dsh.info.aap?.wsUrl, dsh.record.aap?.wsUrl)
-      assert.equal(dsh.info.aap?.httpUrl, dsh.record.aap?.httpUrl)
-
-      // Management API exposes loopback URLs and never leaks endpoint tokens
-      const handler = enabledHost.ctx.connection.createSharedFetchHandler('/api')
-      const res = await handler.fetch(new Request(`http://localhost${MANAGEMENT_PATH}`), interactionPeer(enabledHost.ctx.connection))
-      assert.equal(res.status, 200)
-      const state = await res.json() as ManagementState
-      assert.equal(state.aap?.localHttpEnabled, true)
-      assert.equal(state.aap?.wsUrl, dsh.record.aap?.wsUrl)
-      assert.equal(state.aap?.httpUrl, dsh.record.aap?.httpUrl)
-      assert.equal(JSON.stringify(state).includes(dsh.record.token), false, 'management snapshot must never leak endpoint token')
-
-      // Live ConnectionState.aap tracks WebSocket connections cleanly
-      const readLive = async () => await (await handler.fetch(
-        new Request(`http://localhost${CONNECTIONS_PATH}`),
-        interactionPeer(enabledHost.ctx.connection),
-      )).json() as ConnectionState
-      assert.equal((await readLive()).aap?.wsConnections, 0)
-      const wsClient = await dsh.openAapWebSocket()
-      await waitFor(async () => (await readLive()).aap?.wsConnections === 1, 'ConnectionState.aap.wsConnections === 1')
-      await wsClient.close()
-      await waitFor(async () => (await readLive()).aap?.wsConnections === 0, 'ConnectionState.aap.wsConnections === 0')
-    } finally {
-      await dsh.close()
-    }
-  } finally {
-    await enabledHost.close()
+    await host.close()
   }
 })
 
@@ -469,75 +412,64 @@ test('disconnecting stdio AAP process mid-turn does not interrupt the running DS
   }
 })
 
-test('local AAP WebSocket and HTTP+SSE enforce Bearer token, loopback Host (anti-DNS-rebinding) and non-browser Origin (anti-CSWSH)', { timeout: 60_000 }, async () => {
-  const host = await startHost({ aapLocalHttp: true })
+test('AAP v0.1 8-invariant conformance suite passes across all 4 transports (Router WS, Router HTTP, connectDsh, stdio NDJSON)', { timeout: 180_000 }, async () => {
+  const rpc = await loadClient()
+  const host = await startHost({ subagents: true })
   try {
     const [stored] = await readRecords(host.acpHome)
-    assert.ok(stored?.record.aap?.httpUrl && stored.record.aap.wsUrl)
-    const token = stored.record.token
-    const wsUrl = stored.record.aap.wsUrl
-    const port = Number(new URL(stored.record.aap.httpUrl).port)
+    assert.ok(stored)
+    const { record } = stored
 
-    // 1. Missing token -> 401
-    const noTokenHttp = await rawHttpPost(port, '/v0.1/agents.get_agents', { Host: `127.0.0.1:${port}` })
-    assert.equal(noTokenHttp.status, 401)
-    assert.equal((JSON.parse(noTokenHttp.body) as { error?: { code?: string } }).error?.code, 'unauthenticated')
-    assert.equal(await rawWsStatus(wsUrl, {}), 401)
-
-    // 2. Wrong token -> 401
-    const badTokenHttp = await rawHttpPost(port, '/v0.1/agents.get_agents', {
-      Host: `127.0.0.1:${port}`,
-      Authorization: 'Bearer wrong-token-value',
+    // 1. Direct MeshCall Router WebSocket (AA Connector style)
+    await runEightInvariantConformanceSuite('Router-WS', host, async () => {
+      const mesh = await Mesh.connect(new Router(record.router_url), { token: record.token, retry: false })
+      const client = connectMeshCall(mesh, { instance: record.instance_id })
+      return {
+        client,
+        async openSecondClient() {
+          const secondMesh = await Mesh.connect(new Router(record.router_url), { token: record.token, retry: false })
+          const secondClient = connectMeshCall(secondMesh, { instance: record.instance_id })
+          return {
+            client: secondClient,
+            async close() {
+              await secondClient.close()
+              await secondMesh.close()
+            },
+          }
+        },
+        async close() {
+          await client.close()
+          await mesh.close()
+        },
+      }
     })
-    assert.equal(badTokenHttp.status, 401)
-    assert.equal(await rawWsStatus(wsUrl, { Authorization: 'Bearer wrong-token-value' }), 401)
 
-    // 3. Invalid Host header (DNS rebinding) even with valid token -> 403
-    const badHostHttp = await rawHttpPost(port, '/v0.1/agents.get_agents', {
-      Host: `evil.example:${port}`,
-      Authorization: `Bearer ${token}`,
+    // 2. Direct MeshCall Router HTTP (`meshcall/web`)
+    await runEightInvariantConformanceSuite('Router-HTTP', host, async () => {
+      const mesh = new WebMesh(new WebRouter(record.http_url), { token: record.token, retry: false })
+      const client = connectMeshCall(mesh, { instance: record.instance_id })
+      return {
+        client,
+        async openSecondClient() {
+          const secondMesh = new WebMesh(new WebRouter(record.http_url), { token: record.token, retry: false })
+          const secondClient = connectMeshCall(secondMesh, { instance: record.instance_id })
+          return {
+            client: secondClient,
+            async close() {
+              await secondClient.close()
+              await secondMesh.close()
+            },
+          }
+        },
+        async close() {
+          await client.close()
+          await mesh.close()
+        },
+      }
     })
-    assert.equal(badHostHttp.status, 403)
-    assert.equal(await rawWsStatus(wsUrl, { Host: `evil.example:${port}`, Authorization: `Bearer ${token}` }), 403)
 
-    // 4. Browser Origin header (cross-site fetch / CSWSH) even with valid token -> 403
-    for (const origin of ['https://evil.example', 'http://localhost:3000', 'null']) {
-      const originHttp = await rawHttpPost(port, '/v0.1/agents.get_agents', {
-        Host: `127.0.0.1:${port}`,
-        Origin: origin,
-        Authorization: `Bearer ${token}`,
-      })
-      assert.equal(originHttp.status, 403, `HTTP must reject Origin: ${origin}`)
-      assert.equal(
-        await rawWsStatus(wsUrl, { Origin: origin, Authorization: `Bearer ${token}` }),
-        403,
-        `WS upgrade must reject Origin: ${origin}`,
-      )
-    }
-
-    // 5. Valid loopback Host + no Origin + valid Bearer or X-AA-Token -> 200 / 101
-    const okBearer = await rawHttpPost(port, '/v0.1/agents.get_agents', {
-      Host: `localhost:${port}`,
-      Authorization: `Bearer ${token}`,
-    })
-    assert.equal(okBearer.status, 200)
-    const okAlt = await rawHttpPost(port, '/v0.1/agents.get_agents', {
-      Host: `127.0.0.1:${port}`,
-      'X-AA-Token': token,
-    })
-    assert.equal(okAlt.status, 200)
-    assert.equal(await rawWsStatus(wsUrl, { Authorization: `Bearer ${token}` }), 101)
-  } finally {
-    await host.close()
-  }
-})
-
-test('AAP v0.1 8-invariant conformance suite passes across all 4 transports (MeshCall, stdio NDJSON, WebSocket, HTTP+SSE)', { timeout: 180_000 }, async () => {
-  const rpc = await loadClient()
-  const host = await startHost({ subagents: true, aapLocalHttp: true })
-  try {
-    // 1. MeshCall
-    await runEightInvariantConformanceSuite('MeshCall', host, async () => {
+    // 3. Public client (`connectDsh().openAapClient()`)
+    await runEightInvariantConformanceSuite('PublicClient', host, async () => {
       const dsh = await rpc.connectDsh({ home: host.acpHome })
       const client = dsh.openAapClient()
       return {
@@ -560,7 +492,7 @@ test('AAP v0.1 8-invariant conformance suite passes across all 4 transports (Mes
       }
     })
 
-    // 2. stdio NDJSON via real spawned `lib/stdio.js --protocol aap`
+    // 4. stdio NDJSON via real spawned `lib/stdio.js --protocol aap`
     await runEightInvariantConformanceSuite('stdio-NDJSON', host, async () => {
       const first = spawnStdioAapClient(host.acpHome)
       return {
@@ -570,46 +502,6 @@ test('AAP v0.1 8-invariant conformance suite passes across all 4 transports (Mes
         },
         async close() {
           await first.close()
-        },
-      }
-    })
-
-    // 3. Local loopback WebSocket
-    await runEightInvariantConformanceSuite('WebSocket', host, async () => {
-      const dsh = await rpc.connectDsh({ home: host.acpHome })
-      const client = await dsh.openAapWebSocket()
-      return {
-        client,
-        async openSecondClient() {
-          const secondClient = await dsh.openAapWebSocket()
-          return {
-            client: secondClient,
-            async close() { await secondClient.close() },
-          }
-        },
-        async close() {
-          await client.close()
-          await dsh.close()
-        },
-      }
-    })
-
-    // 4. Local loopback Streamable HTTP+SSE
-    await runEightInvariantConformanceSuite('HTTP+SSE', host, async () => {
-      const dsh = await rpc.connectDsh({ home: host.acpHome })
-      const client = dsh.openAapHttpSse()
-      return {
-        client,
-        async openSecondClient() {
-          const secondClient = dsh.openAapHttpSse()
-          return {
-            client: secondClient,
-            async close() { await secondClient.close() },
-          }
-        },
-        async close() {
-          await client.close()
-          await dsh.close()
         },
       }
     })

@@ -82,11 +82,11 @@ test('explorer starts an app without a background start hidden, and the app is s
   assert.deepEqual(await startDesktop(launch, { spawn: direct.spawn, env: { SystemRoot: 'C:\\Windows', ELECTRON_RUN_AS_NODE: '1' }, powershell: explorer.powershell }), {})
   assert.equal(direct.calls.length, 0, 'explorer started the app, so it has no right to the editor\'s foreground')
   const { script, env } = explorer.scripts[0]!
-  assert.match(script, /ShellExecute\(\$env:DSH_ACP_START_FILE, '', \$env:DSH_ACP_START_DIRECTORY, 'open', 0\)/u, 'show command SW_HIDE')
-  const homeCheck = script.indexOf('DSH_ACP_START_HOME')
+  assert.match(script, /ShellExecute\(\$env:DSH_BRIDGE_START_FILE, '', \$env:DSH_BRIDGE_START_DIRECTORY, 'open', 0\)/u, 'show command SW_HIDE')
+  const homeCheck = script.indexOf('DSH_BRIDGE_START_HOME')
   assert.ok(homeCheck > 0 && homeCheck < script.indexOf('ShellExecute'), 'the data directory is checked before the start')
   assert.doesNotMatch(script, /张三|DeepSeek Harness/u, 'paths travel as environment variables, never inside the script')
-  assert.deepEqual([env.DSH_ACP_START_FILE, env.DSH_ACP_START_DIRECTORY, env.DSH_ACP_START_HOME, env.ELECTRON_RUN_AS_NODE],
+  assert.deepEqual([env.DSH_BRIDGE_START_FILE, env.DSH_BRIDGE_START_DIRECTORY, env.DSH_BRIDGE_START_HOME, env.ELECTRON_RUN_AS_NODE],
     [launch.command, 'C:\\Users\\张三\\AppData\\Local\\Programs\\DeepSeek Harness', home, undefined])
 
   const failures: Array<[ScriptResult, RegExp]> = [

@@ -6,6 +6,7 @@ import {
   applyWatchEvent,
   mergeTimelineSlice,
   type ClientSessionView,
+  type SessionsWatchEvent,
   type WatchEvent,
 } from '@anywhere-labs/aap'
 import SessionTitle from '@deepseek-ai/dsh-session-title'
@@ -236,16 +237,31 @@ test('AAP core: discovery, inspect_context cascade, session lifecycle, snapshot/
   }
 })
 
-test('AAP core: reopening existing session and paginating backwards preserve session.updated_at', async () => {
+test('AAP core: reopening existing session and paginating backwards preserve session.updated_at and projection title', async () => {
   const fixture = await startHost()
+  await fixture.ctx.plugin(SessionTitle, { fallbackMaxWords: 10, fallbackMaxBytes: 100, maxTitleBytes: 200 }).await()
   const host = new DshHost(fixture.ctx, silentLog)
   const hub = new InteractionHub(fixture.ctx, silentLog)
   const handler1 = new DshAapHandler(host, hub, silentLog, { runtimeVersion: '0.2.3-test', bridgeVersion: '1.0.0' })
   let handler2: DshAapHandler | undefined
 
   try {
-    const created = await handler1.createSession({ cwd: fixture.workspace }, {})
+    const created = await handler1.createSession({
+      cwd: fixture.workspace,
+      selections: {
+        [OPTION.preset]: 'minimal',
+        [OPTION.model]: modelValue({ provider: 'test', model: 'thinking' }),
+        [OPTION.effort]: 'high',
+      },
+    }, {})
     const sessionId = created.session.id
+    const permChoices = host.permissionChoices()
+    const nonDefaultPerm = permChoices.find(c => c.id !== host.defaultPermission())?.id
+    if (nonDefaultPerm) {
+      await handler1.setSelections({ session_id: sessionId, values: { [OPTION.permission]: nonDefaultPerm } }, {})
+      const snapAfterPerm = await handler1.getSnapshot({ session_id: sessionId, max_turns: 10 }, {})
+      assert.deepEqual(snapAfterPerm.queued, [], 'switching permission preset must not leak user-approval policy notice into AAP queued')
+    }
     const totalTurns = 12
     for (let i = 1; i <= totalTurns; i++) {
       await handler1.send({
@@ -258,15 +274,28 @@ test('AAP core: reopening existing session and paginating backwards preserve ses
         return snap.turns.length >= i && snap.turns.at(-1)?.status === 'completed' && snap.session.status === 'idle'
       })
     }
+    await handler1.renameSession({ session_id: sessionId, title: '持久化会话标题' }, {})
     handler1.close()
+
+    // Also fork a side conversation from sessionId: listableSession must exclude origin: 'side'
+    const sideFork = await fixture.ctx.sessionController.fork({ sessionId: sessionId as never, origin: 'side' })
 
     // Ensure wall clock advances past the session's persisted updated_at before reopening
     await new Promise(resolve => setTimeout(resolve, 60))
 
-    handler2 = new DshAapHandler(host, hub, silentLog, { runtimeVersion: '0.2.3-test', bridgeVersion: '1.0.0' })
+    const coldHost = new Proxy(host, {
+      get(target, prop) {
+        if (prop === 'live') return () => undefined
+        const value = Reflect.get(target, prop, target)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+    handler2 = new DshAapHandler(coldHost, hub, silentLog, { runtimeVersion: '0.2.3-test', bridgeVersion: '1.0.0' })
     const listedBefore = await handler2.getSessions({ cwd: fixture.workspace }, {})
+    assert.equal(listedBefore.sessions.some(s => s.id === sideFork.sessionId), false, 'side sessions must be excluded from getSessions')
     const existing = listedBefore.sessions.find(s => s.id === sessionId)
     assert.ok(existing, 'persisted session must appear in getSessions')
+    assert.equal(existing.title, '持久化会话标题', 'getSessions must read summary.projections.values.title before hydration')
     const persistedUpdatedAt = existing.updated_at
 
     await new Promise(resolve => setTimeout(resolve, 40))
@@ -276,6 +305,14 @@ test('AAP core: reopening existing session and paginating backwards preserve ses
     assert.equal(snap.session.updated_at, persistedUpdatedAt, 'getSnapshot hydration must preserve updated_at')
     assert.equal(snap.has_more, true)
     assert.equal((await handler2.getSession({ session_id: sessionId }, {})).session.updated_at, persistedUpdatedAt)
+
+    // Cold history hydration must restore persisted permissions/preset/model projections even when host.live() is undefined
+    assert.equal(snap.session.selections.find(s => s.id === OPTION.model)?.value, modelValue({ provider: 'test', model: 'thinking' }))
+    assert.equal(snap.session.selections.find(s => s.id === OPTION.effort)?.value, 'high')
+    assert.equal(snap.session.selections.find(s => s.id === OPTION.preset)?.value, 'minimal')
+    if (nonDefaultPerm) {
+      assert.equal(snap.session.selections.find(s => s.id === OPTION.permission)?.value, nonDefaultPerm)
+    }
 
     // Paginating backwards through all turns must keep updated_at unchanged
     let oldestSeq = snap.turns[0]!.seq
@@ -313,6 +350,93 @@ test('AAP core: reopening existing session and paginating backwards preserve ses
   } finally {
     handler1.close()
     handler2?.close()
+    await hub.close()
+    await fixture.close()
+  }
+})
+
+test('AAP core: excludes deleted-workspace sessions and syncs workspace deletion and archive in real time', { timeout: 30_000 }, async () => {
+  const fixture = await startHost()
+  await fixture.ctx.plugin(SessionTitle, { fallbackMaxWords: 10, fallbackMaxBytes: 100, maxTitleBytes: 200 }).await()
+  const host = new DshHost(fixture.ctx, silentLog)
+  const hub = new InteractionHub(fixture.ctx, silentLog)
+  const handler = new DshAapHandler(host, hub, silentLog, { runtimeVersion: '0.2.3-test', bridgeVersion: '1.0.0' })
+
+  const watchAc = new AbortController()
+  const events: SessionsWatchEvent[] = []
+  let watchDone: Promise<void> | undefined
+
+  try {
+    // 1. Create two sessions under the same workspace so we can test both workspace deletion and archive.
+    const { session: created1 } = await handler.createSession({
+      cwd: fixture.workspace,
+      initial_send: { client_msg_id: 'ws-c1', parts: [{ type: 'text', text: '打个招呼' }] },
+    }, {})
+    const { session: created2 } = await handler.createSession({
+      cwd: fixture.workspace,
+      initial_send: { client_msg_id: 'ws-c2', parts: [{ type: 'text', text: '打个招呼' }] },
+    }, {})
+    await waitFor(async () => {
+      const s1 = (await handler.getSession({ session_id: created1.id }, {})).session
+      const s2 = (await handler.getSession({ session_id: created2.id }, {})).session
+      return s1.status === 'idle' && s2.status === 'idle'
+    })
+
+    const initialList = await handler.getSessions({}, {})
+    assert.ok(initialList.sessions.some(s => s.id === created1.id))
+    assert.ok(initialList.sessions.some(s => s.id === created2.id))
+
+    watchDone = (async () => {
+      try {
+        for await (const ev of handler.watchSessions({}, { signal: watchAc.signal })) {
+          events.push(ev)
+        }
+      } catch {
+        // Expected on abort
+      }
+    })()
+
+    await waitFor(() => events.some(e => e.type === 'sessions_snapshot'))
+
+    // 2. Archiving created2 via DSH emits session_deleted in real time; unarchiving restores it.
+    await fixture.ctx.workspaceRegistry.archiveSession(created2.id as never)
+    await waitFor(() => events.some(e => e.type === 'session_deleted' && e.session_id === created2.id))
+    const listAfterArchive = await handler.getSessions({}, {})
+    assert.equal(listAfterArchive.sessions.some(s => s.id === created2.id), false)
+
+    await fixture.ctx.workspaceRegistry.unarchiveSession(created2.id as never)
+    await waitFor(() => events.some(e => e.type === 'session_upsert' && e.session.id === created2.id))
+    const listAfterUnarchive = await handler.getSessions({}, {})
+    assert.equal(listAfterUnarchive.sessions.some(s => s.id === created2.id), true)
+
+    // 3. Deleting the workspace via DSH emits session_deleted without archiving or deleting session files.
+    const workspace = fixture.ctx.workspaceRegistry.list().find(w => w.path === fixture.workspace)
+    assert.ok(workspace, 'workspace should exist before delete')
+    const deleted = await fixture.ctx.workspaceRegistry.delete(workspace.id)
+    assert.equal(deleted, true)
+
+    await waitFor(() =>
+      events.some(e => e.type === 'session_deleted' && e.session_id === created1.id)
+      && events.some(e => e.type === 'session_deleted' && e.session_id === created2.id),
+    )
+
+    const listAfterDelete = await handler.getSessions({}, {})
+    assert.equal(listAfterDelete.sessions.some(s => s.id === created1.id), false)
+    assert.equal(listAfterDelete.sessions.some(s => s.id === created2.id), false)
+    await assert.rejects(
+      handler.getSession({ session_id: created1.id }, {}),
+      (err: unknown) => err instanceof AapError && err.code === 'not_found',
+    )
+
+    // 4. Re-creating a workspace for the same directory starts fresh without old ungrouped sessions.
+    await fixture.ctx.workspaceRegistry.create(fixture.workspace)
+    const listAfterRecreate = await handler.getSessions({}, {})
+    assert.equal(listAfterRecreate.sessions.some(s => s.id === created1.id), false)
+    assert.equal(listAfterRecreate.sessions.some(s => s.id === created2.id), false)
+  } finally {
+    watchAc.abort()
+    await watchDone?.catch(() => undefined)
+    handler.close()
     await hub.close()
     await fixture.close()
   }

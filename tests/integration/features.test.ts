@@ -32,7 +32,9 @@ function events(host: Host, sessionId: string) {
 
 /** A session DSH Desktop created and prompted, as its own composer does. */
 async function desktopSession(host: Host, text: string, cwd = host.workspace): Promise<string> {
+  const workspace = await host.ctx.workspaceRegistry.create(cwd)
   const { sessionId } = await host.ctx.sessionController.create({ cwd })
+  await workspace.attachSession(sessionId)
   await host.ctx.sessionController.prompt({ requestId: `desktop-${Date.now()}` as never, sessionId, mode: 'queue',
     content: [{ type: 'text', text }] }, new AbortController().signal)
   return sessionId

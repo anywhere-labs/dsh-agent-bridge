@@ -6,11 +6,12 @@
 import {
   AapError, type AapSessionEngine, type CommandInvocation, type ContentPart, type Session, type TimelineItem,
 } from '@anywhere-labs/aap'
-import type { SessionFollowFrame, SessionHistoryRecord, SessionWireEvent } from '@deepseek-ai/dsh-api-session-controller'
+import type { SessionFollowFrame, SessionWireEvent } from '@deepseek-ai/dsh-api-session-controller'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { DshHost } from '../host/dsh-host.js'
 import type { Log } from '../host/log.js'
 import { record, type Fields } from '../host/types.js'
+import { completeLeadingTurnWindow, oldestSeqOf } from './history-window.js'
 import {
   DshTimelineProjector, dshInboxToQueued, dshTodosToChecklist, isoInstant, parseSubagentCatalogProjection, turnIdOf,
   type PlanDocumentUpdate, type SubagentCatalogItem, type TimelineMutation,
@@ -27,16 +28,6 @@ function parseInbox(value: unknown): InboxMirror {
     'next-turn': Array.isArray(obj['next-turn']) ? obj['next-turn'].map(record) : [],
     'next-step': Array.isArray(obj['next-step']) ? obj['next-step'].map(record) : [],
   }
-}
-
-function oldestSeqOf(records: readonly SessionHistoryRecord[]): number | undefined {
-  let min: number | undefined
-  for (const entry of records) {
-    if (entry.type !== 'event') continue
-    const seq = Number(entry.event.seq)
-    if (min === undefined || seq < min) min = seq
-  }
-  return min
 }
 
 export interface SessionTrackCallbacks {
@@ -143,24 +134,41 @@ export class DshSessionTrack {
         if (matching >= maxTurns) break
 
         const need = Math.max(maxTurns - matching, 1)
+        const signal = this.followAbort?.signal ?? new AbortController().signal
         const page = await this.host.controller.events({
           address: { kind: 'session', sessionId: this.sessionId as SessionId },
           beforeSeq: this.oldestEventSeq,
           maxMessages: Math.max(need * 16, 64),
           turnWindow: { minMessages: Math.max(need * 2, 8), minTurns: need + 1 },
-        }, this.followAbort?.signal ?? new AbortController().signal)
+        }, signal)
         const prevOldest = this.oldestEventSeq
         const nextOldest = oldestSeqOf(page.records)
-        this.hasMoreHistory = page.hasMore && nextOldest !== undefined && nextOldest < prevOldest
-        if (nextOldest !== undefined && nextOldest < prevOldest) {
-          this.oldestEventSeq = nextOldest
-        }
-        if (page.records.length === 0) {
+        if (page.records.length === 0 || nextOldest === undefined || nextOldest >= prevOldest) {
           this.hasMoreHistory = false
           break
         }
-        this.projector.applyRecords(page.records)
-        for (const turn of this.projector.getTurnsSorted()) {
+        const aligned = await completeLeadingTurnWindow({
+          initialRecords: page.records,
+          hasMore: page.hasMore,
+          oldestSeq: nextOldest,
+          signal,
+          fetchPage: (beforeSeq, maxMessages) => this.host.controller.events({
+            address: { kind: 'session', sessionId: this.sessionId as SessionId },
+            beforeSeq,
+            maxMessages,
+            turnWindow: { minMessages: 1, minTurns: 1 },
+          }, signal),
+        })
+        this.hasMoreHistory = aligned.hasMore
+        this.oldestEventSeq = aligned.oldestSeq
+
+        const touched = new Set<number>()
+        for (let i = aligned.chunks.length - 1; i >= 0; i--) {
+          for (const turnNum of this.projector.applyRecords(aligned.chunks[i]!)) {
+            touched.add(turnNum)
+          }
+        }
+        for (const turn of this.projector.getTurnsByNumbers(touched)) {
           this.engine.upsertTurn(this.sessionId, turn, { silent: true, preserveUpdatedAt: true })
         }
         if (!this.hasMoreHistory) break
@@ -230,9 +238,23 @@ export class DshSessionTrack {
       throw new AapError('invalid_argument', 'Subagent sessions must be accessed via parent session slots')
     }
 
-    this.hasMoreHistory = snapshot.hasMore
-    this.oldestEventSeq = oldestSeqOf(snapshot.records)
-    this.projector.applyRecords(snapshot.records)
+    const aligned = await completeLeadingTurnWindow({
+      initialRecords: snapshot.records,
+      hasMore: snapshot.hasMore,
+      oldestSeq: oldestSeqOf(snapshot.records),
+      signal: abort.signal,
+      fetchPage: (beforeSeq, maxMessages) => this.host.controller.events({
+        address: { kind: 'session', sessionId: this.sessionId as SessionId },
+        beforeSeq,
+        maxMessages,
+        turnWindow: { minMessages: 1, minTurns: 1 },
+      }, abort.signal),
+    })
+    this.hasMoreHistory = aligned.hasMore
+    this.oldestEventSeq = aligned.oldestSeq
+    for (let i = aligned.chunks.length - 1; i >= 0; i--) {
+      this.projector.applyRecords(aligned.chunks[i]!)
+    }
     if (snapshot.assistantStream?.activeAttempt) {
       this.projector.applyActiveAttemptSnapshot(snapshot.assistantStream.activeAttempt)
     }
@@ -393,6 +415,20 @@ export class DshSessionTrack {
 
     if (mutation.configChanged) {
       void this.callbacks.refreshSessionMeta(this.sessionId)
+    }
+
+    if (mutation.compactionEnded) {
+      const contextUsage = this.host.usage(this.sessionId, undefined)
+      if (contextUsage) {
+        this.engine.updateSession(this.sessionId, current => ({
+          ...current,
+          usage: {
+            ...current.usage,
+            context_used_tokens: contextUsage.used,
+            context_limit_tokens: contextUsage.size,
+          },
+        }))
+      }
     }
   }
 

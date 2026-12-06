@@ -41,7 +41,7 @@ test('the launch description follows the launcher', { timeout: 60_000 }, async (
     const described = await launchInfo(host.acpHome)
     const checked = await execFile(described.command, [...described.args, '--check'],
       { env: { ...process.env, ...described.env } })
-    assert.equal(JSON.parse(checked.stdout).instanceId, stored.record.instanceId, 'starting what it describes reaches this DSH')
+    assert.equal(JSON.parse(checked.stdout).instanceId, stored.record.instance_id, 'starting what it describes reaches this DSH')
     await host.dispose()
     assert.ok(existsSync(launchInfoPath(host.acpHome)), 'kept with the launcher when DSH stops')
   } finally {
@@ -73,7 +73,7 @@ test('the launcher stays when DSH stops and leaves when only the plugin unloads'
 })
 
 test('another running DSH that serves the plugin takes the launcher over', { timeout: 60_000 }, async () => {
-  const acpHome = join(await mkdtemp(join(tmpdir(), 'aa-dsh-acp-shared-')), 'acp')
+  const acpHome = join(await mkdtemp(join(tmpdir(), 'aa-dsh-bridge-shared-')), 'bridge')
   const first = await startHost({ acpHome })
   const second = await startHost({ acpHome })
   try {

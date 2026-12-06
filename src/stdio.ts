@@ -1,32 +1,31 @@
 #!/usr/bin/env node
 /**
- * stdio ⇄ RPC bridge for ACP applications, scripts and automation tools.
+ * stdio ⇄ MeshCall Router bridge for ACP and AAP v0.1 applications, scripts and automation tools.
  *
- * An ACP client starts this script and speaks newline-delimited JSON-RPC on
- * its stdin/stdout. The script reaches a running DSH that loaded the plugin
- * through the public RPC client (client.ts), opens one ACP connection on it
- * and forwards every message unchanged in both directions. Stdout carries
- * protocol messages only; diagnostics go to stderr.
+ * A client starts this script and speaks either ACP JSON-RPC or AAP v0.1 NDJSON on
+ * its stdin/stdout. The script reaches a running DSH that loaded the plugin through
+ * its local MeshCall Router (`client.ts`) and forwards messages in both directions.
+ * Stdout carries protocol messages only; diagnostics go to stderr.
  */
 
 import { createNdjsonFramePeer, MultiplexedFrameServer, type AapClient, type AapHandler } from '@anywhere-labs/aap'
-import { join } from 'node:path'
-import { realpath } from 'node:fs/promises'
-import type { Readable } from 'node:stream'
-import { withStartupLock } from './startup-lock.js'
-import { cliLaunch } from './cli-launch.js'
-import { readStartup, writePrivateJson } from './startup-settings.js'
 import { once } from 'node:events'
+import { realpath } from 'node:fs/promises'
 import { createRequire } from 'node:module'
+import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import type { Readable } from 'node:stream'
 import type { LogContext, LogLevel, RpcLogger } from 'meshcall'
-import { applicationId, applications, selectApplication, applicationLaunch, runningApplications } from './applications.js'
+import { applicationId, applications, applicationLaunch, runningApplications, selectApplication } from './applications.js'
 import { desktopLaunch, startDesktop, waitForDsh, waitWhileRunning, type DesktopLaunch, type StartedDesktop } from './autostart.js'
-import { connectDsh, DshAcpError, listInstances, type AcpMessage, type DshConnection } from './client.js'
+import { connectDsh, DshBridgeError, listInstances, type AcpMessage, type DshConnection } from './client.js'
+import { cliLaunch } from './cli-launch.js'
 import { defaultHome } from './paths.js'
+import { withStartupLock } from './startup-lock.js'
+import { readStartup, writePrivateJson } from './startup-settings.js'
 import { peekStdioProtocol, type ProtocolMode } from './stdio-protocol.js'
 
-interface Options { app?: string, home: string, instance?: string, protocol: ProtocolMode, check: boolean, list: boolean, start: boolean, startTimeout: number }
+interface Options { app?: string, home: string, instance?: string, protocol: ProtocolMode, check: boolean, ensureStarted: boolean, list: boolean, start: boolean, startTimeout: number }
 
 const PLUGIN = '@agents-anywhere/dsh-agent-bridge'
 const DEFAULT_START_TIMEOUT = 90
@@ -44,9 +43,10 @@ DSH 需要已启用插件 ${PLUGIN}。DSH Desktop 没有运行时，
   --instance <id>        连接指定的 DSH 实例（实例 ID 或其前缀）
   --list                 列出可以连接的 DSH 实例
   --check                只检查连接，打印实例信息后退出
+  --ensure-started       确保 DSH 已启动并就绪（按面板配置自动启动），打印实例信息后退出
   --no-start             DSH 没有运行时直接报错，不启动它
   --start-timeout <秒>   启动 DSH 后最多等待多少秒（默认 ${DEFAULT_START_TIMEOUT}）
-  --home <目录>          读取其他位置的实例记录（默认 ~/.agents-anywhere/dsh-acp）
+  --home <目录>          读取其他位置的实例记录（默认 ~/.agents-anywhere/dsh-agent-bridge）
   --version              显示插件版本
   -h, --help             显示帮助
 `
@@ -62,7 +62,7 @@ function fail(message: string): never {
 }
 
 function parseArgs(argv: readonly string[]): Options {
-  const options: Options = { home: defaultHome(), protocol: 'auto', check: false, list: false, start: true, startTimeout: DEFAULT_START_TIMEOUT }
+  const options: Options = { home: defaultHome(), protocol: 'auto', check: false, ensureStarted: false, list: false, start: true, startTimeout: DEFAULT_START_TIMEOUT }
   for (let index = 0; index < argv.length; index++) {
     const argument = argv[index]!
     const value = () => {
@@ -79,6 +79,7 @@ function parseArgs(argv: readonly string[]): Options {
       options.protocol = mode
     }
     else if (argument === '--check') options.check = true
+    else if (argument === '--ensure-started') options.ensureStarted = true
     else if (argument === '--list') options.list = true
     else if (argument === '--no-start') options.start = false
     else if (argument === '--start-timeout') {
@@ -108,7 +109,7 @@ class StderrLogger implements RpcLogger {
   error(message: string, ...args: unknown[]): void { this.log('error', message, ...args) }
 }
 
-const logger = new StderrLogger(Boolean(process.env.DSH_ACP_DEBUG))
+const logger = new StderrLogger(Boolean(process.env.DSH_AGENT_BRIDGE_DEBUG))
 
 // Guard against any late unhandled rejection ending the editor's agent process (meshcall 0.5.0
 // fixed #1574 upstream, kept here as a process-level safety net since every path awaits its errors).
@@ -120,7 +121,7 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** The newest live instance that proves itself; the reason in Chinese when there is none. */
+/** The newest live instance that answers and matches; the reason in Chinese when there is none. */
 async function connect(options: Options): Promise<DshConnection> {
   const [settings, apps] = await Promise.all([readStartup(options.home), applications(options.home)])
   const target = selectApplication(apps, options.app, settings.defaultApp)
@@ -131,17 +132,17 @@ async function connect(options: Options): Promise<DshConnection> {
     id: applicationId(target.launcher.runtime, scoped.dshHome, await realpath(join(scoped.dshHome, 'profiles', scoped.profile))) } : target
   let strict = Boolean(options.app)
   let profileDirectory: string | undefined
-  const attempt = () => connectDsh({ home: options.home, peerId: `dsh-acp-stdio-${process.pid}`, logger,
+  const attempt = () => connectDsh({ home: options.home, peerId: `dsh-agent-bridge-stdio-${process.pid}`, logger,
     ...(route && !profileDirectory ? { application: route, strictApplication: strict } : {}),
     ...(options.instance === undefined ? {} : { instance: options.instance }),
     ...(profileDirectory ? { profileDirectory } : {}) })
   try { return await attempt() } catch (error) {
     if (!options.start || options.check || options.instance !== undefined || !settings.enabled
-      || !(error instanceof DshAcpError) || error.code !== 'no-instance') failConnect(error, options)
+      || !(error instanceof DshBridgeError) || error.code !== 'no-instance') failConnect(error, options)
   }
   return withStartupLock(options.home, options.startTimeout * 1000, async () => {
     try { return await attempt() } catch (error) {
-      if (!(error instanceof DshAcpError) || error.code !== 'no-instance') throw error
+      if (!(error instanceof DshBridgeError) || error.code !== 'no-instance') throw error
     }
     // Even a pinned editor must not open a second DSH beside another running application.
     const live = await listInstances({ home: options.home })
@@ -153,19 +154,19 @@ async function connect(options: Options): Promise<DshConnection> {
         // Processes that cannot be listed may include a DSH: keep waiting rather than start a second one.
         try { return (await runningApplications(apps)).length > 0 } catch { return true }
       }
-      const connection = await waitWhileRunning(attempt, error => error instanceof DshAcpError, stillRunning,
+      const connection = await waitWhileRunning(attempt, error => error instanceof DshBridgeError, stillRunning,
         { timeoutMs: options.startTimeout * 1000 })
       if (connection) return connection
       process.stderr.write('dsh-agent-bridge: 运行中的 DSH 已退出，改为启动。\n')
     }
     // A legacy CLI setting without an application/data-directory binding must not inherit the last writer's home.
-    if (settings.mode === 'cli' && !scoped) throw new Error('Please select and save the startup application in the ACP panel again')
-    if (!target && settings.defaultApp) throw new Error('默认应用已不可用，请打开另一个 DSH 并在 ACP 面板选择默认应用。')
+    if (settings.mode === 'cli' && !scoped) throw new Error('Please select and save the startup application in the Bridge panel again')
+    if (!target && settings.defaultApp) throw new Error('默认应用已不可用，请打开另一个 DSH 并在插件面板选择默认应用。')
     const launch = target ? scoped?.mode === 'cli'
       ? await cliLaunch(target.launcher.runtime, process.platform, scoped.dshHome, scoped.profile)
       : applicationLaunch(target)
       : desktopLaunch(process.execPath, process.platform, Boolean(process.versions.electron))
-    if (!launch) throw new Error('没有找到正在运行的 DSH。请打开 DSH 并启用 ACP 插件。')
+    if (!launch) throw new Error('没有找到正在运行的 DSH。请打开 DSH 并启用 Agent Bridge 插件。')
     strict = Boolean(target)
     if (target && scoped?.mode === 'cli') profileDirectory = await realpath(join(scoped.dshHome, 'profiles', scoped.profile))
     if (target && !target.background && scoped?.mode !== 'cli' && !launch.hiddenStart) process.stderr.write('dsh-agent-bridge: 官方桌面端启动时可能显示窗口。\n')
@@ -186,13 +187,13 @@ async function startAndConnect(options: Options, launch: DesktopLaunch, attempt:
   }
   if (started.notHidden !== undefined) process.stderr.write(`dsh-agent-bridge: 无法隐藏启动 ${launch.name}（${started.notHidden}），已直接启动，可能显示窗口。\n`)
   try {
-    const connection = await waitForDsh(attempt, error => error instanceof DshAcpError, { timeoutMs: options.startTimeout * 1_000 })
-    await record(true, `${launch.name}: ACP connected`)
+    const connection = await waitForDsh(attempt, error => error instanceof DshBridgeError, { timeoutMs: options.startTimeout * 1_000 })
+    await record(true, `${launch.name}: Bridge connected`)
     return connection
   } catch (error) {
     if (launch.environment?.ELECTRON_RUN_AS_NODE === '1') started.child?.kill('SIGTERM')
-    await record(false, `${launch.name}: ACP did not become ready within ${options.startTimeout}s`)
-    if (error instanceof DshAcpError && error.code === 'no-instance') {
+    await record(false, `${launch.name}: Bridge did not become ready within ${options.startTimeout}s`)
+    if (error instanceof DshBridgeError && error.code === 'no-instance') {
       throw new Error(`已启动 ${launch.name}，但 ${options.startTimeout} 秒内没有等到插件就绪。请打开 ${launch.name} 查看：`
         + `当前 Profile 需要启用插件 ${PLUGIN}；DSH 正在首次设置、恢复或升级时，请先完成。`)
     }
@@ -201,21 +202,21 @@ async function startAndConnect(options: Options, launch: DesktopLaunch, attempt:
 }
 
 function failConnect(error: unknown, options: Options): never {
-  if (!(error instanceof DshAcpError)) fail(`无法连接 DSH：${errorText(error)}`)
+  if (!(error instanceof DshBridgeError)) fail(`无法连接 DSH：${errorText(error)}`)
   if (error.code === 'no-instance') {
     fail(options.instance === undefined
       ? `没有找到正在运行的 DSH。请启动 DSH，并在 DSH 中启用插件 ${PLUGIN}。`
       : `没有找到实例 ${options.instance}，运行 --list 查看可以连接的实例。`)
   }
   const last = error.failures.at(-1)
-  fail(`无法连接 DSH：${last?.reason === 'unproven' ? `实例 ${last.instanceId} 无法证明身份，已跳过` : errorText(last?.error ?? error)}`)
+  fail(`无法连接 DSH：${last?.reason === 'mismatched' ? `实例 ${last.instanceId} 身份不匹配，已跳过` : errorText(last?.error ?? error)}`)
 }
 
 async function list(options: Options): Promise<void> {
   const records = await listInstances({ home: options.home })
   if (!records.length) { process.stdout.write('没有正在运行的 DSH 实例。\n'); return }
   for (const record of records) {
-    process.stdout.write(`${record.instanceId}  pid ${record.pid}  启动于 ${record.startedAt}  DSH ${record.runtimeVersion ?? '未知'}  插件 ${record.bridgeVersion}\n`)
+    process.stdout.write(`${record.instance_id}  pid ${record.pid}  启动于 ${record.started_at}  DSH ${record.runtime_version ?? '未知'}  插件 ${record.bridge_version}  ${record.router_url}\n`)
   }
 }
 
@@ -323,8 +324,8 @@ async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2))
   if (options.list) { await list(options); return }
   const connection = await connect(options)
-  if (options.check) {
-    process.stdout.write(`${JSON.stringify({ instanceId: connection.record.instanceId, ...connection.info }, null, 2)}\n`)
+  if (options.check || options.ensureStarted) {
+    process.stdout.write(`${JSON.stringify({ instanceId: connection.record.instance_id, ...connection.info }, null, 2)}\n`)
     await connection.close()
     return
   }
