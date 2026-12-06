@@ -141,7 +141,7 @@ export class ScriptAdapter extends LlmAdapter {
   override async resolveModel(provider: string, model: string) {
     if (model === 'invalid' || this.unavailable) throw new Error('模型服务暂时不可用')
     const inputModalities = this.modalities.get(model)
-    return { provider, id: model, name: model, contextWindow: 64_000, ...(inputModalities ? { inputModalities } : {}), ...(model === 'thinking' ? { reasoning: {
+    return { provider, id: model, name: model, context: { contextWindow: 64_000 }, ...(inputModalities ? { inputModalities } : {}), ...(model === 'thinking' ? { reasoning: {
       efforts: ['low', 'high'].map(id => ({ id: ReasoningEffortId(id), name: id })), defaultEffort: ReasoningEffortId('low'),
     } } : {}) }
   }

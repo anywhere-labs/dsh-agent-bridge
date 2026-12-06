@@ -55,7 +55,8 @@ import { buildCommands, buildSelections, resolveDraftState, type AapSelectionSta
 import { DshSessionTrack } from './session-track.js'
 import { DshSubagentTrack, type LocalSubagentMode } from './subagent-track.js'
 import {
-  firstMarkdownHeading, isoInstant, type PlanDocumentUpdate, type SubagentCatalogItem, type SubagentMode,
+  firstMarkdownHeading, isoInstant, mergeUsageSummary, parseContextPressureProjection,
+  type PlanDocumentUpdate, type SubagentCatalogItem, type SubagentMode,
 } from './timeline.js'
 
 const DEFAULT_MAX_TURNS = 50
@@ -1199,15 +1200,20 @@ export class DshAapHandler implements AapHandler {
     const rawTitle = summary.projections?.values.title
     const title = typeof rawTitle === 'string' && rawTitle ? rawTitle : '新对话'
     const status: Session['status'] = summary.running ? 'running' : 'idle'
+    const projectedUsage = parseContextPressureProjection(record(summary.projections?.values).contextPressure)
 
     if (this.engine.hasSession(id)) {
-      return this.engine.updateSession(id, current => ({
-        ...current,
-        title: title !== '新对话' ? title : current.title,
-        ...(summary.cwd ? { cwd: summary.cwd } : {}),
-        status: current.pending_interaction_count && current.pending_interaction_count > 0 ? 'waiting_interaction' : status,
-        updated_at: now,
-      }))
+      return this.engine.updateSession(id, current => {
+        const usage = projectedUsage ? mergeUsageSummary(current.usage, projectedUsage) : current.usage
+        return {
+          ...current,
+          title: title !== '新对话' ? title : current.title,
+          ...(summary.cwd ? { cwd: summary.cwd } : {}),
+          status: current.pending_interaction_count && current.pending_interaction_count > 0 ? 'waiting_interaction' : status,
+          updated_at: now,
+          ...(usage ? { usage } : {}),
+        }
+      })
     }
 
     const model = this.host.defaultModel() ?? catalog?.default
@@ -1221,6 +1227,7 @@ export class DshAapHandler implements AapHandler {
         ? { permission: { choices: permissionChoices, current: defaultPermission } }
         : {}),
     })
+    const initialUsage = projectedUsage ? mergeUsageSummary(undefined, projectedUsage) : undefined
 
     const session: Session = {
       id,
@@ -1243,6 +1250,7 @@ export class DshAapHandler implements AapHandler {
       selections,
       commands: [],
       actions: [],
+      ...(initialUsage ? { usage: initialUsage } : {}),
     }
     return this.engine.registerSession(session, { epoch: 'epoch_1', load: { state: 'loading' } })
   }
@@ -1390,12 +1398,29 @@ export class DshAapHandler implements AapHandler {
       hasFileUpload: Boolean(this.host.ctx.get('fileUploads')),
     })
 
-    this.engine.updateSession(sessionId, latest => ({
-      ...latest,
-      capabilities,
-      selections: buildSelections(selectionState),
-      commands: buildCommands(hostCommands),
-    }))
+    const projPressure = parseContextPressureProjection(projValues.contextPressure)
+    const liveUsage = this.host.usage?.(sessionId, undefined)
+    const catalogItem = catalogEntry(catalog, model)
+    const rawCatalogWindow = record(record(catalogItem).context).contextWindow ?? record(catalogItem).contextWindow
+    const catalogWindow = typeof rawCatalogWindow === 'number' && Number.isFinite(rawCatalogWindow) && rawCatalogWindow > 0
+      ? rawCatalogWindow
+      : undefined
+    const contextUsed = liveUsage?.used ?? projPressure?.used
+    let contextSize = liveUsage?.size ?? projPressure?.size ?? catalogWindow
+    if (contextSize === undefined && model) {
+      contextSize = await this.host.modelContextWindow?.(model)
+    }
+
+    this.engine.updateSession(sessionId, latest => {
+      const usage = mergeUsageSummary(latest.usage, { used: contextUsed, size: contextSize })
+      return {
+        ...latest,
+        capabilities,
+        selections: buildSelections(selectionState),
+        commands: buildCommands(hostCommands),
+        ...(usage ? { usage } : {}),
+      }
+    })
   }
 
   private async sendToSlot(
@@ -1831,6 +1856,14 @@ export class DshAapHandler implements AapHandler {
                   ...current,
                   title,
                 }))
+              } else if (change.key === 'contextPressure') {
+                const pressure = parseContextPressureProjection(change.val)
+                if (pressure) {
+                  this.engine.updateSession(sessionId, current => {
+                    const usage = mergeUsageSummary(current.usage, pressure)
+                    return usage ? { ...current, usage } : current
+                  })
+                }
               }
             }
           }

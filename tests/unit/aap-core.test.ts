@@ -18,7 +18,10 @@ import { buildAgentCapabilities, buildSessionCapabilities } from '../../src/aap/
 import { completeLeadingTurnWindow, startsWithTurnBoundary } from '../../src/aap/history-window.js'
 import { buildCommands, buildSelections, resolveDraftState } from '../../src/aap/selections.js'
 import { DshSessionTrack } from '../../src/aap/session-track.js'
-import { DshTimelineProjector, dshBlocksToAapParts, dshInboxToQueued, dshTodosToChecklist } from '../../src/aap/timeline.js'
+import {
+  DshTimelineProjector, dshBlocksToAapParts, dshInboxToQueued, dshTodosToChecklist,
+  mergeUsageSummary, parseContextPressureProjection, promptTokensFromUsage,
+} from '../../src/aap/timeline.js'
 import type { DshHost } from '../../src/host/dsh-host.js'
 import { silentLog } from '../../src/host/log.js'
 import { modelValue, OPTION } from '../../src/host/options.js'
@@ -775,4 +778,43 @@ test('DshTimelineProjector projects manual/auto compaction lifecycle and end-see
   const orphanItem = seedMut.itemsUpserted.find(entry => entry.item.id === 'compaction:cmp-orphan')?.item
   assert.ok(orphanItem && orphanItem.type === 'notice')
   assert.equal(orphanItem.ext?.['aap/status'], 'failed')
+})
+
+test('parseContextPressureProjection, promptTokensFromUsage, mergeUsageSummary and request/context tracking', () => {
+  assert.deepEqual(
+    parseContextPressureProjection({ pressureTokens: 1200, projectedTokens: 1450.4, contextWindow: 128_000 }),
+    { used: 1450, size: 128_000 },
+  )
+  assert.deepEqual(
+    parseContextPressureProjection({ pressureTokens: 900, contextWindow: 64_000 }),
+    { used: 900, size: 64_000 },
+  )
+  assert.equal(parseContextPressureProjection({ projectedTokens: -1, contextWindow: 0 }), undefined)
+
+  assert.equal(promptTokensFromUsage({ inputTokens: 100, outputTokens: 500, cacheReadTokens: 200, cacheWriteTokens: 50 }), 350)
+  assert.equal(promptTokensFromUsage({ outputTokens: 20 }), undefined)
+
+  assert.deepEqual(
+    mergeUsageSummary({ input_tokens: 10, output_tokens: 5 }, { totals: { input_tokens: 100, output_tokens: 20 }, used: 350, size: 128_000 }),
+    { input_tokens: 100, output_tokens: 20, context_used_tokens: 350, context_limit_tokens: 128_000 },
+  )
+  assert.equal(mergeUsageSummary(undefined, {}), undefined)
+
+  const projector = new DshTimelineProjector('sess-ctx')
+  const ev = (seq: number, type: string, data: Record<string, unknown>): SessionWireEvent => ({
+    seq,
+    type: type as never,
+    time: 1_700_000_000_000 + seq * 100,
+    data: data as never,
+  })
+  const ctxMut = projector.applyEvent(ev(1, 'request/context', { provider: 'deepseek', model: 'v3', contextWindow: 128_000 }))
+  assert.equal(ctxMut.contextChanged, true)
+  projector.applyEvent(ev(2, 'turn/start', { turn: 1 }))
+  projector.applyEvent(ev(3, 'assistant/message', {
+    turn: 1,
+    step: 1,
+    usage: { inputTokens: 80, outputTokens: 40, cacheReadTokens: 120, cacheWriteTokens: 20 },
+    message: { id: 'm1', content: [{ type: 'text', text: 'hi' }] },
+  }))
+  assert.deepEqual(projector.getContextUsage(), { used: 220, size: 128_000 })
 })

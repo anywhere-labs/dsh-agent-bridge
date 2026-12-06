@@ -111,6 +111,8 @@ test('AAP core: discovery, inspect_context cascade, session lifecycle, snapshot/
     assert.equal(tailSnap.turns.length, 2)
     assert.equal(tailSnap.has_more, true)
     assert.ok(tailSnap.turns[0]!.seq < tailSnap.turns[1]!.seq)
+    assert.ok((tailSnap.session.usage?.context_used_tokens ?? 0) > 0, 'snapshot should expose context_used_tokens')
+    assert.equal(tailSnap.session.usage?.context_limit_tokens, 64_000, 'snapshot should expose context_limit_tokens')
 
     const older = await handler.getTimeline({
       session_id: sessionId,
@@ -313,6 +315,8 @@ test('AAP core: reopening existing session and paginating backwards preserve ses
     if (nonDefaultPerm) {
       assert.equal(snap.session.selections.find(s => s.id === OPTION.permission)?.value, nonDefaultPerm)
     }
+    assert.ok((snap.session.usage?.context_used_tokens ?? 0) > 0, 'cold session snapshot should expose context_used_tokens')
+    assert.equal(snap.session.usage?.context_limit_tokens, 64_000, 'cold session snapshot should expose context_limit_tokens')
 
     // Paginating backwards through all turns must keep updated_at unchanged
     let oldestSeq = snap.turns[0]!.seq

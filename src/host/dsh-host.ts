@@ -98,6 +98,20 @@ export class DshHost {
     }
   }
 
+  /** The model's context window in tokens, when declared by the LLM adapter. */
+  async modelContextWindow(route: { provider: string, model: string }, signal?: AbortSignal): Promise<number | undefined> {
+    const llm = this.ctx.get('llm')
+    if (!llm) return undefined
+    try {
+      const info = await llm.resolveModelInfo(route.provider, route.model, signal ?? AbortSignal.timeout(MODEL_INFO_MS))
+      const raw = info.context?.contextWindow ?? (info as { contextWindow?: unknown }).contextWindow
+      return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.round(raw) : undefined
+    } catch (error) {
+      this.log.debug('agent-bridge: model context window unavailable', error)
+      return undefined
+    }
+  }
+
   /**
    * Whether clients are told they may send images, decided as the official
    * dsh-acp does: DSH stores images, and the model new sessions start with
@@ -283,16 +297,32 @@ export class DshHost {
   /** Context occupancy for usage updates: DSH's token meter when composed, else the step's own usage. */
   usage(sessionId: string, usage: unknown): { used: number, size: number } | undefined {
     const session = this.ctx.get('sessions')?.get(sessionId as SessionId)
-    const size = session?.requestContext()?.contextWindow
-    if (!session || !size) return undefined
-    const meter = (this.ctx as unknown as { get(name: string): unknown }).get('tokenMeter') as { measure?(session: unknown): { totalTokens?: number } } | undefined
+    if (!session) return undefined
+    const meter = (this.ctx as unknown as { get(name: string): unknown }).get('tokenMeter') as {
+      measure?(session: unknown): { totalTokens?: number }
+      contextPressure?(session: unknown): { pressureTokens?: number, projectedTokens?: number, contextWindow?: number }
+    } | undefined
+    let pressure: { pressureTokens?: number, projectedTokens?: number, contextWindow?: number } | undefined
+    try { pressure = meter?.contextPressure?.(session) } catch { pressure = undefined }
+    const size = session.requestContext()?.contextWindow ?? pressure?.contextWindow
+    if (typeof size !== 'number' || !Number.isFinite(size) || size <= 0) return undefined
     let used: number | undefined
     try { used = meter?.measure?.(session)?.totalTokens } catch { used = undefined }
+    used ??= pressure?.projectedTokens ?? pressure?.pressureTokens
     if (used === undefined) {
       const value = record(usage)
-      if (typeof value.inputTokens !== 'number' || typeof value.outputTokens !== 'number') return undefined
-      used = value.inputTokens + value.outputTokens
+      if (typeof value.inputTokens !== 'number' || !Number.isFinite(value.inputTokens)) return undefined
+      const cacheRead = typeof value.cacheReadTokens === 'number' && Number.isFinite(value.cacheReadTokens) ? value.cacheReadTokens : 0
+      const cacheWrite = typeof value.cacheWriteTokens === 'number' && Number.isFinite(value.cacheWriteTokens) ? value.cacheWriteTokens : 0
+      if (value.cacheReadTokens !== undefined || value.cacheWriteTokens !== undefined) {
+        used = value.inputTokens + cacheRead + cacheWrite
+      } else {
+        used = typeof value.outputTokens === 'number' && Number.isFinite(value.outputTokens)
+          ? value.inputTokens + value.outputTokens
+          : value.inputTokens
+      }
     }
-    return { used, size }
+    if (typeof used !== 'number' || !Number.isFinite(used) || used < 0) return undefined
+    return { used: Math.round(used), size: Math.round(size) }
   }
 }

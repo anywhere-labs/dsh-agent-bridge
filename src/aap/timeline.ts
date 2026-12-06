@@ -28,6 +28,52 @@ export function turnIdOf(turnNumber: number): string {
   return `turn:${turnNumber}`
 }
 
+/** Parses DSH `contextPressure` projection `{ pressureTokens?, projectedTokens?, contextWindow? }`. */
+export function parseContextPressureProjection(raw: unknown): { used?: number, size?: number } | undefined {
+  const obj = record(raw)
+  const rawUsed = typeof obj.projectedTokens === 'number' && Number.isFinite(obj.projectedTokens) && obj.projectedTokens >= 0
+    ? obj.projectedTokens
+    : typeof obj.pressureTokens === 'number' && Number.isFinite(obj.pressureTokens) && obj.pressureTokens >= 0
+      ? obj.pressureTokens
+      : undefined
+  const rawSize = typeof obj.contextWindow === 'number' && Number.isFinite(obj.contextWindow) && obj.contextWindow > 0
+    ? obj.contextWindow
+    : undefined
+  if (rawUsed === undefined && rawSize === undefined) return undefined
+  return {
+    ...(rawUsed !== undefined ? { used: Math.round(rawUsed) } : {}),
+    ...(rawSize !== undefined ? { size: Math.round(rawSize) } : {}),
+  }
+}
+
+/** Computes prompt-side token count from a provider step usage payload (`input + cacheRead + cacheWrite`). */
+export function promptTokensFromUsage(raw: unknown): number | undefined {
+  const value = record(raw)
+  const input = typeof value.inputTokens === 'number' && Number.isFinite(value.inputTokens) ? value.inputTokens : undefined
+  const cacheRead = typeof value.cacheReadTokens === 'number' && Number.isFinite(value.cacheReadTokens) ? value.cacheReadTokens : 0
+  const cacheWrite = typeof value.cacheWriteTokens === 'number' && Number.isFinite(value.cacheWriteTokens) ? value.cacheWriteTokens : 0
+  if (input === undefined && cacheRead === 0 && cacheWrite === 0) return undefined
+  return Math.max(0, Math.round((input ?? 0) + cacheRead + cacheWrite))
+}
+
+/** Merges turn usage totals and context occupancy into an AAP `UsageSummary`. */
+export function mergeUsageSummary(
+  current: UsageSummary | undefined,
+  patch: { totals?: Pick<UsageSummary, 'input_tokens' | 'output_tokens'> | undefined, used?: number | undefined, size?: number | undefined },
+): UsageSummary | undefined {
+  const next: UsageSummary = {
+    ...(current ?? {}),
+    ...(patch.totals ?? {}),
+    ...(typeof patch.used === 'number' && Number.isFinite(patch.used) && patch.used >= 0
+      ? { context_used_tokens: Math.round(patch.used) }
+      : {}),
+    ...(typeof patch.size === 'number' && Number.isFinite(patch.size) && patch.size > 0
+      ? { context_limit_tokens: Math.round(patch.size) }
+      : {}),
+  }
+  return Object.keys(next).length > 0 ? next : undefined
+}
+
 export function parseTurnId(turnId: string): number | undefined {
   const match = /^turn:(\d+)$/u.exec(turnId)
   if (!match) return undefined
@@ -323,6 +369,7 @@ export interface TimelineMutation {
   subagentCatalogAdded?: SubagentCatalogItem
   inboxChanged?: boolean
   configChanged?: boolean
+  contextChanged?: boolean
   compactionEnded?: boolean
   usageDelta?: UsageSummary
 }
@@ -350,6 +397,8 @@ export class DshTimelineProjector {
   private lastEventSeq = 0
   private totalInputTokens = 0
   private totalOutputTokens = 0
+  private lastContextWindow: number | undefined
+  private lastPromptTokens: number | undefined
 
   constructor(
     readonly sessionId: string,
@@ -461,6 +510,13 @@ export class DshTimelineProjector {
   getUsageTotals(): Pick<UsageSummary, 'input_tokens' | 'output_tokens'> | undefined {
     if (this.totalInputTokens === 0 && this.totalOutputTokens === 0) return undefined
     return { input_tokens: this.totalInputTokens, output_tokens: this.totalOutputTokens }
+  }
+
+  getContextUsage(): { used?: number, size?: number } {
+    return {
+      ...(this.lastPromptTokens !== undefined ? { used: this.lastPromptTokens } : {}),
+      ...(this.lastContextWindow !== undefined ? { size: this.lastContextWindow } : {}),
+    }
   }
 
   /** Apply a historical page (either initial snapshot records or an older `controller.events` slice). */
@@ -623,6 +679,10 @@ export class DshTimelineProjector {
         if (typeof usage.outputTokens === 'number') this.totalOutputTokens += usage.outputTokens
         if (typeof usage.inputTokens === 'number' || typeof usage.outputTokens === 'number') {
           mutation.usageDelta = { input_tokens: this.totalInputTokens, output_tokens: this.totalOutputTokens }
+        }
+        const promptTokens = promptTokensFromUsage(data.usage)
+        if (promptTokens !== undefined) {
+          this.lastPromptTokens = promptTokens
         }
 
         const messageBlocks: unknown[] = []
@@ -882,6 +942,14 @@ export class DshTimelineProjector {
           memo.status = 'failed'
           memo.title = '压缩上下文已中断'
           this.putCompactionItem(compactionId, memo, mutation, trackMutations)
+        }
+        break
+      }
+
+      case 'request/context': {
+        if (typeof data.contextWindow === 'number' && Number.isFinite(data.contextWindow) && data.contextWindow > 0) {
+          this.lastContextWindow = Math.round(data.contextWindow)
+          mutation.contextChanged = true
         }
         break
       }

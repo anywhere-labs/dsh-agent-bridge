@@ -13,7 +13,8 @@ import type { Log } from '../host/log.js'
 import { record, type Fields } from '../host/types.js'
 import { completeLeadingTurnWindow, oldestSeqOf } from './history-window.js'
 import {
-  DshTimelineProjector, dshInboxToQueued, dshTodosToChecklist, isoInstant, parseSubagentCatalogProjection, turnIdOf,
+  DshTimelineProjector, dshInboxToQueued, dshTodosToChecklist, isoInstant, mergeUsageSummary,
+  parseContextPressureProjection, parseSubagentCatalogProjection, turnIdOf,
   type PlanDocumentUpdate, type SubagentCatalogItem, type TimelineMutation,
 } from './timeline.js'
 
@@ -292,12 +293,22 @@ export class DshSessionTrack {
         : 'idle'
 
     const createdAt = isoInstant(snapshot.header.createdAt)
+    const projPressure = parseContextPressureProjection(record(snapshot.projections.values).contextPressure)
+    const liveUsage = this.host.usage?.(this.sessionId, undefined)
+    const fallbackUsage = this.projector.getContextUsage()
+    const usageTotals = this.projector.getUsageTotals()
+    const mergedUsage = mergeUsageSummary(this.engine.getSession(this.sessionId).usage, {
+      totals: usageTotals,
+      used: liveUsage?.used ?? projPressure?.used ?? fallbackUsage.used,
+      size: liveUsage?.size ?? projPressure?.size ?? fallbackUsage.size,
+    })
     this.engine.updateSession(this.sessionId, current => ({
       ...current,
       ...(title ? { title } : {}),
       ...(snapshot.header.cwd ? { cwd: snapshot.header.cwd } : {}),
       created_at: createdAt,
       turn_count: projectedTurns.length,
+      ...(mergedUsage ? { usage: mergedUsage } : {}),
     }))
     this.engine.setSessionStatus(this.sessionId, status, preservedUpdatedAt)
     this.engine.setLoadState(this.sessionId, { state: 'ready' })
@@ -401,34 +412,21 @@ export class DshSessionTrack {
       this.applyInboxSplice(record(event.data))
     }
 
-    if (mutation.usageDelta) {
-      const contextUsage = this.host.usage(this.sessionId, record(event.data).usage)
-      this.engine.updateSession(this.sessionId, current => ({
-        ...current,
-        usage: {
-          ...current.usage,
-          ...mutation.usageDelta,
-          ...(contextUsage ? { context_used_tokens: contextUsage.used, context_limit_tokens: contextUsage.size } : {}),
-        },
-      }))
+    if (mutation.usageDelta || mutation.compactionEnded || mutation.contextChanged) {
+      const liveUsage = this.host.usage?.(this.sessionId, mutation.usageDelta ? record(event.data).usage : undefined)
+      const fallbackUsage = this.projector.getContextUsage()
+      this.engine.updateSession(this.sessionId, current => {
+        const usage = mergeUsageSummary(current.usage, {
+          totals: mutation.usageDelta,
+          used: liveUsage?.used ?? fallbackUsage.used,
+          size: liveUsage?.size ?? fallbackUsage.size,
+        })
+        return usage ? { ...current, usage } : current
+      })
     }
 
     if (mutation.configChanged) {
       void this.callbacks.refreshSessionMeta(this.sessionId)
-    }
-
-    if (mutation.compactionEnded) {
-      const contextUsage = this.host.usage(this.sessionId, undefined)
-      if (contextUsage) {
-        this.engine.updateSession(this.sessionId, current => ({
-          ...current,
-          usage: {
-            ...current.usage,
-            context_used_tokens: contextUsage.used,
-            context_limit_tokens: contextUsage.size,
-          },
-        }))
-      }
     }
   }
 
