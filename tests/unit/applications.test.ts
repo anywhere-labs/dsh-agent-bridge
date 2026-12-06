@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { applicationId, applications, registerApplication, unregisterApplication, defaultApplication, selectApplication, orderedInstances, applicationLaunch, type Application } from '../../src/applications.js'
+import { applicationId, applications, registerApplication, unregisterApplication, defaultApplication, selectApplication, orderedInstances, applicationLaunch, parseTasklistCsv, hasOtherWindowsProcess, runningApplications, type Application } from '../../src/applications.js'
 import { readStartup, writeStartup } from '../../src/startup-settings.js'
 import type { EndpointRecord } from '../../src/endpoint.js'
 function app(kind: Application['kind'], root = '/apps'): Application {
@@ -34,19 +34,19 @@ test('official launch does not force a second instance or pass Next flags; each 
   const o = applicationLaunch(official, 'darwin')!
   assert.ok(!o.args.includes('-n')); assert.ok(!o.args.includes('--next-background'))
   assert.ok(o.args.includes(`DSH_HOME=${official.dshHome}`))
-  assert.equal(o.darwinHiddenStart, true)
+  assert.equal(o.inspectorHiddenStart, true)
   const b = applicationLaunch(beta, 'darwin')!
   assert.ok(b.args.includes('--next-background'))
   assert.ok(b.args.includes(`DSH_HOME=${beta.dshHome}`))
-  assert.equal(b.darwinHiddenStart, undefined)
-  assert.equal(applicationLaunch(next, 'darwin')?.darwinHiddenStart, undefined)
+  assert.equal(b.inspectorHiddenStart, undefined)
+  assert.equal(applicationLaunch(next, 'darwin')?.inspectorHiddenStart, undefined)
   assert.deepEqual(applicationLaunch(official, 'win32')?.args, [])
-  assert.deepEqual(applicationLaunch(official, 'win32')?.hiddenStart, { dshHome: official.dshHome }, 'on Windows explorer starts it hidden')
-  assert.equal(applicationLaunch(official, 'win32')?.darwinHiddenStart, undefined)
+  assert.equal(applicationLaunch(official, 'win32')?.hiddenStart, undefined)
+  assert.equal(applicationLaunch(official, 'win32')?.inspectorHiddenStart, true, 'on Windows official uses ephemeral inspector hidden start')
   assert.equal(applicationLaunch(official, 'darwin')?.hiddenStart, undefined)
   for (const background of [next, beta]) {
     const launch = applicationLaunch(background, 'win32')!
-    assert.deepEqual([launch.args, launch.hiddenStart, launch.windowsHide], [['--next-background'], undefined, undefined],
+    assert.deepEqual([launch.args, launch.hiddenStart, launch.inspectorHiddenStart, launch.windowsHide], [['--next-background'], undefined, undefined, undefined],
       'Next/Beta start without a window by themselves')
   }
 })
@@ -137,4 +137,77 @@ test('applicationLaunch forwards DSH_AGENT_BRIDGE_PORT when configured', () => {
 
   const winOfficial = applicationLaunch(official, 'win32', { DSH_AGENT_BRIDGE_PORT: 'invalid' })!
   assert.equal(winOfficial.environment?.DSH_AGENT_BRIDGE_PORT, undefined)
+})
+
+test('Windows tasklist fast-path skips PowerShell when no other matching exe is running and falls back otherwise', async () => {
+  const winOfficial: Application = {
+    ...official,
+    launcher: { ...official.launcher, runtime: 'C:\\Users\\Alice\\Programs\\DeepSeek Harness\\DeepSeek Harness.exe' },
+  }
+  const winNonAscii: Application = {
+    ...official,
+    launcher: { ...official.launcher, runtime: 'C:\\Users\\张三\\Programs\\ACP 测试.exe' },
+  }
+
+  const csvRows = parseTasklistCsv('"System Idle Process","0","Services","0","8 K"\r\n"deepseek harness.exe","42","Console","1","10,000 K"\r\n\r\n"bad-line"\r\n')
+  assert.deepEqual(csvRows, [{ image: 'system idle process', pid: 0 }, { image: 'deepseek harness.exe', pid: 42 }])
+  assert.equal(hasOtherWindowsProcess([winOfficial], csvRows, 42), false)
+  assert.equal(hasOtherWindowsProcess([winOfficial], csvRows, 99), true)
+
+  // 1. Only ownPid matches -> returns [] without invoking PowerShell.
+  let psCalls = 0
+  const foundNone = await runningApplications([winOfficial], {
+    platform: 'win32',
+    ownPid: 42,
+    env: {},
+    tasklist: async () => ({ code: 0, stdout: '"explorer.exe","12"\r\n"DeepSeek Harness.exe","42"\r\n', stderr: '' }),
+    powershell: async () => { psCalls++; return { code: 0, stdout: '', stderr: '' } },
+  })
+  assert.deepEqual(foundNone, [])
+  assert.equal(psCalls, 0)
+
+  // 2. Another PID shares image name -> invokes PowerShell CIM to inspect command line.
+  const encode = (value: unknown) => `${Buffer.from(JSON.stringify(value), 'utf8').toString('base64')}\r\n`
+  let psCalls2 = 0
+  const foundOther = await runningApplications([winOfficial], {
+    platform: 'win32',
+    ownPid: 42,
+    env: {},
+    tasklist: async () => ({ code: 0, stdout: '"DeepSeek Harness.exe","42"\r\n"DeepSeek Harness.exe","77"\r\n', stderr: '' }),
+    powershell: async () => {
+      psCalls2++
+      return { code: 0, stdout: encode([{ ProcessId: 77, CommandLine: `"${winOfficial.launcher.runtime}"` }]), stderr: '' }
+    },
+  })
+  assert.equal(psCalls2, 1)
+  assert.deepEqual(foundOther.map(a => a.id), [winOfficial.id])
+
+  // 3. Non-ASCII executable basename -> skips tasklist and invokes PowerShell directly.
+  let tasklistCalls3 = 0
+  let psCalls3 = 0
+  await runningApplications([winNonAscii], {
+    platform: 'win32',
+    ownPid: 42,
+    env: {},
+    tasklist: async () => { tasklistCalls3++; return { code: 0, stdout: '"explorer.exe","12"\r\n', stderr: '' } },
+    powershell: async () => { psCalls3++; return { code: 0, stdout: encode([]), stderr: '' } },
+  })
+  assert.equal(tasklistCalls3, 0)
+  assert.equal(psCalls3, 1)
+
+  // 4. tasklist failure or zero parseable CSV rows -> falls back to PowerShell.
+  for (const fastResult of [
+    { code: 1, stdout: '', stderr: 'failed' },
+    { code: 0, stdout: 'INFO: No tasks are running.\r\n', stderr: '' },
+  ]) {
+    let psFallback = 0
+    await runningApplications([winOfficial], {
+      platform: 'win32',
+      ownPid: 42,
+      env: {},
+      tasklist: async () => fastResult,
+      powershell: async () => { psFallback++; return { code: 0, stdout: encode([]), stderr: '' } },
+    })
+    assert.equal(psFallback, 1)
+  }
 })

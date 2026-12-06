@@ -2,11 +2,14 @@ import assert from 'node:assert/strict'
 import type { ChildProcess, SpawnOptions } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer as createHttpServer } from 'node:http'
 import { createServer as createNetServer, type AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
-import { appBundle, BACKGROUND_ARGUMENT, DARWIN_HIDE_FIRST_SHOW_SCRIPT, desktopLaunch, launchEnvironment, startDesktop,
-  waitForDsh, waitWhileRunning, windowsPowerShell, withInspectArgument,
+import { appBundle, BACKGROUND_ARGUMENT, desktopLaunch, INSPECTOR_HIDE_FIRST_SHOW_SCRIPT, launchEnvironment, startDesktop,
+  waitForDsh, waitWhileRunning, windowsPowerShell, windowsTasklist, withInspectArgument,
   type DesktopLaunch, type RunPowerShell, type ScriptResult, type Spawn } from '../../src/autostart.js'
 
 test('the launcher starts the DSH Desktop whose executable runs it, in the background', () => {
@@ -111,10 +114,13 @@ test('explorer starts an app without a background start hidden, and the app is s
   }
 })
 
-test('Windows PowerShell is found by path, never through PATH', () => {
+test('Windows PowerShell and tasklist are found by path, never through PATH', () => {
   assert.equal(windowsPowerShell({ SystemRoot: 'D:\\WINDOWS', PATH: 'C:\\evil' }), 'D:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')
   assert.equal(windowsPowerShell({ SYSTEMROOT: 'E:\\Win' }), 'E:\\Win\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')
   assert.equal(windowsPowerShell({}), 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')
+  assert.equal(windowsTasklist({ SystemRoot: 'D:\\WINDOWS', PATH: 'C:\\evil' }), 'D:\\WINDOWS\\System32\\tasklist.exe')
+  assert.equal(windowsTasklist({ SYSTEMROOT: 'E:\\Win' }), 'E:\\Win\\System32\\tasklist.exe')
+  assert.equal(windowsTasklist({}), 'C:\\Windows\\System32\\tasklist.exe')
 })
 
 class NotYet extends Error {}
@@ -147,14 +153,18 @@ test('waiting for a running DSH stops once none runs, so that the launcher start
     async () => true, { timeoutMs: 60, intervalMs: 5, checkMs: 10 }), /still loading/u, 'while DSH runs, the wait ends with the last failure')
 })
 
-test('withInspectArgument appends --inspect to open --args cleanly', () => {
+test('withInspectArgument appends --inspect to open --args on macOS and directly on Windows', () => {
   assert.deepEqual(
-    withInspectArgument(['-g', '/Applications/DeepSeek Harness.app', '--env', 'DSH_HOME=/h'], 9229),
+    withInspectArgument('open', ['-g', '/Applications/DeepSeek Harness.app', '--env', 'DSH_HOME=/h'], 9229),
     ['-g', '/Applications/DeepSeek Harness.app', '--env', 'DSH_HOME=/h', '--args', '--inspect=127.0.0.1:9229'],
   )
   assert.deepEqual(
-    withInspectArgument(['-n', '-g', '/Applications/DSH.app', '--args', '--foo'], 9230),
+    withInspectArgument('open', ['-n', '-g', '/Applications/DSH.app', '--args', '--foo'], 9230),
     ['-n', '-g', '/Applications/DSH.app', '--args', '--foo', '--inspect=127.0.0.1:9230'],
+  )
+  assert.deepEqual(
+    withInspectArgument('C:\\Program Files\\DeepSeek Harness\\DeepSeek Harness.exe', [], 9231),
+    ['--inspect=127.0.0.1:9231'],
   )
 })
 
@@ -243,7 +253,7 @@ async function startFakeInspector(value: unknown): Promise<{
   }
 }
 
-test('macOS official app starts with ephemeral --inspect to hide first show, and falls back without throwing', async (t) => {
+test('official app starts with ephemeral --inspect to hide first show on macOS and Windows, and falls back without throwing', async (t) => {
   const okInspector = await startFakeInspector({ ok: true })
   t.after(() => okInspector.close())
   const opened = fakeSpawn(child => child.emit('exit', 0, null))
@@ -252,7 +262,7 @@ test('macOS official app starts with ephemeral --inspect to hide first show, and
     command: 'open',
     args: ['-g', '/Applications/DeepSeek Harness.app', '--env', 'DSH_HOME=/tmp/dsh'],
     waitForExit: true,
-    darwinHiddenStart: true,
+    inspectorHiddenStart: true,
   }
   const started = await startDesktop(launch, { spawn: opened.spawn, env: {}, inspectPort: async () => okInspector.port })
   assert.equal(started.notHidden, undefined)
@@ -262,7 +272,7 @@ test('macOS official app starts with ephemeral --inspect to hide first show, and
   assert.equal(okInspector.requests[0]?.method, 'Runtime.evaluate')
   assert.equal(okInspector.requests[0]?.params?.awaitPromise, true)
   assert.equal(okInspector.requests[0]?.params?.returnByValue, true)
-  assert.equal(okInspector.requests[0]?.params?.expression, DARWIN_HIDE_FIRST_SHOW_SCRIPT)
+  assert.equal(okInspector.requests[0]?.params?.expression, INSPECTOR_HIDE_FIRST_SHOW_SCRIPT)
 
   const visibleInspector = await startFakeInspector({ ok: false, reason: 'already-visible' })
   t.after(() => visibleInspector.close())
@@ -280,4 +290,71 @@ test('macOS official app starts with ephemeral --inspect to hide first show, and
   assert.equal(fallbackSpawn.calls.length, 1, 'app is still started only once when inspector is unavailable')
   assert.equal(fallback.child, fallbackSpawn.calls[0]?.child)
   assert.match(fallback.notHidden ?? '', /无法连接调试端口/u)
+
+  // Windows direct executable: passes --inspect directly without --args, windowsHide: false, detached: true.
+  const winInspector = await startFakeInspector({ ok: true })
+  t.after(() => winInspector.close())
+  const winSpawn = fakeSpawn(child => child.emit('spawn'))
+  const winLaunch: DesktopLaunch = {
+    name: 'DeepSeek Harness',
+    command: 'C:\\Program Files\\DeepSeek Harness\\DeepSeek Harness.exe',
+    args: [],
+    waitForExit: false,
+    environment: { DSH_HOME: 'C:\\Users\\Alice\\.dsh' },
+    inspectorHiddenStart: true,
+  }
+  const winStarted = await startDesktop(winLaunch, { spawn: winSpawn.spawn, env: {}, inspectPort: async () => winInspector.port })
+  assert.equal(winStarted.notHidden, undefined)
+  assert.deepEqual(winSpawn.calls[0]?.args, [`--inspect=127.0.0.1:${winInspector.port}`])
+  assert.equal(winSpawn.calls[0]?.options.detached, true)
+  assert.equal(winSpawn.calls[0]?.options.windowsHide, false)
+
+  // Early process exit on Windows aborts polling immediately instead of waiting out inspectTimeoutMs.
+  const earlyExitSpawn = fakeSpawn(child => {
+    child.emit('spawn')
+    setTimeout(() => child.emit('exit', 1, null), 20)
+  })
+  const t0 = Date.now()
+  const earlyExit = await startDesktop(winLaunch, { spawn: earlyExitSpawn.spawn, env: {}, inspectPort: async () => closedPort, inspectTimeoutMs: 5_000 })
+  assert.ok(Date.now() - t0 < 1_000, 'should abort polling as soon as child exits')
+  assert.match(earlyExit.notHidden ?? '', /提前退出/u)
+})
+
+test('waitForDsh wakes immediately on endpoint directory writes, even when watchDir is created later', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-watch-wait-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+
+  // Case 1: watchDir already exists.
+  const existingDir = join(root, 'existing')
+  await mkdir(existingDir, { recursive: true })
+  let ready1 = false
+  setTimeout(() => {
+    ready1 = true
+    void writeFile(join(existingDir, 'inst.json'), '{}')
+  }, 30)
+  const t1 = Date.now()
+  const res1 = await waitForDsh(async () => {
+    if (!ready1) throw new NotYet('not ready')
+    return 'ok-existing'
+  }, error => error instanceof NotYet, { timeoutMs: 5_000, intervalMs: 5_000, watchDir: existingDir })
+  assert.equal(res1, 'ok-existing')
+  assert.ok(Date.now() - t1 < 1_000, 'fs.watch wakes waitForDsh before the 5s polling interval')
+
+  // Case 2: watchDir does not exist yet (parent exists).
+  const deferredDir = join(root, 'deferred', 'endpoints')
+  await mkdir(join(root, 'deferred'), { recursive: true })
+  let ready2 = false
+  setTimeout(() => {
+    void mkdir(deferredDir, { recursive: true }).then(() => {
+      ready2 = true
+      return writeFile(join(deferredDir, 'inst.json'), '{}')
+    })
+  }, 30)
+  const t2 = Date.now()
+  const res2 = await waitForDsh(async () => {
+    if (!ready2) throw new NotYet('not ready')
+    return 'ok-deferred'
+  }, error => error instanceof NotYet, { timeoutMs: 5_000, intervalMs: 5_000, watchDir: deferredDir })
+  assert.equal(res2, 'ok-deferred')
+  assert.ok(Date.now() - t2 < 1_000, 'ancestor watch upgrades and wakes waitForDsh once watchDir is created')
 })

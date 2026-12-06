@@ -20,7 +20,7 @@ import { applicationId, applications, applicationLaunch, runningApplications, se
 import { desktopLaunch, startDesktop, waitForDsh, waitWhileRunning, type DesktopLaunch, type StartedDesktop } from './autostart.js'
 import { connectDsh, DshBridgeError, listInstances, type AcpMessage, type DshConnection } from './client.js'
 import { cliLaunch } from './cli-launch.js'
-import { defaultHome } from './paths.js'
+import { defaultHome, endpointsDirectory } from './paths.js'
 import { withStartupLock } from './startup-lock.js'
 import { readStartup, writePrivateJson } from './startup-settings.js'
 import { peekStdioProtocol, type ProtocolMode } from './stdio-protocol.js'
@@ -155,7 +155,7 @@ async function connect(options: Options): Promise<DshConnection> {
         try { return (await runningApplications(apps)).length > 0 } catch { return true }
       }
       const connection = await waitWhileRunning(attempt, error => error instanceof DshBridgeError, stillRunning,
-        { timeoutMs: options.startTimeout * 1000 })
+        { timeoutMs: options.startTimeout * 1000, watchDir: endpointsDirectory(options.home) })
       if (connection) return connection
       process.stderr.write('dsh-agent-bridge: 运行中的 DSH 已退出，改为启动。\n')
     }
@@ -169,7 +169,7 @@ async function connect(options: Options): Promise<DshConnection> {
     if (!launch) throw new Error('没有找到正在运行的 DSH。请打开 DSH 并启用 Agent Bridge 插件。')
     strict = Boolean(target)
     if (target && scoped?.mode === 'cli') profileDirectory = await realpath(join(scoped.dshHome, 'profiles', scoped.profile))
-    if (target && !target.background && scoped?.mode !== 'cli' && !launch.hiddenStart && !launch.darwinHiddenStart) process.stderr.write('dsh-agent-bridge: 官方桌面端启动时可能显示窗口。\n')
+    if (target && !target.background && scoped?.mode !== 'cli' && !launch.hiddenStart && !launch.inspectorHiddenStart) process.stderr.write('dsh-agent-bridge: 官方桌面端启动时可能显示窗口。\n')
     return startAndConnect(options, launch, attempt)
   })
 }
@@ -187,7 +187,8 @@ async function startAndConnect(options: Options, launch: DesktopLaunch, attempt:
   }
   if (started.notHidden !== undefined) process.stderr.write(`dsh-agent-bridge: 无法隐藏启动 ${launch.name}（${started.notHidden}），应用可能显示窗口。\n`)
   try {
-    const connection = await waitForDsh(attempt, error => error instanceof DshBridgeError, { timeoutMs: options.startTimeout * 1_000 })
+    const connection = await waitForDsh(attempt, error => error instanceof DshBridgeError,
+      { timeoutMs: options.startTimeout * 1_000, watchDir: endpointsDirectory(options.home) })
     await record(true, `${launch.name}: Bridge connected`)
     return connection
   } catch (error) {

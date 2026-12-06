@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { mkdir, readdir, readFile, realpath, rm } from 'node:fs/promises'
 import { basename, dirname, join, win32 } from 'node:path'
-import { appBundle, desktopLaunch, runPowerShell, type DesktopLaunch } from './autostart.js'
+import { appBundle, desktopLaunch, runPowerShell, runTasklist, type DesktopLaunch, type RunPowerShell, type RunTasklist } from './autostart.js'
 import { exists } from './cli-launch.js'
 import type { LauncherTarget } from './launcher.js'
 import type { EndpointRecord } from './endpoint.js'
@@ -145,10 +145,9 @@ export function applicationLaunch(app: Application, platform = process.platform,
           ...(app.background ? ['--args', '--next-background'] : []),
         ]
       : app.background ? ['--next-background'] : [],
-    // Without a background start of its own the app shows a window; on Windows explorer starts it hidden instead,
-    // and on macOS we pass an ephemeral loopback --inspect port to swallow the first resizable window show().
-    ...(platform === 'win32' && !app.background ? { hiddenStart: { dshHome: app.dshHome } } : {}),
-    ...(platform === 'darwin' && !app.background ? { darwinHiddenStart: true } : {}),
+    // Without a background start of its own the app shows a window; on macOS and Windows we pass an
+    // ephemeral loopback --inspect port to swallow the first resizable window show().
+    ...((platform === 'darwin' || platform === 'win32') && !app.background ? { inspectorHiddenStart: true } : {}),
   }
 }
 /**
@@ -176,21 +175,57 @@ export function windowsProcessRows(output: string): { pid: number; command: stri
   const listed = JSON.parse(Buffer.from(output.trim(), 'base64').toString('utf8')) as { ProcessId: number; CommandLine: string | null } | { ProcessId: number; CommandLine: string | null }[]
   return [listed].flat().map(p => ({ pid: p.ProcessId, command: p.CommandLine ?? '' }))
 }
+/** Parse `tasklist /NH /FO CSV` output into lower-cased image names and PIDs. */
+export function parseTasklistCsv(output: string): { image: string, pid: number }[] {
+  const rows: { image: string, pid: number }[] = []
+  for (const line of output.split(/\r?\n/u)) {
+    const match = /^"([^"]+)","(\d+)"/u.exec(line.trim())
+    if (!match) continue
+    rows.push({ image: match[1]!.toLowerCase(), pid: Number(match[2]) })
+  }
+  return rows
+}
+
+/** Whether any non-launcher Windows process shares an executable basename with `apps`. */
+export function hasOtherWindowsProcess(apps: readonly Application[], rows: readonly { image: string, pid: number }[], ownPid = process.pid): boolean {
+  const targets = new Set(apps.map(app => win32.basename(app.launcher.runtime).toLowerCase()))
+  return rows.some(row => row.pid !== ownPid && targets.has(row.image))
+}
+
+export interface RunningApplicationsOptions {
+  readonly platform?: NodeJS.Platform
+  readonly env?: NodeJS.ProcessEnv
+  readonly ownPid?: number
+  readonly tasklist?: RunTasklist
+  readonly powershell?: RunPowerShell
+}
+
 /** Inspect main application processes before launching, including those whose plugin is not ready yet. */
-export async function runningApplications(apps: Application[]): Promise<Application[]> {
+export async function runningApplications(apps: Application[], options: RunningApplicationsOptions = {}): Promise<Application[]> {
   if (!apps.length) return []
+  const platform = options.platform ?? process.platform
+  const env = options.env ?? process.env
+  const ownPid = options.ownPid ?? process.pid
   let rows: { pid: number; command: string }[]
-  if (process.platform === 'win32') {
-    const names = apps.map(app => win32.basename(app.launcher.runtime).replace(/\.exe$/iu, ''))
-    const result = await runPowerShell(WINDOWS_PROCESSES, { ...process.env,
-      DSH_BRIDGE_PROCESS_NAMES: JSON.stringify([...new Set(names)]), DSH_BRIDGE_LAUNCHER_PID: String(process.pid) })
+  if (platform === 'win32') {
+    const basenames = apps.map(app => win32.basename(app.launcher.runtime))
+    if (basenames.every(name => /^[\x20-\x7e]+$/u.test(name))) {
+      const fast = await (options.tasklist ?? runTasklist)(env)
+      if (fast.code === 0) {
+        const parsed = parseTasklistCsv(fast.stdout)
+        if (parsed.length > 0 && !hasOtherWindowsProcess(apps, parsed, ownPid)) return []
+      }
+    }
+    const names = basenames.map(name => name.replace(/\.exe$/iu, ''))
+    const result = await (options.powershell ?? runPowerShell)(WINDOWS_PROCESSES, { ...env,
+      DSH_BRIDGE_PROCESS_NAMES: JSON.stringify([...new Set(names)]), DSH_BRIDGE_LAUNCHER_PID: String(ownPid) })
     if (result.code !== 0) throw new Error(`Cannot list processes: ${result.stderr.trim() || `Windows PowerShell exited ${result.code}`}`)
     rows = windowsProcessRows(result.stdout)
   } else {
     const { stdout } = await exec('ps', ['-axo', 'pid=,args='])
     rows = stdout.split('\n').map(line => { const m = /^\s*(\d+)\s+(.*)$/u.exec(line); return { pid: Number(m?.[1]), command: m?.[2] ?? '' } })
   }
-  return applicationsInProcesses(apps, rows)
+  return applicationsInProcesses(apps, rows, ownPid)
 }
 
 export function applicationsInProcesses(apps: Application[], rows: { pid: number; command: string }[], ownPid = process.pid): Application[] {

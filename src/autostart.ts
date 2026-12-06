@@ -16,9 +16,10 @@
 
 import { execFile, spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { watch, type FSWatcher } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { createServer, type AddressInfo } from 'node:net'
-import { posix, win32 } from 'node:path'
+import { dirname, posix, win32 } from 'node:path'
 
 /** DSH Desktop's argument for a start with the tray only, no window; a running instance leaves its windows alone. */
 export const BACKGROUND_ARGUMENT = '--next-background'
@@ -45,10 +46,11 @@ export interface DesktopLaunch {
    */
   readonly hiddenStart?: { readonly dshHome: string }
   /**
-   * macOS: pass `--inspect=127.0.0.1:<port>` via `open --args`, patch `BrowserWindow`/`BaseWindow.prototype.show`
-   * over loopback CDP to swallow the first top-level resizable window's `show()`, then close the inspector.
+   * macOS and Windows: pass `--inspect=127.0.0.1:<port>` (via `open --args` on macOS, or directly on Windows),
+   * patch `BrowserWindow`/`BaseWindow.prototype.show` over loopback CDP to swallow the first top-level
+   * resizable window's `show()`, then close the inspector.
    */
-  readonly darwinHiddenStart?: boolean
+  readonly inspectorHiddenStart?: boolean
 }
 
 /** The `.app` bundle whose main executable is `executable` (`…/Name.app/Contents/MacOS/Name`). */
@@ -98,11 +100,30 @@ export interface ScriptResult {
 }
 
 export type RunPowerShell = (script: string, env: NodeJS.ProcessEnv) => Promise<ScriptResult>
+export type RunTasklist = (env: NodeJS.ProcessEnv) => Promise<ScriptResult>
 
 /** Windows PowerShell 5.1, part of every supported Windows release; by path, so `PATH` cannot replace it. */
 export function windowsPowerShell(env: NodeJS.ProcessEnv): string {
   const root = Object.entries(env).find(([name]) => name.toLowerCase() === 'systemroot')?.[1]
   return win32.join(root || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+}
+
+/** Windows `tasklist.exe` by SystemRoot path, so `PATH` cannot replace it. */
+export function windowsTasklist(env: NodeJS.ProcessEnv): string {
+  const root = Object.entries(env).find(([name]) => name.toLowerCase() === 'systemroot')?.[1]
+  return win32.join(root || 'C:\\Windows', 'System32', 'tasklist.exe')
+}
+
+/** List Windows processes as CSV without headers via native `tasklist.exe` (fast-path, no .NET CLR startup). */
+export function runTasklist(env: NodeJS.ProcessEnv): Promise<ScriptResult> {
+  return new Promise(resolve => {
+    execFile(windowsTasklist(env), ['/NH', '/FO', 'CSV'],
+      { env, windowsHide: true, timeout: 10_000, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
+        if (error === null) { resolve({ code: 0, stdout, stderr }); return }
+        resolve({ code: typeof error.code === 'number' ? error.code : null, stdout,
+          stderr: stderr || (error.killed ? 'no answer within 10 s' : error.message) })
+      })
+  })
 }
 
 /** Run a one-line script without a console window. Its output is read as UTF-8; keep it ASCII. */
@@ -153,17 +174,18 @@ export interface StartOptions {
   readonly inspectTimeoutMs?: number
 }
 
-/** Append `--inspect=127.0.0.1:<port>` to `open`'s `--args` section (adding `--args` if absent). */
-export function withInspectArgument(args: readonly string[], port: number): string[] {
+/** Append `--inspect=127.0.0.1:<port>` directly for executables, or after `--args` for macOS `open`. */
+export function withInspectArgument(command: string, args: readonly string[], port: number): string[] {
   const flag = `--inspect=127.0.0.1:${port}`
-  return args.includes('--args') ? [...args, flag] : [...args, '--args', flag]
+  if (command === 'open') return args.includes('--args') ? [...args, flag] : [...args, '--args', flag]
+  return [...args, flag]
 }
 
 /**
  * Evaluated inside the launched Electron main process via CDP `Runtime.evaluate`.
  * Swallows only the first `show()` of a top-level resizable window and immediately closes the inspector.
  */
-export const DARWIN_HIDE_FIRST_SHOW_SCRIPT = `(async () => {
+export const INSPECTOR_HIDE_FIRST_SHOW_SCRIPT = `(async () => {
   let inspector
   try {
     inspector = process.getBuiltinModule?.('node:inspector') ?? await import('node:inspector')
@@ -270,10 +292,11 @@ function httpGetJson(port: number, path: string, timeoutMs: number): Promise<unk
   })
 }
 
-async function pollInspectorWebSocketUrl(port: number, timeoutMs: number): Promise<string> {
+async function pollInspectorWebSocketUrl(port: number, timeoutMs: number, signal?: AbortSignal): Promise<string> {
   const deadline = Date.now() + timeoutMs
   let lastError: unknown
   for (;;) {
+    if (signal?.aborted) throw new Error('目标进程已提前退出')
     try {
       const list = await httpGetJson(port, '/json/list', 500)
       if (Array.isArray(list)) {
@@ -287,10 +310,17 @@ async function pollInspectorWebSocketUrl(port: number, timeoutMs: number): Promi
     } catch (error) {
       lastError = error
     }
+    if (signal?.aborted) throw new Error('目标进程已提前退出')
     if (Date.now() >= deadline) {
       throw new Error(`等待调试端口超时：${lastError instanceof Error ? lastError.message : String(lastError)}`)
     }
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await new Promise<void>(resolve => {
+      if (signal?.aborted) { resolve(); return }
+      const onAbort = () => { clearTimeout(timer); resolve() }
+      const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve() }, 40)
+      timer.unref?.()
+      signal?.addEventListener('abort', onAbort, { once: true })
+    })
   }
 }
 
@@ -477,16 +507,19 @@ export async function startDesktop(launch: DesktopLaunch, options: StartOptions 
     const notHidden = await startHidden(launch.command, launch.hiddenStart.dshHome, options)
     return notHidden === undefined ? {} : { child: await startDirectly(launch, options), notHidden }
   }
-  if (launch.darwinHiddenStart) return startDarwinHidden(launch, options)
+  if (launch.inspectorHiddenStart) return startInspectorHidden(launch, options)
   return { child: await startDirectly(launch, options) }
 }
 
-async function startDarwinHidden(launch: DesktopLaunch, options: StartOptions): Promise<StartedDesktop> {
+async function startInspectorHidden(launch: DesktopLaunch, options: StartOptions): Promise<StartedDesktop> {
   const port = await (options.inspectPort ?? reserveLoopbackPort)()
-  const child = await startDirectly({ ...launch, args: withInspectArgument(launch.args, port) }, options)
+  const child = await startDirectly({ ...launch, args: withInspectArgument(launch.command, launch.args, port) }, options)
+  const controller = launch.waitForExit ? undefined : new AbortController()
+  const onExit = () => controller?.abort()
+  if (controller) child.once('exit', onExit)
   try {
-    const wsUrl = await pollInspectorWebSocketUrl(port, options.inspectTimeoutMs ?? 5_000)
-    const outcome = await evalInspectorExpression(wsUrl, DARWIN_HIDE_FIRST_SHOW_SCRIPT, 3_000) as { ok?: boolean, reason?: string } | undefined
+    const wsUrl = await pollInspectorWebSocketUrl(port, options.inspectTimeoutMs ?? 5_000, controller?.signal)
+    const outcome = await evalInspectorExpression(wsUrl, INSPECTOR_HIDE_FIRST_SHOW_SCRIPT, 3_000) as { ok?: boolean, reason?: string } | undefined
     if (outcome?.ok === true) return { child }
     return {
       child,
@@ -499,6 +532,8 @@ async function startDarwinHidden(launch: DesktopLaunch, options: StartOptions): 
       child,
       notHidden: `无法连接调试端口以隐藏窗口：${error instanceof Error ? error.message : String(error)}`,
     }
+  } finally {
+    if (controller) child.off('exit', onExit)
   }
 }
 
@@ -545,21 +580,110 @@ function startDirectly(launch: DesktopLaunch, options: StartOptions): Promise<Ch
   })
 }
 
+interface WakeupState {
+  dirty: boolean
+  wake?: () => void
+}
+
+function createDirectoryWakeup(dir: string, onEvent: () => void): { refresh(): void, close(): void } {
+  let watcher: FSWatcher | undefined
+  let watchingTarget = false
+  let closed = false
+
+  const closeWatcher = () => {
+    if (!watcher) return
+    try { watcher.close() } catch {}
+    watcher = undefined
+    watchingTarget = false
+  }
+
+  const refresh = () => {
+    if (closed || watchingTarget) return
+    const wasWatchingAncestor = watcher !== undefined
+    closeWatcher()
+    try {
+      watcher = watch(dir, { persistent: false }, () => onEvent())
+      watcher.on('error', () => { closeWatcher() })
+      watchingTarget = true
+      if (wasWatchingAncestor) onEvent()
+      return
+    } catch {
+      // `dir` may not exist yet; watch the deepest existing ancestor until `dir` is created.
+    }
+    let candidate = dirname(dir)
+    for (;;) {
+      try {
+        watcher = watch(candidate, { persistent: false }, () => {
+          refresh()
+          onEvent()
+        })
+        watcher.on('error', () => { closeWatcher() })
+        return
+      } catch {
+        const next = dirname(candidate)
+        if (next === candidate) return
+        candidate = next
+      }
+    }
+  }
+
+  refresh()
+  return { refresh, close: () => { closed = true; closeWatcher() } }
+}
+
+function waitForNextAttempt(intervalMs: number, wakeup: WakeupState): Promise<void> {
+  const coalesceMs = Math.min(intervalMs, 15)
+  if (wakeup.dirty) {
+    wakeup.dirty = false
+    return new Promise(resolve => setTimeout(resolve, coalesceMs))
+  }
+  return new Promise(resolve => {
+    let settled = false
+    const finish = () => {
+      if (settled) return
+      settled = true
+      delete wakeup.wake
+      clearTimeout(pollTimer)
+      if (coalesceTimer !== undefined) clearTimeout(coalesceTimer)
+      resolve()
+    }
+    let coalesceTimer: ReturnType<typeof setTimeout> | undefined
+    const pollTimer = setTimeout(finish, intervalMs)
+    wakeup.wake = () => {
+      if (settled || coalesceTimer !== undefined) return
+      wakeup.dirty = false
+      clearTimeout(pollTimer)
+      coalesceTimer = setTimeout(finish, coalesceMs)
+    }
+  })
+}
+
 /**
  * Connect once DSH is ready: retry while `retryable` accepts the failure, until `timeoutMs` passed.
  * @returns the connection.
  * @throws the last failure when the time is up, or the first one `retryable` rejects.
  */
 export async function waitForDsh<T>(connect: () => Promise<T>, retryable: (error: unknown) => boolean,
-  options: { timeoutMs: number, intervalMs?: number }): Promise<T> {
+  options: { timeoutMs: number, intervalMs?: number, watchDir?: string }): Promise<T> {
+  const intervalMs = options.intervalMs ?? 500
   const deadline = Date.now() + options.timeoutMs
-  for (;;) {
-    await new Promise(resolve => setTimeout(resolve, options.intervalMs ?? 500))
-    try {
-      return await connect()
-    } catch (error) {
-      if (!retryable(error) || Date.now() >= deadline) throw error
+  const wakeup: WakeupState = { dirty: false }
+  const dirWatch = options.watchDir ? createDirectoryWakeup(options.watchDir, () => {
+    wakeup.dirty = true
+    wakeup.wake?.()
+  }) : undefined
+  try {
+    for (;;) {
+      await waitForNextAttempt(intervalMs, wakeup)
+      dirWatch?.refresh()
+      try {
+        return await connect()
+      } catch (error) {
+        if (!retryable(error) || Date.now() >= deadline) throw error
+      }
     }
+  } finally {
+    dirWatch?.close()
   }
 }
 
@@ -571,20 +695,31 @@ export async function waitForDsh<T>(connect: () => Promise<T>, retryable: (error
  * @throws the last failure when the time is up while a DSH still runs, or the first one `retryable` rejects.
  */
 export async function waitWhileRunning<T>(connect: () => Promise<T>, retryable: (error: unknown) => boolean, running: () => Promise<boolean>,
-  options: { timeoutMs: number, intervalMs?: number, checkMs?: number }): Promise<T | undefined> {
+  options: { timeoutMs: number, intervalMs?: number, checkMs?: number, watchDir?: string }): Promise<T | undefined> {
+  const intervalMs = options.intervalMs ?? 500
   const deadline = Date.now() + options.timeoutMs
   const checkMs = options.checkMs ?? 2_000
   let check = Date.now() + checkMs
-  for (;;) {
-    await new Promise(resolve => setTimeout(resolve, options.intervalMs ?? 500))
-    try {
-      return await connect()
-    } catch (error) {
-      if (!retryable(error) || Date.now() >= deadline) throw error
+  const wakeup: WakeupState = { dirty: false }
+  const dirWatch = options.watchDir ? createDirectoryWakeup(options.watchDir, () => {
+    wakeup.dirty = true
+    wakeup.wake?.()
+  }) : undefined
+  try {
+    for (;;) {
+      await waitForNextAttempt(intervalMs, wakeup)
+      dirWatch?.refresh()
+      try {
+        return await connect()
+      } catch (error) {
+        if (!retryable(error) || Date.now() >= deadline) throw error
+      }
+      if (Date.now() >= check) {
+        if (!await running()) return undefined
+        check = Date.now() + checkMs
+      }
     }
-    if (Date.now() >= check) {
-      if (!await running()) return undefined
-      check = Date.now() + checkMs
-    }
+  } finally {
+    dirWatch?.close()
   }
 }
