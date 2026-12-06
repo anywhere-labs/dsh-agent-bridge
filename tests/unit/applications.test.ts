@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { applicationId, applications, registerApplication, unregisterApplication, removeApplication, detectApplications, defaultApplication, selectApplication, orderedInstances, applicationLaunch, parseTasklistCsv, hasOtherWindowsProcess, runningApplications, type Application } from '../../src/applications.js'
+import { applicationId, applications, registerApplication, unregisterApplication, removeApplication, detectApplications, defaultApplication, selectApplication, orderedInstances, applicationLaunch, parseTasklistCsv, hasOtherWindowsProcess, runningApplications, supportsBackgroundVersion, applicationSupportsBackground, parseApplication, type Application } from '../../src/applications.js'
 import { DEFAULT_STARTUP } from '../../src/management-contract.js'
 import { readStartup, writeStartup } from '../../src/startup-settings.js'
 import type { EndpointRecord } from '../../src/endpoint.js'
@@ -393,4 +393,100 @@ test('detectApplications prunes stale files, flags issues, and isolates running 
     assert.equal(reconciled.applications?.[staleMissingRuntime.id], undefined)
     assert.ok(reconciled.applications?.[appOk.id])
   } finally { await rm(home, { recursive: true, force: true }) }
+})
+
+test('Next and Beta check SemVer for native --next-background support and fall back to official hidden start otherwise', async () => {
+  for (const [ver, expected] of [
+    ['2.0.23-next', false],
+    ['2.0.24-next', false],
+    ['2.0.24-next.0', false],
+    ['2.0.24-next.1', true],
+    ['2.0.24-next.2', true],
+    ['2.0.24-next.10', true],
+    ['2.0.25-next', true],
+    ['2.0.24', true],
+  ] as const) {
+    assert.equal(supportsBackgroundVersion('next', ver), expected, `next ${ver}`)
+  }
+  for (const [ver, expected] of [
+    ['2.0.23-beta.1', false],
+    ['2.0.24-beta', false],
+    ['2.0.24-beta.1', false],
+    ['2.0.24-beta.2', true],
+    ['2.0.24-beta.3', true],
+    ['2.0.24-beta.10', true],
+    ['2.0.25-beta.1', true],
+  ] as const) {
+    assert.equal(supportsBackgroundVersion('beta', ver), expected, `beta ${ver}`)
+  }
+  assert.equal(supportsBackgroundVersion('official', '2.0.25'), false)
+  assert.equal(supportsBackgroundVersion('other', '2.0.25'), false)
+  assert.equal(supportsBackgroundVersion('next', '1'), undefined)
+  assert.equal(supportsBackgroundVersion('beta', ''), undefined)
+  assert.equal(applicationSupportsBackground({ kind: 'next', version: '1', background: true }), true)
+  assert.equal(applicationSupportsBackground({ kind: 'next', version: '2.0.24-next', background: true }), false)
+
+  // Stale registration from older bridge with background: true is normalized on read.
+  const staleNext: Application = { ...next, version: '2.0.24-next', background: true }
+  const staleBeta: Application = { ...beta, version: '2.0.24-beta.1', background: true }
+  assert.equal(parseApplication(staleNext)?.background, false)
+  assert.equal(parseApplication(staleBeta)?.background, false)
+
+  const home = await mkdtemp(join(tmpdir(), 'acp-stale-next-'))
+  try {
+    await mkdir(join(home, 'apps'), { recursive: true })
+    const runtime = join(home, 'DSH NEXT.app', 'Contents', 'MacOS', 'DSH NEXT')
+    const script = join(home, 'bridge.js')
+    await mkdir(join(runtime, '..'), { recursive: true })
+    await writeFile(runtime, '')
+    await writeFile(script, '')
+    const staleStored: Application = {
+      ...next,
+      id: applicationId(runtime, next.dshHome, next.profileDirectory),
+      version: '2.0.24-next',
+      background: true,
+      launcher: { ...next.launcher, runtime, script },
+    }
+    await writeFile(join(home, 'apps', `${staleStored.id}.json`), JSON.stringify(staleStored))
+    const loaded = await applications(home)
+    assert.equal(loaded[0]?.background, false)
+  } finally { await rm(home, { recursive: true, force: true }) }
+
+  // Older Next (2.0.24-next) and Beta (2.0.24-beta.1) fall back to official hidden start mechanisms.
+  const darwinOldNext = applicationLaunch(staleNext, 'darwin')!
+  assert.ok(!darwinOldNext.args.includes('-n'))
+  assert.ok(!darwinOldNext.args.includes('--next-background'))
+  assert.equal(darwinOldNext.inspectorHiddenStart, true)
+
+  const darwinOldBeta = applicationLaunch(staleBeta, 'darwin')!
+  assert.ok(!darwinOldBeta.args.includes('-n'))
+  assert.ok(!darwinOldBeta.args.includes('--next-background'))
+  assert.equal(darwinOldBeta.inspectorHiddenStart, true)
+
+  const winOldNext = applicationLaunch(staleNext, 'win32')!
+  assert.deepEqual(winOldNext.args, [])
+  assert.deepEqual(winOldNext.hiddenStart, { dshHome: staleNext.dshHome, homeEnvVar: 'DSH_DESKTOP_NEXT_HOME' })
+  assert.equal(winOldNext.inspectorHiddenStart, undefined)
+
+  const winOldBeta = applicationLaunch(staleBeta, 'win32')!
+  assert.deepEqual(winOldBeta.args, [])
+  assert.deepEqual(winOldBeta.hiddenStart, { dshHome: staleBeta.dshHome, homeEnvVar: 'DSH_DESKTOP_NEXT_HOME', defaultHomeDir: '.dsh-beta' })
+  assert.equal(winOldBeta.inspectorHiddenStart, undefined)
+
+  // Newer Next (>= 2.0.24-next.1) and Beta (>= 2.0.24-beta.2) keep native --next-background.
+  for (const newer of [
+    { ...next, version: '2.0.24-next.1', background: false },
+    { ...next, version: '2.0.25-next', background: true },
+    { ...beta, version: '2.0.24-beta.2', background: false },
+  ]) {
+    const darwinNew = applicationLaunch(newer, 'darwin')!
+    assert.ok(darwinNew.args.includes('-n'))
+    assert.ok(darwinNew.args.includes('--next-background'))
+    assert.equal(darwinNew.inspectorHiddenStart, undefined)
+
+    const winNew = applicationLaunch(newer, 'win32')!
+    assert.deepEqual(winNew.args, ['--next-background'])
+    assert.equal(winNew.hiddenStart, undefined)
+    assert.equal(winNew.inspectorHiddenStart, undefined)
+  }
 })

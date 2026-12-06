@@ -36,7 +36,55 @@ export function parseApplication(value: unknown): Application | undefined {
       .every(key => typeof (value as Record<string, unknown>)[key] === 'string')
     || typeof a.launcher?.runtime !== 'string' || typeof a.launcher.script !== 'string'
     || typeof a.launcher.electron !== 'boolean') return undefined
-  return a
+  return { ...a, background: applicationSupportsBackground(a) }
+}
+interface ParsedSemver {
+  readonly major: number
+  readonly minor: number
+  readonly patch: number
+  readonly prerelease: readonly (number | string)[]
+}
+function parseSemver(version: string): ParsedSemver | undefined {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/u.exec(version.trim())
+  if (!match) return undefined
+  const prerelease = match[4]
+    ? match[4].split('.').map(part => (/^\d+$/u.test(part) ? Number(part) : part))
+    : []
+  return { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]), prerelease }
+}
+function compareSemver(a: ParsedSemver, b: ParsedSemver): number {
+  if (a.major !== b.major) return a.major - b.major
+  if (a.minor !== b.minor) return a.minor - b.minor
+  if (a.patch !== b.patch) return a.patch - b.patch
+  if (a.prerelease.length === 0 && b.prerelease.length === 0) return 0
+  if (a.prerelease.length === 0) return 1
+  if (b.prerelease.length === 0) return -1
+  const len = Math.min(a.prerelease.length, b.prerelease.length)
+  for (let i = 0; i < len; i++) {
+    const left = a.prerelease[i]!
+    const right = b.prerelease[i]!
+    if (left === right) continue
+    if (typeof left === 'number' && typeof right === 'number') return left - right
+    if (typeof left === 'number') return -1
+    if (typeof right === 'number') return 1
+    return left < right ? -1 : 1
+  }
+  return a.prerelease.length - b.prerelease.length
+}
+const MIN_BACKGROUND_VERSION: Record<'next' | 'beta', ParsedSemver> = {
+  next: { major: 2, minor: 0, patch: 24, prerelease: ['next', 1] },
+  beta: { major: 2, minor: 0, patch: 24, prerelease: ['beta', 2] },
+}
+/** Whether `version` of a Next/Beta package supports `--next-background`, or `undefined` when unparseable. */
+export function supportsBackgroundVersion(kind: Application['kind'], version: string): boolean | undefined {
+  if (kind !== 'next' && kind !== 'beta') return false
+  const parsed = parseSemver(version)
+  if (!parsed) return undefined
+  return compareSemver(parsed, MIN_BACKGROUND_VERSION[kind]) >= 0
+}
+/** Whether the registered application supports native `--next-background`, re-evaluating known SemVer strings. */
+export function applicationSupportsBackground(app: Pick<Application, 'kind' | 'version' | 'background'>): boolean {
+  return supportsBackgroundVersion(app.kind, app.version) ?? app.background
 }
 export function applicationId(runtime: string, home: string, profile: string): string {
   return createHash('sha256').update(JSON.stringify([runtime, home, profile])).digest('hex').slice(0, 24)
@@ -70,7 +118,7 @@ export async function identifyApplication(launcher: LauncherTarget, profileDirec
   }
   const kind = applicationKind(bundleId || name)
   return { id: applicationId(runtime, dshHome, profileDirectory), kind, bundleId, name, version, bridgeVersion,
-    dshHome, profileDirectory, profile: basename(profileDirectory), background: kind === 'next' || kind === 'beta',
+    dshHome, profileDirectory, profile: basename(profileDirectory), background: supportsBackgroundVersion(kind, version) ?? false,
     registeredAt: new Date().toISOString(), launcher: { ...launcher, runtime, dshHome } }
 }
 export async function applications(home: string): Promise<Application[]> {
@@ -242,6 +290,14 @@ export function applicationLaunch(app: Application, platform = process.platform,
   const launch = desktopLaunch(app.launcher.runtime, platform, app.launcher.electron)
   if (!launch) return undefined
   const bridgePort = envBridgePort(env)
+  const background = applicationSupportsBackground(app)
+  const hiddenStart = platform === 'win32' && !background
+    ? app.kind === 'next'
+      ? { dshHome: app.dshHome, homeEnvVar: 'DSH_DESKTOP_NEXT_HOME' }
+      : app.kind === 'beta'
+        ? { dshHome: app.dshHome, homeEnvVar: 'DSH_DESKTOP_NEXT_HOME', defaultHomeDir: '.dsh-beta' }
+        : { dshHome: app.dshHome }
+    : undefined
   return {
     ...launch,
     name: app.name,
@@ -251,17 +307,17 @@ export function applicationLaunch(app: Application, platform = process.platform,
     },
     args: platform === 'darwin'
       ? [
-          ...(app.background ? ['-n'] : []),
+          ...(background ? ['-n'] : []),
           '-g', appBundle(app.launcher.runtime)!,
           '--env', `DSH_HOME=${app.dshHome}`,
           ...(bridgePort !== undefined ? ['--env', `DSH_AGENT_BRIDGE_PORT=${bridgePort}`] : []),
-          ...(app.background ? ['--args', '--next-background'] : []),
+          ...(background ? ['--args', '--next-background'] : []),
         ]
-      : app.background ? ['--next-background'] : [],
+      : background ? ['--next-background'] : [],
     // Without a background start of its own the app shows a window; on Windows explorer starts it hidden instead,
     // and on macOS we pass an ephemeral loopback --inspect port to swallow the first resizable window show().
-    ...(platform === 'win32' && !app.background ? { hiddenStart: { dshHome: app.dshHome } } : {}),
-    ...(platform === 'darwin' && !app.background ? { inspectorHiddenStart: true } : {}),
+    ...(hiddenStart ? { hiddenStart } : {}),
+    ...(platform === 'darwin' && !background ? { inspectorHiddenStart: true } : {}),
   }
 }
 /**

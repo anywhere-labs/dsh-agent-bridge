@@ -112,6 +112,25 @@ test('explorer starts an app without a background start hidden, and the app is s
     assert.equal(fallback.calls[0]?.options.windowsHide, false, 'its window shows rather than taking focus unseen')
     assert.equal(fallback.calls[0]?.options.env?.DSH_HOME, home, 'a direct start passes the data directory itself')
   }
+
+  // Next/Beta fallback passes DSH_DESKTOP_NEXT_HOME and .dsh-beta defaults to EXPLORER_START.
+  const betaHome = 'C:\\Users\\张三\\.dsh-beta'
+  const betaLaunch: DesktopLaunch = {
+    name: 'DSH Desktop Beta',
+    command: 'C:\\Users\\张三\\AppData\\Local\\Programs\\DSH Desktop Beta\\DSH Desktop Beta.exe',
+    args: [],
+    waitForExit: false,
+    environment: { DSH_HOME: betaHome },
+    hiddenStart: { dshHome: betaHome, homeEnvVar: 'DSH_DESKTOP_NEXT_HOME', defaultHomeDir: '.dsh-beta' },
+  }
+  const betaExplorer = fakePowerShell({ code: 0, stdout: 'started\r\n', stderr: '' })
+  assert.deepEqual(await startDesktop(betaLaunch, { spawn: direct.spawn, env: {}, powershell: betaExplorer.powershell }), {})
+  const { script: betaScript, env: betaEnv } = betaExplorer.scripts[0]!
+  assert.equal(betaEnv.DSH_BRIDGE_START_HOME, betaHome)
+  assert.equal(betaEnv.DSH_BRIDGE_START_HOME_VAR, 'DSH_DESKTOP_NEXT_HOME')
+  assert.equal(betaEnv.DSH_BRIDGE_START_DEFAULT_DIR, '.dsh-beta')
+  assert.ok(betaScript.indexOf('DSH_BRIDGE_START_HOME_VAR') > 0 && betaScript.indexOf('DSH_BRIDGE_START_HOME_VAR') < betaScript.indexOf('ShellExecute'))
+  assert.ok(betaScript.indexOf('DSH_BRIDGE_START_DEFAULT_DIR') > 0 && betaScript.indexOf('DSH_BRIDGE_START_DEFAULT_DIR') < betaScript.indexOf('ShellExecute'))
 })
 
 test('Windows PowerShell and tasklist are found by path, never through PATH', () => {
@@ -318,6 +337,13 @@ test('official app starts with ephemeral --inspect to hide first show on macOS a
   const earlyExit = await startDesktop(winLaunch, { spawn: earlyExitSpawn.spawn, env: {}, inspectPort: async () => closedPort, inspectTimeoutMs: 5_000 })
   assert.ok(Date.now() - t0 < 1_000, 'should abort polling as soon as child exits')
   assert.match(earlyExit.notHidden ?? '', /提前退出/u)
+})
+
+test('INSPECTOR_HIDE_FIRST_SHOW_SCRIPT suppresses first main show along with immediate focus and maximize only', () => {
+  assert.match(INSPECTOR_HIDE_FIRST_SHOW_SCRIPT, /findDescriptor\(BrowserWindow\.prototype,\s*'focus'\)/u)
+  assert.match(INSPECTOR_HIDE_FIRST_SHOW_SCRIPT, /findDescriptor\(BrowserWindow\.prototype,\s*'maximize'\)/u)
+  assert.match(INSPECTOR_HIDE_FIRST_SHOW_SCRIPT, /suppressedWindow/u)
+  assert.match(INSPECTOR_HIDE_FIRST_SHOW_SCRIPT, /queueMicrotask\(restoreFollowups\)/u)
 })
 
 test('waitForDsh wakes immediately on endpoint directory writes, even when watchDir is created later', async (t) => {

@@ -16,7 +16,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Readable } from 'node:stream'
 import type { LogContext, LogLevel, RpcLogger } from 'meshcall'
-import { applicationId, applications, applicationLaunch, runningApplications, selectApplication } from './applications.js'
+import { applicationId, applications, applicationLaunch, applicationSupportsBackground, runningApplications, selectApplication } from './applications.js'
 import { desktopLaunch, startDesktop, waitForDsh, waitWhileRunning, type DesktopLaunch, type StartedDesktop } from './autostart.js'
 import { connectDsh, DshBridgeError, listInstances, type AcpMessage, type DshConnection } from './client.js'
 import { cliLaunch } from './cli-launch.js'
@@ -169,7 +169,7 @@ async function connect(options: Options): Promise<DshConnection> {
     if (!launch) throw new Error('没有找到正在运行的 DSH。请打开 DSH 并启用 Agent Bridge 插件。')
     strict = Boolean(target)
     if (target && scoped?.mode === 'cli') profileDirectory = await realpath(join(scoped.dshHome, 'profiles', scoped.profile))
-    if (target && !target.background && scoped?.mode !== 'cli' && !launch.hiddenStart && !launch.inspectorHiddenStart) process.stderr.write('dsh-agent-bridge: 官方桌面端启动时可能显示窗口。\n')
+    if (target && !applicationSupportsBackground(target) && scoped?.mode !== 'cli' && !launch.hiddenStart && !launch.inspectorHiddenStart) process.stderr.write(`dsh-agent-bridge: ${launch.name} 启动时可能显示窗口。\n`)
     return startAndConnect(options, launch, attempt)
   })
 }

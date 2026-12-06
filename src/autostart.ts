@@ -44,7 +44,11 @@ export interface DesktopLaunch {
    * explorer's environment gives the app `dshHome` as its data directory. Otherwise, or when explorer
    * cannot, the app is started directly with `environment`.
    */
-  readonly hiddenStart?: { readonly dshHome: string }
+  readonly hiddenStart?: {
+    readonly dshHome: string
+    readonly homeEnvVar?: string
+    readonly defaultHomeDir?: string
+  }
   /**
    * macOS: pass `--inspect=127.0.0.1:<port>` via `open --args`, patch `BrowserWindow`/`BaseWindow.prototype.show`
    * over loopback CDP to swallow the first top-level resizable window's `show()`, then close the inspector.
@@ -146,9 +150,11 @@ export function runPowerShell(script: string, env: NodeJS.ProcessEnv): Promise<S
  */
 const EXPLORER_START = [
   "$ErrorActionPreference = 'Stop'",
-  "$configured = [Environment]::GetEnvironmentVariable('DSH_HOME', 'User')",
-  "if ([string]::IsNullOrWhiteSpace($configured)) { $configured = [Environment]::GetEnvironmentVariable('DSH_HOME', 'Machine') }",
-  "if ([string]::IsNullOrWhiteSpace($configured)) { $configured = Join-Path $env:USERPROFILE '.dsh' } elseif ($configured -eq '~') { $configured = $env:USERPROFILE } elseif ($configured.StartsWith('~/') -or $configured.StartsWith('~\\')) { $configured = Join-Path $env:USERPROFILE $configured.Substring(2) }",
+  "$homeVar = if ([string]::IsNullOrWhiteSpace($env:DSH_BRIDGE_START_HOME_VAR)) { 'DSH_HOME' } else { $env:DSH_BRIDGE_START_HOME_VAR }",
+  "$defaultDir = if ([string]::IsNullOrWhiteSpace($env:DSH_BRIDGE_START_DEFAULT_DIR)) { '.dsh' } else { $env:DSH_BRIDGE_START_DEFAULT_DIR }",
+  "$configured = [Environment]::GetEnvironmentVariable($homeVar, 'User')",
+  "if ([string]::IsNullOrWhiteSpace($configured)) { $configured = [Environment]::GetEnvironmentVariable($homeVar, 'Machine') }",
+  "if ([string]::IsNullOrWhiteSpace($configured)) { $configured = Join-Path $env:USERPROFILE $defaultDir } elseif ($configured -eq '~') { $configured = $env:USERPROFILE } elseif ($configured.StartsWith('~/') -or $configured.StartsWith('~\\')) { $configured = Join-Path $env:USERPROFILE $configured.Substring(2) }",
   "if ([IO.Path]::GetFullPath($configured).TrimEnd('\\') -ne [IO.Path]::GetFullPath($env:DSH_BRIDGE_START_HOME).TrimEnd('\\')) { exit 3 }",
   '$hwnd = 0',
   '$desktop = (New-Object -ComObject Shell.Application).Windows().FindWindowSW(0, $null, 8, [ref]$hwnd, 1)',
@@ -204,45 +210,93 @@ export const INSPECTOR_HIDE_FIRST_SHOW_SCRIPT = `(async () => {
       !w.isDestroyed() && w.isVisible() && typeof w.isResizable === 'function' && w.isResizable()
       && (!w.getParentWindow || w.getParentWindow() === null))
     if (alreadyVisible) return { ok: false, reason: 'already-visible' }
-    let owner = BrowserWindow.prototype
-    let descriptor
-    while (owner) {
-      descriptor = Object.getOwnPropertyDescriptor(owner, 'show')
-      if (descriptor) break
-      owner = Object.getPrototypeOf(owner)
+    const findDescriptor = (start, name) => {
+      let current = start
+      while (current) {
+        const desc = Object.getOwnPropertyDescriptor(current, name)
+        if (desc && typeof desc.value === 'function') return { owner: current, descriptor: desc }
+        current = Object.getPrototypeOf(current)
+      }
+      return undefined
     }
-    if (!owner || !descriptor || typeof descriptor.value !== 'function') {
-      return { ok: false, reason: 'no-show-descriptor' }
-    }
-    const originalShow = descriptor.value
+    const showFound = findDescriptor(BrowserWindow.prototype, 'show')
+    if (!showFound) return { ok: false, reason: 'no-show-descriptor' }
+    const focusFound = findDescriptor(BrowserWindow.prototype, 'focus')
+    const maximizeFound = findDescriptor(BrowserWindow.prototype, 'maximize')
     let armed = true
+    let suppressedWindow = null
     let safetyTimer
-    const restore = () => {
+    const restoreFollowups = () => {
+      suppressedWindow = null
+      if (focusFound) { try { Object.defineProperty(focusFound.owner, 'focus', focusFound.descriptor) } catch {} }
+      if (maximizeFound) { try { Object.defineProperty(maximizeFound.owner, 'maximize', maximizeFound.descriptor) } catch {} }
+      app.off('activate', restoreFollowups)
+      app.off('second-instance', restoreFollowups)
+      app.off('open-url', restoreFollowups)
+    }
+    const restoreShow = () => {
       if (!armed) return
       armed = false
-      try { Object.defineProperty(owner, 'show', descriptor) } catch {}
-      if (safetyTimer !== undefined) clearTimeout(safetyTimer)
-      app.off('activate', restore)
-      app.off('second-instance', restore)
-      app.off('open-url', restore)
+      try { Object.defineProperty(showFound.owner, 'show', showFound.descriptor) } catch {}
+      if (safetyTimer !== undefined) { clearTimeout(safetyTimer); safetyTimer = undefined }
+      app.off('activate', restoreAll)
+      app.off('second-instance', restoreAll)
+      app.off('open-url', restoreAll)
     }
-    Object.defineProperty(owner, 'show', {
+    const restoreAll = () => {
+      restoreShow()
+      restoreFollowups()
+    }
+    if (focusFound) {
+      const originalFocus = focusFound.descriptor.value
+      Object.defineProperty(focusFound.owner, 'focus', {
+        configurable: true,
+        writable: true,
+        enumerable: focusFound.descriptor.enumerable ?? false,
+        value: function focus(...args) {
+          if (this === suppressedWindow) return undefined
+          return originalFocus.apply(this, args)
+        },
+      })
+    }
+    if (maximizeFound) {
+      const originalMaximize = maximizeFound.descriptor.value
+      Object.defineProperty(maximizeFound.owner, 'maximize', {
+        configurable: true,
+        writable: true,
+        enumerable: maximizeFound.descriptor.enumerable ?? false,
+        value: function maximize(...args) {
+          if (this === suppressedWindow) return undefined
+          return originalMaximize.apply(this, args)
+        },
+      })
+    }
+    const originalShow = showFound.descriptor.value
+    Object.defineProperty(showFound.owner, 'show', {
       configurable: true,
       writable: true,
-      enumerable: descriptor.enumerable ?? false,
+      enumerable: showFound.descriptor.enumerable ?? false,
       value: function show(...args) {
         if (!armed) return originalShow.apply(this, args)
         const isMain = typeof this?.isResizable === 'function' && this.isResizable()
           && (!this.getParentWindow || this.getParentWindow() === null)
-        restore()
-        if (isMain) return undefined
-        return originalShow.apply(this, args)
+        if (!isMain) {
+          restoreAll()
+          return originalShow.apply(this, args)
+        }
+        restoreShow()
+        suppressedWindow = this
+        app.once('activate', restoreFollowups)
+        app.once('second-instance', restoreFollowups)
+        app.once('open-url', restoreFollowups)
+        queueMicrotask(restoreFollowups)
+        return undefined
       },
     })
-    app.once('activate', restore)
-    app.once('second-instance', restore)
-    app.once('open-url', restore)
-    safetyTimer = setTimeout(restore, 90_000)
+    app.once('activate', restoreAll)
+    app.once('second-instance', restoreAll)
+    app.once('open-url', restoreAll)
+    safetyTimer = setTimeout(restoreAll, 90_000)
     safetyTimer.unref?.()
     return { ok: true }
   } finally {
@@ -503,7 +557,7 @@ function evalInspectorExpression(wsUrl: string, expression: string, timeoutMs: n
  */
 export async function startDesktop(launch: DesktopLaunch, options: StartOptions = {}): Promise<StartedDesktop> {
   if (launch.hiddenStart !== undefined) {
-    const notHidden = await startHidden(launch.command, launch.hiddenStart.dshHome, options)
+    const notHidden = await startHidden(launch.command, launch.hiddenStart, options)
     return notHidden === undefined ? {} : { child: await startDirectly(launch, options), notHidden }
   }
   if (launch.inspectorHiddenStart) return startInspectorHidden(launch, options)
@@ -537,13 +591,17 @@ async function startInspectorHidden(launch: DesktopLaunch, options: StartOptions
 }
 
 /** Ask explorer to start `file` hidden. @returns why it did not, or undefined once it did. */
-async function startHidden(file: string, dshHome: string, options: StartOptions): Promise<string | undefined> {
+async function startHidden(file: string, hiddenStart: NonNullable<DesktopLaunch['hiddenStart']>, options: StartOptions): Promise<string | undefined> {
   const result = await (options.powershell ?? runPowerShell)(EXPLORER_START, {
     ...launchEnvironment(options.env ?? process.env),
-    DSH_BRIDGE_START_FILE: file, DSH_BRIDGE_START_DIRECTORY: win32.dirname(file), DSH_BRIDGE_START_HOME: dshHome,
+    DSH_BRIDGE_START_FILE: file,
+    DSH_BRIDGE_START_DIRECTORY: win32.dirname(file),
+    DSH_BRIDGE_START_HOME: hiddenStart.dshHome,
+    ...(hiddenStart.homeEnvVar ? { DSH_BRIDGE_START_HOME_VAR: hiddenStart.homeEnvVar } : {}),
+    ...(hiddenStart.defaultHomeDir ? { DSH_BRIDGE_START_DEFAULT_DIR: hiddenStart.defaultHomeDir } : {}),
   })
   if (result.code === 0 && /^started\r?$/mu.test(result.stdout)) return undefined
-  if (result.code === 3) return `资源管理器给新进程的数据目录不是 ${dshHome}`
+  if (result.code === 3) return `资源管理器给新进程的数据目录不是 ${hiddenStart.dshHome}`
   if (result.code === 4) return '没有找到资源管理器的桌面'
   const detail = result.stderr.trim().split(/\r?\n/u)[0] ?? ''
   if (result.code === null) return `无法运行 Windows PowerShell：${detail}`
