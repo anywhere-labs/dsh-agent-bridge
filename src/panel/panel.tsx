@@ -6,7 +6,7 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import {
   Button, DisclosureRow, IconChevronDownOutlineRegular, IconRefreshOutlineRegular, IconTrashOutlineRegular,
-  SegmentedTabs, SettingsForm, SettingsValueField, StateDot, Tag, type SegmentedTab,
+  SegmentedTabs, SettingsForm, SettingsValueField, StateDot, Switch, Tag, type SegmentedTab,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import nextIcon from './icons/next.png'
 import betaIcon from './icons/beta.png'
@@ -76,6 +76,7 @@ export function Panel({ language, frame = 'section', placement }: {
   const [removingId, setRemovingId] = useState<string>()
   const [managingApps, setManagingApps] = useState(false)
   const [pendingEnabled, setPendingEnabled] = useState<boolean>()
+  const [pendingDefaultApp, setPendingDefaultApp] = useState<string>()
   const [selectedTab, setSelectedTab] = useState<BridgeTab>('connections')
   const [aapDetailsOpen, setAapDetailsOpen] = useState(false)
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false)
@@ -162,6 +163,7 @@ export function Panel({ language, frame = 'section', placement }: {
           : action === 'saveRouter' ? setRouterSaveError : setError
     setActionError('')
     if (action === 'preference') setPendingEnabled(settings?.enabled)
+    if (action === 'application') setPendingDefaultApp(settings?.defaultApp)
     if (action === 'removeApplication') setRemovingId(applicationId)
     const autosave = action === 'preference' || action === 'application'
     try {
@@ -197,6 +199,7 @@ export function Panel({ language, frame = 'section', placement }: {
       running.current.delete(action)
       if (mounted.current) {
         setPendingEnabled(undefined)
+        setPendingDefaultApp(undefined)
         setRemovingId(undefined)
         setBusy(new Set(running.current))
       }
@@ -250,6 +253,7 @@ export function Panel({ language, frame = 'section', placement }: {
   const selected = state.profiles.find(profile => profile.name === draft.profile)
   const applications = state.applications ?? []
   const selectedApp = applications.find(app => app.id === state.settings.defaultApp) ?? applications.find(app => app.id === state.defaultApp)
+  const activeDefaultAppId = pendingDefaultApp ?? selectedApp?.id
   const detectionById = new Map(detection?.results.map(result => [result.id, result]) ?? [])
   const detectionSummary = detection ? formatDetectionSummary(detection, language) : undefined
   const launchable = Boolean(selectedApp) || (draft.mode === 'desktop' ? state.desktopAvailable : state.cliAvailable && selected?.valid === true)
@@ -449,7 +453,7 @@ export function Panel({ language, frame = 'section', placement }: {
                 {applications.map(app => {
                   const display = applicationDisplay(app, applications)
                   const icon = applicationIcons[app.kind]
-                  const isDefault = selectedApp?.id === app.id
+                  const isDefault = activeDefaultAppId === app.id
                   const isCurrent = state.currentApp === app.id
                   const check = detectionById.get(app.id)
                   return (
@@ -471,18 +475,22 @@ export function Panel({ language, frame = 'section', placement }: {
                         </span>
                       </span>
                       <CopyActionButton text={`--app ${app.id}`} label={t('复制参数', 'Copy args')} copiedLabel={t('已复制', 'Copied')} />
-                      {isDefault ? (
-                        <Tag tone="success" className="aaBridgeStatusTag aaBridgeAppDefault">{t('默认', 'Default')}</Tag>
-                      ) : (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          disabled={managing || !autoStartEnabled}
-                          onClick={() => { void act('application', { ...state.settings, defaultApp: app.id, mode: 'desktop', profile: '' }) }}
-                        >
-                          {t('设为默认', 'Set as default')}
-                        </Button>
-                      )}
+                      <Switch
+                        className="aaBridgeAppDefault"
+                        label={isDefault
+                          ? t(`${display.title}（默认启动配置）`, `${display.title} (default startup configuration)`)
+                          : t(`将 ${display.title} 设为默认启动配置`, `Set ${display.title} as default startup configuration`)}
+                        title={isDefault
+                          ? t('当前默认启动配置', 'Current default startup configuration')
+                          : t('设为默认启动配置', 'Set as default startup configuration')}
+                        checked={isDefault}
+                        disabled={managing || !autoStartEnabled}
+                        onChange={next => {
+                          if (next && !isDefault) {
+                            void act('application', { ...state.settings, defaultApp: app.id, mode: 'desktop', profile: '' })
+                          }
+                        }}
+                      />
                       {managingApps && (
                         <Button
                           variant="outline"

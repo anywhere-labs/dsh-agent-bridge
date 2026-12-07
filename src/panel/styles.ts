@@ -397,7 +397,7 @@ const CSS = `
   border-top: .5px solid var(--dsw-alias-border-l2);
 }
 
-.aaBridgeAppRow > button {
+.aaBridgeAppRow > button:not([role="switch"]) {
   width: 100%;
 }
 
@@ -410,7 +410,11 @@ const CSS = `
 }
 
 .aaBridgeAppDefault {
-  justify-self: center;
+  justify-self: end;
+}
+
+.aaBridgeAppDefault[aria-checked="true"] {
+  cursor: default;
 }
 
 .aaBridgeAppCopy {
