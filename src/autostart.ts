@@ -371,7 +371,6 @@ async function pollInspectorWebSocketUrl(port: number, timeoutMs: number, signal
       if (signal?.aborted) { resolve(); return }
       const onAbort = () => { clearTimeout(timer); resolve() }
       const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve() }, 40)
-      timer.unref?.()
       signal?.addEventListener('abort', onAbort, { once: true })
     })
   }
@@ -414,7 +413,6 @@ function evalInspectorExpression(wsUrl: string, expression: string, timeoutMs: n
     const timer = setTimeout(() => {
       fail(new Error('调试执行超时'))
     }, timeoutMs)
-    timer.unref?.()
 
     const cleanup = () => {
       clearTimeout(timer)

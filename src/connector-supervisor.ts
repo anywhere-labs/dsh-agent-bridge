@@ -6,16 +6,18 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Mesh, Router } from 'meshcall'
 import { processAlive } from './endpoint.js'
+import { detectDesktop, type DesktopDetection } from './desktop/detect.js'
+import { desktopLaunchUrl, launchDesktop, type DesktopLauncher } from './desktop/launch.js'
 import { silentLog, type Log } from './host/log.js'
 import {
-  DEFAULT_CONNECTOR_SERVER_URL, normalizeServerUrl, readConnectorSettings, writeConnectorSettings,
+  DEFAULT_CONNECTOR_SERVER_URL, defaultConnectorDataDir, normalizeServerUrl, readConnectorSettings, writeConnectorSettings,
 } from './connector-settings.js'
 import {
-  DEFAULT_CONNECTOR_SETTINGS, type ConnectorDelegatedKind, type ConnectorManagementState,
+  DEFAULT_CONNECTOR_SETTINGS, type ConnectorDelegatedKind, type ConnectorDesktopState, type ConnectorManagementState,
   type ConnectorOwnership, type ConnectorPairingSummary, type ConnectorPendingLogin,
   type ConnectorSettings, type ConnectorStatusSummary,
 } from './management-contract.js'
@@ -27,6 +29,7 @@ const RPC_TIMEOUT_MS = 10_000
 const STOP_TIMEOUT_MS = 5_000
 const KILL_TIMEOUT_MS = 2_000
 const DELEGATED_POLL_MS = 5_000
+const DESKTOP_POLL_MS = process.platform === 'win32' ? 5_000 : 2_500
 const MAX_STDERR_BYTES = 8_192
 
 const ACTIVE_PAIRING_STATUSES = new Set<ConnectorPairingSummary['status']>([
@@ -119,6 +122,10 @@ export interface ConnectorSupervisorOptions {
   readyTimeoutMs?: number
   autoRecover?: boolean
   delegatedPollMs?: number
+  desktopPollMs?: number
+  enableDesktopHandoff?: boolean
+  detectDesktop?: () => Promise<DesktopDetection>
+  launchDesktop?: DesktopLauncher
   log?: Log
 }
 
@@ -219,6 +226,10 @@ export class ConnectorSupervisor {
   readonly readyTimeoutMs: number
   readonly autoRecover: boolean
   readonly delegatedPollMs: number
+  readonly desktopPollMs: number
+  readonly desktopHandoffEnabled: boolean
+  private readonly detectDesktopFn: () => Promise<DesktopDetection>
+  private readonly launchDesktopFn: DesktopLauncher
   private readonly log: Log
 
   private mutex: Promise<unknown> = Promise.resolve()
@@ -226,6 +237,7 @@ export class ConnectorSupervisor {
   private closing = false
   private ownership: ConnectorOwnership = 'disabled'
   private delegatedKind: ConnectorDelegatedKind | undefined
+  private desktopState: ConnectorDesktopState | undefined
   private settings: ConnectorSettings = { ...DEFAULT_CONNECTOR_SETTINGS }
   private status: ConnectorStatusSummary | undefined
   private pendingLogin: ConnectorPendingLogin | undefined
@@ -235,7 +247,8 @@ export class ConnectorSupervisor {
   private adminMesh: Mesh | undefined
   private watchAbort: AbortController | undefined
   private loginWatchAbort: AbortController | undefined
-  private delegatedTimer: NodeJS.Timeout | undefined
+  private roleTimer: NodeJS.Timeout | undefined
+  private roleTickInFlight = false
 
   constructor(options: ConnectorSupervisorOptions) {
     this.dataDir = options.dataDir
@@ -247,6 +260,12 @@ export class ConnectorSupervisor {
     this.readyTimeoutMs = options.readyTimeoutMs ?? READY_TIMEOUT_MS
     this.autoRecover = options.autoRecover ?? true
     this.delegatedPollMs = options.delegatedPollMs ?? DELEGATED_POLL_MS
+    this.desktopPollMs = options.desktopPollMs ?? options.delegatedPollMs ?? DESKTOP_POLL_MS
+    this.desktopHandoffEnabled = options.enableDesktopHandoff
+      ?? (Boolean(options.detectDesktop) || resolve(options.dataDir) === resolve(defaultConnectorDataDir()))
+    this.detectDesktopFn = options.detectDesktop ?? (() => detectDesktop())
+    this.launchDesktopFn = options.launchDesktop ?? launchDesktop
+    this.desktopState = this.desktopHandoffEnabled ? { status: 'absent', canOpen: false } : undefined
     this.log = options.log ?? silentLog
   }
 
@@ -296,19 +315,77 @@ export class ConnectorSupervisor {
     }
   }
 
-  private clearDelegatedWatch(): void {
-    if (this.delegatedTimer) {
-      clearInterval(this.delegatedTimer)
-      this.delegatedTimer = undefined
+  private clearRoleWatch(): void {
+    if (this.roleTimer) {
+      clearInterval(this.roleTimer)
+      this.roleTimer = undefined
     }
   }
 
-  private ensureDelegatedWatch(): void {
-    if (this.delegatedTimer || !this.autoRecover || this.closing || this.delegatedPollMs <= 0) return
-    this.delegatedTimer = setInterval(() => {
-      void this.refresh()
-    }, this.delegatedPollMs)
-    this.delegatedTimer.unref()
+  private ensureRoleWatch(): void {
+    const pollMs = this.desktopHandoffEnabled ? this.desktopPollMs : this.delegatedPollMs
+    if (
+      this.roleTimer
+      || this.closing
+      || pollMs <= 0
+      || (!this.desktopHandoffEnabled && (this.ownership !== 'delegated' || !this.autoRecover))
+    ) {
+      return
+    }
+    this.roleTimer = setInterval(() => {
+      if (this.roleTickInFlight || this.closing) return
+      this.roleTickInFlight = true
+      void this.exclusive(() => this.syncRoleInternal({ syncDetails: false, allowRecover: this.autoRecover }))
+        .catch(() => undefined)
+        .finally(() => { this.roleTickInFlight = false })
+    }, pollMs)
+    this.roleTimer.unref()
+  }
+
+  private async detectCurrentDesktop(): Promise<DesktopDetection> {
+    if (!this.desktopHandoffEnabled) {
+      return { status: 'absent', message: '' }
+    }
+    return await this.detectDesktopFn().catch((error): DesktopDetection => ({
+      status: 'error',
+      message: error instanceof Error ? error.message : String(error),
+    }))
+  }
+
+  private async applyDesktopRunning(detected: Extract<DesktopDetection, { status: 'running' }>): Promise<void> {
+    const wasManaged = this.ownership === 'managed' || this.ownership === 'starting' || Boolean(this.child)
+    if (wasManaged) {
+      this.log.info('agent-bridge: Agents Anywhere Desktop detected; yielding Connector control')
+      this.generation++
+      await this.stopManagedInternal()
+    } else {
+      this.loginWatchAbort?.abort()
+      this.loginWatchAbort = undefined
+    }
+    const external = await this.probeExternal()
+    this.ownership = 'delegated'
+    this.delegatedKind = 'desktop'
+    this.desktopState = { status: 'running', canOpen: true, message: detected.message }
+    this.status = external ? toStatusSummary(external) : undefined
+    this.pendingLogin = undefined
+    this.pairings.clear()
+    this.lastError = undefined
+    this.ensureRoleWatch()
+  }
+
+  private async applyDesktopErrorAndStop(detected: Extract<DesktopDetection, { status: 'error' }>): Promise<void> {
+    if (this.ownership === 'managed' || this.ownership === 'starting' || Boolean(this.child)) {
+      this.generation++
+      await this.stopManagedInternal()
+    }
+    this.ownership = 'error'
+    this.delegatedKind = undefined
+    this.desktopState = { status: 'error', canOpen: false, message: detected.message }
+    this.status = undefined
+    this.pendingLogin = undefined
+    this.pairings.clear()
+    this.lastError = detected.message
+    this.ensureRoleWatch()
   }
 
   private setDelegated(raw: RawLocalAdminStatus): void {
@@ -318,7 +395,7 @@ export class ConnectorSupervisor {
     this.pendingLogin = undefined
     this.pairings.clear()
     this.lastError = undefined
-    this.ensureDelegatedWatch()
+    this.ensureRoleWatch()
   }
 
   private async checkExternalOrLock(): Promise<boolean> {
@@ -327,7 +404,9 @@ export class ConnectorSupervisor {
       this.setDelegated(external)
       return true
     }
-    this.clearDelegatedWatch()
+    if (!this.desktopHandoffEnabled) {
+      this.clearRoleWatch()
+    }
     const lock = await readLock(this.dataDir)
     if (lock && processAlive(lock.pid)) {
       this.ownership = 'conflict'
@@ -342,7 +421,9 @@ export class ConnectorSupervisor {
   }
 
   private async stopManagedInternal(): Promise<void> {
-    this.clearDelegatedWatch()
+    if (!this.desktopHandoffEnabled) {
+      this.clearRoleWatch()
+    }
     this.watchAbort?.abort()
     this.watchAbort = undefined
     this.loginWatchAbort?.abort()
@@ -552,6 +633,30 @@ export class ConnectorSupervisor {
       return
     }
 
+    if (this.desktopHandoffEnabled) {
+      const detected = await this.detectCurrentDesktop()
+      if (this.closing || generation !== this.generation) {
+        if (this.child === child) await this.stopManagedInternal()
+        return
+      }
+      if (detected.status === 'running') {
+        if (this.child === child) {
+          this.generation++
+          await this.stopManagedInternal()
+        }
+        await this.applyDesktopRunning(detected)
+        return
+      }
+      if (detected.status === 'error') {
+        if (this.child === child) {
+          this.generation++
+          await this.stopManagedInternal()
+        }
+        await this.applyDesktopErrorAndStop(detected)
+        return
+      }
+    }
+
     child.once('exit', (code, signal) => {
       if (this.child !== child) return
       this.child = undefined
@@ -577,16 +682,39 @@ export class ConnectorSupervisor {
       return
     }
     this.adminMesh = mesh
+    try {
+      await this.syncManagedDetails(mesh)
+    } catch (error) {
+      if (this.child === child) await this.stopManagedInternal()
+      else await mesh.close().catch(() => undefined)
+      throw error
+    }
+    if (this.closing || generation !== this.generation || this.child !== child) {
+      await mesh.close().catch(() => undefined)
+      if (this.child === child) await this.stopManagedInternal()
+      return
+    }
     this.ownership = 'managed'
     this.delegatedKind = undefined
     this.lastError = undefined
-    await this.syncManagedDetails(mesh)
     this.startWatchStreams(generation, mesh)
   }
 
   private async handleUnexpectedChildExit(generation: number, message: string): Promise<void> {
     await this.exclusive(async () => {
       if (this.closing || generation !== this.generation || this.child) return
+      if (this.desktopHandoffEnabled) {
+        const detected = await this.detectCurrentDesktop()
+        if (detected.status === 'running') {
+          await this.applyDesktopRunning(detected)
+          return
+        }
+        if (detected.status === 'error') {
+          await this.applyDesktopErrorAndStop(detected)
+          return
+        }
+        this.desktopState = { status: 'absent', canOpen: false }
+      }
       if (await this.checkExternalOrLock()) return
       this.ownership = 'error'
       this.delegatedKind = undefined
@@ -598,32 +726,49 @@ export class ConnectorSupervisor {
     })
   }
 
-  async start(): Promise<ConnectorManagementState> {
-    return this.exclusive(async () => {
-      if (this.closing) return this.snapshot()
-      const settings = await this.loadSettings()
-      if (this.ownership === 'managed' && this.adminMesh && this.child) {
-        await this.syncManagedDetails(this.adminMesh).catch(() => undefined)
+  private async syncRoleInternal(options: { syncDetails: boolean; allowRecover: boolean }): Promise<ConnectorManagementState> {
+    if (this.closing) return this.snapshot()
+    const settings = await this.loadSettings()
+
+    if (this.desktopHandoffEnabled) {
+      const detected = await this.detectCurrentDesktop()
+      if (detected.status === 'running') {
+        await this.applyDesktopRunning(detected)
         return this.snapshot()
       }
+      if (detected.status === 'error') {
+        await this.applyDesktopErrorAndStop(detected)
+        return this.snapshot()
+      }
+      this.desktopState = { status: 'absent', canOpen: false }
+    }
 
+    if (this.ownership === 'managed' && this.adminMesh && this.child) {
+      if (options.syncDetails) {
+        try {
+          await this.syncManagedDetails(this.adminMesh)
+          this.ensureRoleWatch()
+          return this.snapshot()
+        } catch (error) {
+          this.lastError = error instanceof Error ? error.message : String(error)
+          await this.stopManagedInternal()
+        }
+      } else {
+        this.ensureRoleWatch()
+        return this.snapshot()
+      }
+    }
+
+    if (await this.checkExternalOrLock()) {
+      this.ensureRoleWatch()
+      return this.snapshot()
+    }
+
+    this.delegatedKind = undefined
+    if (settings.enabled && options.allowRecover) {
       const generation = ++this.generation
       this.ownership = 'starting'
-      this.delegatedKind = undefined
       this.lastError = undefined
-
-      if (await this.checkExternalOrLock()) {
-        return this.snapshot()
-      }
-
-      if (!settings.enabled) {
-        this.ownership = 'disabled'
-        this.status = undefined
-        this.pendingLogin = undefined
-        this.pairings.clear()
-        return this.snapshot()
-      }
-
       try {
         await this.spawnManaged(generation)
       } catch (error) {
@@ -633,60 +778,53 @@ export class ConnectorSupervisor {
           this.pendingLogin = undefined
           this.pairings.clear()
           this.lastError = error instanceof Error ? error.message : String(error)
-          this.log.warn('agent-bridge: failed to start embedded connector', error)
+          this.log.warn('agent-bridge: failed to take over embedded connector', error)
         }
       }
+      this.ensureRoleWatch()
       return this.snapshot()
-    })
+    }
+
+    if (this.ownership === 'delegated' || this.ownership === 'conflict' || this.ownership === 'error' || !settings.enabled) {
+      this.ownership = 'disabled'
+      this.status = undefined
+      this.pendingLogin = undefined
+      this.pairings.clear()
+      this.lastError = undefined
+    }
+    this.ensureRoleWatch()
+    return this.snapshot()
   }
 
-  /** Refresh current status; automatically starts embedded Connector if an external one exited and autoRecover is enabled. */
+  async start(): Promise<ConnectorManagementState> {
+    return this.exclusive(() => this.syncRoleInternal({ syncDetails: true, allowRecover: true }))
+  }
+
+  /** Refresh current status; yields to Desktop when running and recovers embedded Connector once it exits. */
   async refresh(): Promise<ConnectorManagementState> {
+    return this.exclusive(() => this.syncRoleInternal({ syncDetails: true, allowRecover: this.autoRecover }))
+  }
+
+  async openDesktop(): Promise<{ url: string }> {
     return this.exclusive(async () => {
-      if (this.closing) return this.snapshot()
-      const settings = await this.loadSettings()
-      if (this.ownership === 'managed' && this.adminMesh && this.child) {
-        try {
-          await this.syncManagedDetails(this.adminMesh)
-          return this.snapshot()
-        } catch (error) {
-          this.lastError = error instanceof Error ? error.message : String(error)
-          await this.stopManagedInternal()
-        }
+      const detected = await this.detectDesktopFn().catch((error): DesktopDetection => ({
+        status: 'error',
+        message: error instanceof Error ? error.message : String(error),
+      }))
+      if (detected.status === 'running') {
+        await this.applyDesktopRunning(detected)
+        const url = desktopLaunchUrl(detected.scheme)
+        await this.launchDesktopFn(detected, url)
+        return { url }
       }
-
-      if (await this.checkExternalOrLock()) {
-        return this.snapshot()
+      if (detected.status === 'error') {
+        await this.applyDesktopErrorAndStop(detected)
+        throw new Error(detected.message)
       }
-
-      this.delegatedKind = undefined
-      if (settings.enabled && this.autoRecover) {
-        const generation = ++this.generation
-        this.ownership = 'starting'
-        this.lastError = undefined
-        try {
-          await this.spawnManaged(generation)
-        } catch (error) {
-          if (generation === this.generation && !this.closing) {
-            this.ownership = 'error'
-            this.status = undefined
-            this.pendingLogin = undefined
-            this.pairings.clear()
-            this.lastError = error instanceof Error ? error.message : String(error)
-            this.log.warn('agent-bridge: failed to take over embedded connector', error)
-          }
-        }
-        return this.snapshot()
+      if (this.desktopHandoffEnabled) {
+        this.desktopState = { status: 'absent', canOpen: false }
       }
-
-      if (this.ownership === 'delegated' || this.ownership === 'conflict' || !settings.enabled) {
-        this.ownership = 'disabled'
-        this.status = undefined
-        this.pendingLogin = undefined
-        this.pairings.clear()
-        this.lastError = undefined
-      }
-      return this.snapshot()
+      throw new Error(detected.message)
     })
   }
 
@@ -699,8 +837,21 @@ export class ConnectorSupervisor {
 
     if (!enabled) {
       return this.exclusive(async () => {
+        if (this.desktopHandoffEnabled) {
+          const detected = await this.detectCurrentDesktop()
+          if (detected.status === 'running') {
+            await this.applyDesktopRunning(detected)
+            return this.snapshot()
+          }
+          if (detected.status === 'error') {
+            await this.applyDesktopErrorAndStop(detected)
+            return this.snapshot()
+          }
+          this.desktopState = { status: 'absent', canOpen: false }
+        }
         if (await this.checkExternalOrLock()) {
           // Never stop an external AA Desktop or CLI Connector.
+          this.ensureRoleWatch()
           return this.snapshot()
         }
         this.generation++
@@ -711,11 +862,25 @@ export class ConnectorSupervisor {
         this.pendingLogin = undefined
         this.pairings.clear()
         this.lastError = undefined
+        this.ensureRoleWatch()
         return this.snapshot()
       })
     }
 
     return this.start()
+  }
+
+  private async requireStandaloneManagedMesh(): Promise<Mesh> {
+    if (this.desktopHandoffEnabled) {
+      const detected = await this.detectCurrentDesktop()
+      if (detected.status === 'running') {
+        await this.applyDesktopRunning(detected)
+      } else if (detected.status === 'error') {
+        await this.applyDesktopErrorAndStop(detected)
+        throw new Error(detected.message)
+      }
+    }
+    return this.requireManagedMesh()
   }
 
   private requireManagedMesh(): Mesh {
@@ -768,7 +933,7 @@ export class ConnectorSupervisor {
 
   async loginStart(serverUrl?: string): Promise<ConnectorManagementState> {
     return this.exclusive(async () => {
-      const mesh = this.requireManagedMesh()
+      const mesh = await this.requireStandaloneManagedMesh()
       const current = await this.loadSettings()
       const requested = serverUrl !== undefined ? normalizeServerUrl(serverUrl) : ''
       if (serverUrl !== undefined) {
@@ -790,7 +955,7 @@ export class ConnectorSupervisor {
 
   async loginPoll(): Promise<ConnectorManagementState> {
     return this.exclusive(async () => {
-      const mesh = this.requireManagedMesh()
+      const mesh = await this.requireStandaloneManagedMesh()
       const state = await mesh.unary<Record<string, never>, RawLoginState>(
         LOCAL_ADMIN_SERVICE,
         'login_poll',
@@ -811,7 +976,7 @@ export class ConnectorSupervisor {
 
   async loginCancel(): Promise<ConnectorManagementState> {
     return this.exclusive(async () => {
-      const mesh = this.requireManagedMesh()
+      const mesh = await this.requireStandaloneManagedMesh()
       this.loginWatchAbort?.abort()
       this.loginWatchAbort = undefined
       await mesh.unary<Record<string, never>, { cancelled: boolean }>(
@@ -828,7 +993,7 @@ export class ConnectorSupervisor {
 
   async goOnline(mode?: 'encrypted' | 'normal'): Promise<ConnectorManagementState> {
     return this.exclusive(async () => {
-      const mesh = this.requireManagedMesh()
+      const mesh = await this.requireStandaloneManagedMesh()
       const next = await mesh.unary<{ mode?: 'encrypted' | 'normal' }, RawLocalAdminStatus>(
         LOCAL_ADMIN_SERVICE,
         'online',
@@ -843,7 +1008,7 @@ export class ConnectorSupervisor {
 
   async goOffline(): Promise<ConnectorManagementState> {
     return this.exclusive(async () => {
-      const mesh = this.requireManagedMesh()
+      const mesh = await this.requireStandaloneManagedMesh()
       const next = await mesh.unary<Record<string, never>, RawLocalAdminStatus>(
         LOCAL_ADMIN_SERVICE,
         'offline',
@@ -857,7 +1022,7 @@ export class ConnectorSupervisor {
 
   async logout(unbind?: boolean): Promise<ConnectorManagementState> {
     return this.exclusive(async () => {
-      const mesh = this.requireManagedMesh()
+      const mesh = await this.requireStandaloneManagedMesh()
       this.loginWatchAbort?.abort()
       this.loginWatchAbort = undefined
       await mesh.unary<{ unbind?: boolean }, { logged_out: boolean; unbound: boolean }>(
@@ -880,7 +1045,7 @@ export class ConnectorSupervisor {
     sasCode?: string,
   ): Promise<ConnectorManagementState> {
     return this.exclusive(async () => {
-      const mesh = this.requireManagedMesh()
+      const mesh = await this.requireStandaloneManagedMesh()
       await mesh.unary<{ pairing_id: string; decision: 'allow' | 'approve' | 'reject'; sas_code?: string }, unknown>(
         LOCAL_ADMIN_SERVICE,
         'resolve_pairing',
@@ -896,6 +1061,7 @@ export class ConnectorSupervisor {
     return {
       ownership: this.ownership,
       ...(this.delegatedKind ? { delegatedKind: this.delegatedKind } : {}),
+      ...(this.desktopState ? { desktop: { ...this.desktopState } } : {}),
       dataDir: this.dataDir,
       defaultServerUrl: this.defaultServerUrl,
       settings: { ...this.settings },
@@ -908,10 +1074,10 @@ export class ConnectorSupervisor {
 
   async close(): Promise<void> {
     this.closing = true
-    this.clearDelegatedWatch()
+    this.clearRoleWatch()
     this.generation++
     await this.exclusive(async () => {
-      this.clearDelegatedWatch()
+      this.clearRoleWatch()
       if (this.ownership === 'delegated') {
         this.watchAbort?.abort()
         this.watchAbort = undefined

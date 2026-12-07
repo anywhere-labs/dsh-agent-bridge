@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import type { ChildProcess, SpawnOptions } from 'node:child_process'
+import { spawn as spawnChild, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -7,6 +7,7 @@ import { createServer as createHttpServer } from 'node:http'
 import { createServer as createNetServer, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { appBundle, BACKGROUND_ARGUMENT, desktopLaunch, INSPECTOR_HIDE_FIRST_SHOW_SCRIPT, launchEnvironment, startDesktop,
   waitForDsh, waitWhileRunning, windowsPowerShell, windowsTasklist, withInspectArgument,
@@ -383,4 +384,115 @@ test('waitForDsh wakes immediately on endpoint directory writes, even when watch
   }, error => error instanceof NotYet, { timeoutMs: 5_000, intervalMs: 5_000, watchDir: deferredDir })
   assert.equal(res2, 'ok-deferred')
   assert.ok(Date.now() - t2 < 1_000, 'ancestor watch upgrades and wakes waitForDsh once watchDir is created')
+})
+
+test('startInspectorHidden keeps a standalone process alive across polling sleeps until inspector connects', async (t) => {
+  const inspector = await startFakeInspector({ ok: true })
+  await new Promise<void>(resolve => inspector.close().then(resolve))
+  // Re-create a fake inspector server only after reserving an ephemeral port and delaying bind().
+  const probePort = await new Promise<number>((resolve, reject) => {
+    const s = createNetServer()
+    s.once('error', reject)
+    s.listen(0, '127.0.0.1', () => {
+      const port = (s.address() as AddressInfo).port
+      s.close(() => resolve(port))
+    })
+  })
+
+  const delayedSockets = new Set<{ destroy: () => void }>()
+  const requests: Array<{ method?: string, params?: { expression?: string } }> = []
+  const delayedServer = createHttpServer((req, res) => {
+    if (req.url === '/json/list') {
+      res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' })
+      res.end(JSON.stringify([{ webSocketDebuggerUrl: `ws://127.0.0.1:${probePort}/devtools/page/main` }]))
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  delayedServer.on('upgrade', (req, socket) => {
+    delayedSockets.add(socket)
+    socket.once('close', () => delayedSockets.delete(socket))
+    const key = req.headers['sec-websocket-key'] ?? ''
+    const accept = createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64')
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`)
+    let buf: Buffer = Buffer.alloc(0)
+    socket.on('data', (chunk: Buffer) => {
+      buf = Buffer.concat([buf, chunk])
+      while (buf.length >= 2) {
+        const lenByte = buf[1]! & 0x7f
+        const masked = (buf[1]! & 0x80) !== 0
+        let len = lenByte
+        let offset = 2
+        if (lenByte === 126) {
+          if (buf.length < offset + 2) return
+          len = buf.readUInt16BE(offset)
+          offset += 2
+        } else if (lenByte === 127) {
+          if (buf.length < offset + 8) return
+          len = Number(buf.readBigUInt64BE(offset))
+          offset += 8
+        }
+        const maskLen = masked ? 4 : 0
+        if (buf.length < offset + maskLen + len) return
+        const payload = Buffer.from(buf.subarray(offset + maskLen, offset + maskLen + len))
+        if (masked) {
+          const mask = buf.subarray(offset, offset + 4)
+          for (let i = 0; i < payload.length; i++) payload[i] = payload[i]! ^ mask[i & 3]!
+        }
+        buf = buf.subarray(offset + maskLen + len)
+        const parsed = JSON.parse(payload.toString('utf8')) as { id: number, method?: string, params?: { expression?: string } }
+        requests.push(parsed)
+        socket.write(encodeUnmaskedWsText(JSON.stringify({ id: parsed.id, result: { result: { type: 'object', value: { ok: true } } } })))
+      }
+    })
+  })
+  t.after(() => {
+    for (const socket of delayedSockets) socket.destroy()
+    delayedServer.closeAllConnections?.()
+    return new Promise<void>(resolve => delayedServer.close(() => resolve()))
+  })
+
+  // Wait 120ms before listening so the child process encounters ECONNREFUSED and relies on its 40ms poll timer
+  // as the sole ref'd handle in its Node.js event loop.
+  const bindTimer = setTimeout(() => {
+    delayedServer.listen(probePort, '127.0.0.1')
+  }, 120)
+  t.after(() => clearTimeout(bindTimer))
+
+  const autostartUrl = pathToFileURL(join(process.cwd(), 'src/autostart.ts')).href
+  const script = `
+    import { EventEmitter } from 'node:events';
+    import { startDesktop } from ${JSON.stringify(autostartUrl)};
+    const fakeSpawn = () => {
+      const child = new EventEmitter();
+      child.unref = () => {};
+      queueMicrotask(() => child.emit('exit', 0, null));
+      return child;
+    };
+    const res = await startDesktop(
+      { name: 'DSH', command: 'open', args: ['-g', '/Applications/DeepSeek Harness.app'], waitForExit: true, inspectorHiddenStart: true },
+      { spawn: fakeSpawn, env: {}, inspectPort: async () => ${probePort}, inspectTimeoutMs: 3000 },
+    );
+    process.stdout.write(JSON.stringify({ notHidden: res.notHidden ?? null }) + '\\n');
+  `
+  const tsxImport = import.meta.resolve('tsx')
+  const child = spawnChild(process.execPath, ['--import', tsxImport, '--input-type=module', '-e', script], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  const stdoutChunks: Buffer[] = []
+  const stderrChunks: Buffer[] = []
+  child.stdout?.on('data', (chunk: Buffer) => stdoutChunks.push(chunk))
+  child.stderr?.on('data', (chunk: Buffer) => stderrChunks.push(chunk))
+  const exit = await new Promise<{ code: number | null, signal: NodeJS.Signals | null }>((resolve, reject) => {
+    child.once('error', reject)
+    child.once('close', (code, signal) => resolve({ code, signal }))
+  })
+  const stdout = Buffer.concat(stdoutChunks).toString('utf8').trim()
+  const stderr = Buffer.concat(stderrChunks).toString('utf8').trim()
+  assert.equal(exit.code, 0, `expected exit 0, got ${exit.code} (${exit.signal}); stderr=${stderr}`)
+  assert.equal(stdout, JSON.stringify({ notHidden: null }), `standalone process must wait for inspector patch; stderr=${stderr}`)
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0]?.method, 'Runtime.evaluate')
+  assert.equal(requests[0]?.params?.expression, INSPECTOR_HIDE_FIRST_SHOW_SCRIPT)
 })

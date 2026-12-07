@@ -4,11 +4,14 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { findRouterBinary, LocalRouter, Mesh, query, Router, service, z } from 'meshcall'
 import { generateApiKey } from '../../src/aap/local-router.js'
 import { writeConnectorSettings } from '../../src/connector-settings.js'
 import { ConnectorSupervisor } from '../../src/connector-supervisor.js'
+import type { DesktopDetection, DesktopLaunchTarget } from '../../src/desktop/detect.js'
+import { V3_DESKTOP_PROTOCOL } from '../../src/desktop/launch.js'
 import { processAlive } from '../../src/endpoint.js'
 
 const LOCAL_ADMIN_SERVICE = 'aa.v3.LocalAdmin'
@@ -304,6 +307,149 @@ test('ConnectorSupervisor automatically starts embedded Connector once an extern
     await runningServer.close({ drain: false }).catch(() => undefined)
     await serverMesh.close().catch(() => undefined)
     await router.close().catch(() => undefined)
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+async function untilCondition(predicate: () => boolean | Promise<boolean>, timeoutMs = 15_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await predicate()) return
+    await delay(50)
+  }
+  throw new Error(`Condition not met within ${timeoutMs}ms`)
+}
+
+test('ConnectorSupervisor immediately yields on startup when Desktop is detected even without local-admin.json, and opens Desktop on demand', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-conn-desktop-start-'))
+  const bridgeHome = join(dir, 'bridge')
+  const dataDir = join(dir, 'connector-v3')
+  await mkdir(bridgeHome, { recursive: true })
+  await mkdir(dataDir, { recursive: true })
+
+  const launched: Array<{ target: DesktopLaunchTarget; url: string }> = []
+  const desktopDetection: DesktopDetection = {
+    status: 'running',
+    message: 'Agents Anywhere 桌面端正在运行，已交由桌面端管理本机设备。',
+    executablePath: '/Applications/Agents Anywhere.app/Contents/MacOS/Agents Anywhere',
+    launchArgs: [],
+    packaged: true,
+    scheme: V3_DESKTOP_PROTOCOL,
+  }
+
+  const supervisor = new ConnectorSupervisor({
+    dataDir,
+    bridgeHome,
+    entryPath: fileURLToPath(new URL('../../lib/connector.js', import.meta.url)),
+    desktopPollMs: 0,
+    detectDesktop: async () => desktopDetection,
+    launchDesktop: async (target, url) => { launched.push({ target, url }) },
+  })
+
+  try {
+    const state = await supervisor.start()
+    assert.equal(state.ownership, 'delegated')
+    assert.equal(state.delegatedKind, 'desktop')
+    assert.equal(state.desktop?.status, 'running')
+    assert.equal(state.desktop?.canOpen, true)
+    assert.equal(existsSync(join(dataDir, 'local-admin.json')), false, 'must not spawn embedded connector')
+
+    const opened = await supervisor.openDesktop()
+    assert.equal(opened.url, `${V3_DESKTOP_PROTOCOL}://`)
+    assert.equal(launched.length, 1)
+    assert.equal(launched[0]?.target.executablePath, desktopDetection.executablePath)
+
+    await assert.rejects(() => supervisor.loginStart(), /managed by Agents Anywhere Desktop/u)
+  } finally {
+    await supervisor.close().catch(() => undefined)
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('ConnectorSupervisor automatically hands off running embedded Connector when Desktop starts, and recovers when Desktop exits', { timeout: 30_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-conn-desktop-handoff-'))
+  const bridgeHome = join(dir, 'bridge')
+  const dataDir = join(dir, 'connector-v3')
+  await mkdir(bridgeHome, { recursive: true })
+  await mkdir(dataDir, { recursive: true })
+
+  let desktopRunning = false
+  const supervisor = new ConnectorSupervisor({
+    dataDir,
+    bridgeHome,
+    entryPath: fileURLToPath(new URL('../../lib/connector.js', import.meta.url)),
+    desktopPollMs: 100,
+    detectDesktop: async () => desktopRunning
+      ? {
+          status: 'running',
+          message: 'Agents Anywhere 桌面端正在运行，已交由桌面端管理本机设备。',
+          executablePath: '/Applications/Agents Anywhere.app/Contents/MacOS/Agents Anywhere',
+          launchArgs: [],
+          packaged: true,
+          scheme: V3_DESKTOP_PROTOCOL,
+        }
+      : { status: 'absent', message: 'Agents Anywhere 桌面端未运行' },
+  })
+
+  try {
+    const started = await supervisor.start()
+    assert.equal(started.ownership, 'managed')
+    const firstPid = started.status!.pid
+    assert.equal(processAlive(firstPid), true)
+
+    // Desktop launches -> background role timer detects it and gracefully yields.
+    desktopRunning = true
+    await untilCondition(() => supervisor.snapshot().ownership === 'delegated')
+    const delegated = supervisor.snapshot()
+    assert.equal(delegated.delegatedKind, 'desktop')
+    assert.equal(delegated.desktop?.canOpen, true)
+    assert.equal(processAlive(firstPid), false, 'embedded Connector must exit cleanly on handoff')
+
+    // Desktop exits -> background role timer automatically recovers embedded Connector.
+    desktopRunning = false
+    await untilCondition(() => supervisor.snapshot().ownership === 'managed')
+    const recovered = supervisor.snapshot()
+    assert.equal(recovered.desktop?.status, 'absent')
+    assert.ok(recovered.status && recovered.status.pid > 0 && recovered.status.pid !== firstPid)
+    assert.equal(processAlive(recovered.status.pid), true)
+
+    await supervisor.close()
+    assert.equal(processAlive(recovered.status.pid), false)
+  } finally {
+    await supervisor.close().catch(() => undefined)
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('ConnectorSupervisor stops embedded Connector and surfaces error when Desktop detection fails', { timeout: 30_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-conn-desktop-err-'))
+  const bridgeHome = join(dir, 'bridge')
+  const dataDir = join(dir, 'connector-v3')
+  await mkdir(bridgeHome, { recursive: true })
+  await mkdir(dataDir, { recursive: true })
+
+  let detection: DesktopDetection = { status: 'absent', message: 'absent' }
+  const supervisor = new ConnectorSupervisor({
+    dataDir,
+    bridgeHome,
+    entryPath: fileURLToPath(new URL('../../lib/connector.js', import.meta.url)),
+    desktopPollMs: 0,
+    detectDesktop: async () => detection,
+  })
+
+  try {
+    const started = await supervisor.start()
+    assert.equal(started.ownership, 'managed')
+    const childPid = started.status!.pid
+
+    detection = { status: 'error', message: '无法确认 Agents Anywhere 桌面端是否正在运行' }
+    const errored = await supervisor.refresh()
+    assert.equal(errored.ownership, 'error')
+    assert.equal(errored.desktop?.status, 'error')
+    assert.match(errored.lastError ?? '', /无法确认/u)
+    assert.equal(processAlive(childPid), false)
+  } finally {
+    await supervisor.close().catch(() => undefined)
     await rm(dir, { recursive: true, force: true })
   }
 })

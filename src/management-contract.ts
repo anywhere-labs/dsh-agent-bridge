@@ -51,6 +51,11 @@ export interface ConnectorSettings {
 export const DEFAULT_CONNECTOR_SETTINGS: ConnectorSettings = { enabled: true, serverUrl: '' }
 export type ConnectorOwnership = 'disabled' | 'starting' | 'managed' | 'delegated' | 'conflict' | 'error'
 export type ConnectorDelegatedKind = 'desktop' | 'cli'
+export interface ConnectorDesktopState {
+  status: 'absent' | 'running' | 'error'
+  canOpen: boolean
+  message?: string
+}
 export interface ConnectorStatusSummary {
   pid: number
   hostMode: 'cli' | 'rpc'
@@ -87,6 +92,7 @@ export interface ConnectorPairingSummary {
 export interface ConnectorManagementState {
   ownership: ConnectorOwnership
   delegatedKind?: ConnectorDelegatedKind
+  desktop?: ConnectorDesktopState
   dataDir: string
   defaultServerUrl: string
   settings: ConnectorSettings

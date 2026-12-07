@@ -194,6 +194,8 @@ export function installManagement(ctx: Context, bridge: AcpBridge, home: string,
                 await requireConnector().setEnabled(body.enabled)
               } else if (body.action === 'connectorStart') {
                 await requireConnector().start()
+              } else if (body.action === 'connectorOpenDesktop') {
+                await requireConnector().openDesktop()
               } else if (body.action === 'connectorLoginStart') {
                 if (body.serverUrl !== undefined && typeof body.serverUrl !== 'string') throw new Error('Invalid server URL')
                 await requireConnector().loginStart(body.serverUrl)

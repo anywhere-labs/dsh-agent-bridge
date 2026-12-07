@@ -16,6 +16,7 @@ import type {
 } from '../management-contract.js'
 
 const LOGIN_POLL_INTERVAL_MS = 2_500
+const CONNECTOR_POLL_INTERVAL_MS = 4_000
 const AGENTS_ANYWHERE_URL = 'https://www.agents-anywhere.com'
 
 const HOME_LINKS = [
@@ -126,6 +127,33 @@ export function useConnectorController(
     }
   }, [connector, onState])
 
+  useEffect(() => {
+    if (!connector) return
+    let cancelled = false
+    const syncState = async () => {
+      if (cancelled || inFlight.current || disabled || Boolean(connector.pendingLogin)) return
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      try {
+        const next = await callManagement()
+        if (!cancelled && mounted.current) onState(next)
+      } catch { /* Silent background sync; manual actions surface errors. */ }
+    }
+    const timer = setInterval(() => { void syncState() }, CONNECTOR_POLL_INTERVAL_MS)
+    const onFocusOrVisible = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void syncState()
+      }
+    }
+    if (typeof window !== 'undefined') window.addEventListener('focus', onFocusOrVisible)
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onFocusOrVisible)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+      if (typeof window !== 'undefined') window.removeEventListener('focus', onFocusOrVisible)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onFocusOrVisible)
+    }
+  }, [Boolean(connector), Boolean(connector?.pendingLogin), disabled, onState])
+
   if (!connector) return undefined
 
   async function runAction(label: string, body?: object, onSuccess?: (next: ManagementState) => void) {
@@ -169,12 +197,20 @@ export function useConnectorController(
     ? 'error'
     : connector.ownership === 'starting' || Boolean(pending) || status?.connection === 'connecting' || busyAction !== null
       ? 'ongoing'
-      : status?.online
+      : status?.online || (connector.ownership === 'delegated' && connector.delegatedKind === 'desktop' && !status)
         ? 'done'
         : 'warning'
 
   const connectionText = !status
-    ? (connector.ownership === 'starting' ? t('正在启动…', 'Starting…') : connector.ownership === 'conflict' ? t('进程冲突', 'Conflict') : t('未运行', 'Stopped'))
+    ? (connector.ownership === 'starting'
+      ? t('正在启动…', 'Starting…')
+      : connector.ownership === 'conflict'
+        ? t('进程冲突', 'Conflict')
+        : connector.ownership === 'delegated' && connector.delegatedKind === 'desktop'
+          ? t('由桌面端管理', 'Managed by Desktop')
+          : connector.ownership === 'delegated'
+            ? t('由外部进程管理', 'Managed externally')
+            : t('未运行', 'Stopped'))
     : pending
       ? t('等待授权登录…', 'Waiting for sign-in…')
       : status.needsEnrollmentChoice
@@ -245,7 +281,7 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
     const subtitle = status?.loggedIn
       ? [userText, status.deviceName, modeText].filter(Boolean).join(' · ')
       : (connector.delegatedKind === 'desktop'
-        ? t('已交由 Agents Anywhere 桌面端接管远程接入', 'Handled by Agents Anywhere Desktop')
+        ? t('Agents Anywhere 桌面端正在运行，远程连接已自动交由桌面端管理。', 'Agents Anywhere Desktop is running; remote access is managed by Desktop.')
         : t('已交由外部 aa-connector 进程接管', 'Handled by external aa-connector process'))
     return (
       <>
@@ -278,7 +314,12 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
                 disabled={busy}
                 onClick={() => { void ctrl.runAction('refresh') }}
               />
-              {status?.loggedIn && (
+              {connector.delegatedKind === 'desktop' && connector.desktop?.canOpen ? (
+                <Button variant="primary" size="sm" disabled={busy}
+                  onClick={() => { void ctrl.runAction('openDesktop', { action: 'connectorOpenDesktop' }) }}>
+                  {busyAction === 'openDesktop' ? t('正在打开…', 'Opening…') : t('打开 Agents Anywhere', 'Open Agents Anywhere')}
+                </Button>
+              ) : status?.loggedIn && (
                 <Button variant="primary" size="sm" icon={<IconGlobeOutlineRegular size={14} />} disabled={busy}
                   onClick={() => openExternal(webAppUrl)}>
                   {t('打开 Web', 'Open Web')}
@@ -456,11 +497,13 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
     )
   }
 
-  const fallbackDesc = connector.ownership === 'disabled'
-    ? t('开启后将在插件内运行 Agents Anywhere Connector，供手机和 Web 端远程连接。', 'Enable to run Agents Anywhere Connector for remote access from mobile or Web.')
-    : connector.ownership === 'conflict'
-      ? t('检测到本机 Connector 锁文件被占用或冲突，请检查运行进程后刷新。', 'Another Connector lock conflict was detected. Check running processes and refresh.')
-      : t('正在准备远程接入进程，可刷新状态或手动启动。', 'Preparing the remote Connector runtime.')
+  const fallbackDesc = connector.desktop?.status === 'error'
+    ? (connector.desktop.message || t('无法确认 Agents Anywhere 桌面端是否正在运行，请检查进程查询权限后重试。', 'Unable to verify whether Agents Anywhere Desktop is running. Check process permissions and retry.'))
+    : connector.ownership === 'disabled'
+      ? t('开启后将在插件内运行 Agents Anywhere Connector，供手机和 Web 端远程连接。', 'Enable to run Agents Anywhere Connector for remote access from mobile or Web.')
+      : connector.ownership === 'conflict'
+        ? t('检测到本机 Connector 锁文件被占用或冲突，请检查运行进程后刷新。', 'Another Connector lock conflict was detected. Check running processes and refresh.')
+        : t('正在准备远程接入进程，可刷新状态或手动启动。', 'Preparing the remote Connector runtime.')
   return (
     <>
       <div className="aaBridgeHeroCard">
@@ -480,13 +523,18 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
               disabled={busy}
               onClick={() => { void ctrl.runAction('refresh') }}
             />
-            {connector.ownership === 'disabled' && !connector.settings.enabled && (
+            {connector.desktop?.status === 'error' ? (
+              <Button variant="outline" size="sm" disabled={busy}
+                onClick={() => { void ctrl.runAction('refresh') }}>
+                {busyAction === 'refresh' ? t('检查中…', 'Checking…') : t('重新检查', 'Check again')}
+              </Button>
+            ) : connector.ownership === 'disabled' && !connector.settings.enabled && (
               <Button variant="primary" size="sm" disabled={busy}
                 onClick={() => { void ctrl.runAction('toggle', { action: 'connectorToggle', enabled: true }) }}>
                 {t('开启远程接入', 'Enable')}
               </Button>
             )}
-            {connector.ownership !== 'conflict' && connector.settings.enabled && (
+            {connector.desktop?.status !== 'error' && connector.ownership !== 'conflict' && connector.settings.enabled && (
               <Button variant="primary" size="sm" disabled={busy}
                 onClick={() => { void ctrl.runAction('start', { action: 'connectorStart' }) }}>
                 {busyAction === 'start' ? t('启动中…', 'Starting…') : t('启动 Connector', 'Start')}
