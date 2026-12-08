@@ -10,6 +10,8 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { CopyActionButton, ToggleRow } from './controls.js'
 import type { ConnectorController } from './connector-section.js'
+import { tCount } from './i18n.js'
+import { usePanelI18n } from './i18n-context.js'
 import { callManagement, managementErrorText } from './management-client.js'
 import { detail, field } from './official-styles.js'
 import type {
@@ -57,7 +59,6 @@ function AgentModelPolicySection({
   catalog,
   busyAction,
   disabled,
-  t,
   onAction,
 }: {
   agent: ConnectorAgentSummary
@@ -65,9 +66,9 @@ function AgentModelPolicySection({
   catalog: OrchesAgentCatalogSummary | undefined
   busyAction: string | null
   disabled: boolean
-  t: (chinese: string, english: string) => string
   onAction: (key: string, body: Record<string, unknown>) => Promise<void>
 }) {
+  const { t } = usePanelI18n()
   const baseline = normalizePolicy(savedPolicy)
   const [draft, setDraft] = useState<OrchesAgentModelPolicy>(() => baseline)
   const savedKey = JSON.stringify(baseline)
@@ -122,7 +123,7 @@ function AgentModelPolicySection({
   return (
     <div className="aaBridgePolicySection">
       <div className="aaBridgePolicyHeader">
-        <span className="aaBridgePolicyHeading">{t('模型选择', 'Model Selection')}</span>
+        <span className="aaBridgePolicyHeading">{t('orches.policy.heading')}</span>
         <Button
           variant="outline"
           size="sm"
@@ -136,7 +137,7 @@ function AgentModelPolicySection({
             })
           }}
         >
-          {isInspecting ? t('加载中…', 'Loading…') : t('刷新模型', 'Refresh models')}
+          {isInspecting ? t('orches.policy.inspecting') : t('orches.policy.refreshModels')}
         </Button>
       </div>
 
@@ -144,14 +145,14 @@ function AgentModelPolicySection({
 
       <div className="aaBridgePolicyRow">
         <div className="aaBridgePolicyCopy">
-          <span className="aaBridgePolicyTitle">{t('默认模型', 'Default model')}</span>
+          <span className="aaBridgePolicyTitle">{t('orches.policy.defaultModel')}</span>
           <span className="aaBridgePolicyHint">
-            {t('主会话未指定模型时使用此项。', 'Used when the main conversation does not specify a model.')}
+            {t('orches.policy.defaultModelHint')}
           </span>
         </div>
         <select
           className="aaBridgeSelect"
-          aria-label={t('默认模型', 'Default model')}
+          aria-label={t('orches.policy.defaultModel')}
           value={draft.defaultModel ?? ''}
           disabled={disabled || isSaving}
           onChange={(e) => {
@@ -164,8 +165,8 @@ function AgentModelPolicySection({
         >
           <option value="">
             {catalog?.currentModel
-              ? t(`跟随 Agent 默认 (${catalog.currentModel})`, `Follow agent default (${catalog.currentModel})`)
-              : t('跟随 Agent 默认', 'Follow agent default')}
+              ? t('orches.policy.followDefaultWithValue', { value: catalog.currentModel })
+              : t('orches.policy.followDefault')}
           </option>
           {modelOptions.map(opt => (
             <option key={opt.id} value={opt.id}>{opt.label}</option>
@@ -176,14 +177,14 @@ function AgentModelPolicySection({
       {effortOptions.length > 0 && (
         <div className="aaBridgePolicyRow">
           <div className="aaBridgePolicyCopy">
-            <span className="aaBridgePolicyTitle">{t('默认思考程度', 'Default reasoning effort')}</span>
+            <span className="aaBridgePolicyTitle">{t('orches.policy.defaultEffort')}</span>
             <span className="aaBridgePolicyHint">
-              {t('主会话未指定思考程度时使用此项。', 'Used when the main conversation does not specify a reasoning effort.')}
+              {t('orches.policy.defaultEffortHint')}
             </span>
           </div>
           <select
             className="aaBridgeSelect"
-            aria-label={t('默认思考程度', 'Default reasoning effort')}
+            aria-label={t('orches.policy.defaultEffort')}
             value={draft.defaultReasoningEffort ?? ''}
             disabled={disabled || isSaving}
             onChange={(e) => {
@@ -196,8 +197,8 @@ function AgentModelPolicySection({
           >
             <option value="">
               {catalog?.currentEffort
-                ? t(`跟随 Agent 默认 (${catalog.currentEffort})`, `Follow agent default (${catalog.currentEffort})`)
-                : t('跟随 Agent 默认', 'Follow agent default')}
+                ? t('orches.policy.followDefaultWithValue', { value: catalog.currentEffort })
+                : t('orches.policy.followDefault')}
             </option>
             {effortOptions.map(opt => (
               <option key={opt.value} value={opt.value}>{opt.label}</option>
@@ -208,16 +209,13 @@ function AgentModelPolicySection({
 
       <div className="aaBridgePolicyRow">
         <div className="aaBridgePolicyCopy">
-          <span className="aaBridgePolicyTitle">{t('允许主会话选择模型与思考程度', 'Allow main session to choose model and effort')}</span>
+          <span className="aaBridgePolicyTitle">{t('orches.policy.allowSelection')}</span>
           <span className="aaBridgePolicyHint">
-            {t(
-              '开启后，主会话可从下方授权模型中，为委派给此 Agent 的任务选择模型和思考程度。保存后立即对新任务生效。',
-              'When enabled, the main conversation can choose a model and reasoning effort from the authorized list below. Applies immediately to new delegations after saving.',
-            )}
+            {t('orches.policy.allowSelectionHint')}
           </span>
         </div>
         <Switch
-          label={t('允许主会话选择模型与思考程度', 'Allow main session to choose model and effort')}
+          label={t('orches.policy.allowSelection')}
           checked={draft.allowModelSelection}
           disabled={disabled || isSaving}
           onChange={(checked) => {
@@ -230,7 +228,7 @@ function AgentModelPolicySection({
         <div className="aaBridgeChecklistWrap">
           <div className="aaBridgeChecklistTop">
             <span className="aaBridgeChecklistLabel">
-              {t('主会话可选择的模型', 'Models available to main session')}
+              {t('orches.policy.allowedModels')}
             </span>
             {modelOptions.length > 0 && (
               <div className="aaBridgeChecklistShortcuts">
@@ -240,7 +238,7 @@ function AgentModelPolicySection({
                   disabled={disabled || isSaving}
                   onClick={() => setDraft(prev => ({ ...prev, allowedModels: modelOptions.map(m => m.id) }))}
                 >
-                  {t('全选', 'Select all')}
+                  {t('orches.policy.selectAll')}
                 </button>
                 <button
                   type="button"
@@ -248,7 +246,7 @@ function AgentModelPolicySection({
                   disabled={disabled || isSaving}
                   onClick={() => setDraft(prev => ({ ...prev, allowedModels: [] }))}
                 >
-                  {t('清空', 'Clear')}
+                  {t('orches.policy.clear')}
                 </button>
               </div>
             )}
@@ -258,8 +256,8 @@ function AgentModelPolicySection({
             {modelOptions.length === 0 ? (
               <span className="aaBridgePolicyHint">
                 {isInspecting
-                  ? t('正在读取该 Agent 支持的模型列表…', 'Discovering models exposed by this agent…')
-                  : t('暂未发现可选模型；点击右上角「刷新模型」获取。', 'No models discovered yet; click Refresh models above.')}
+                  ? t('orches.policy.discovering')
+                  : t('orches.policy.noModels')}
               </span>
             ) : (
               modelOptions.map(opt => (
@@ -280,7 +278,7 @@ function AgentModelPolicySection({
 
       {missingAllowedModels && (
         <p className="aaBridgePolicyValidation">
-          {t('保存前请至少选择一个模型。', 'Select at least one model before saving.')}
+          {t('orches.policy.validationEmpty')}
         </p>
       )}
 
@@ -297,7 +295,7 @@ function AgentModelPolicySection({
             })
           }}
         >
-          {isSaving ? t('保存中…', 'Saving…') : t('保存', 'Save')}
+          {isSaving ? t('common.saving') : t('common.save')}
         </Button>
         {isDirty && (
           <Button
@@ -306,7 +304,7 @@ function AgentModelPolicySection({
             disabled={disabled || isSaving}
             onClick={() => setDraft(normalizePolicy(savedPolicy))}
           >
-            {t('重置', 'Reset')}
+            {t('common.reset')}
           </Button>
         )}
       </div>
@@ -319,7 +317,6 @@ export function OrchesTab({
   connector,
   connectorCtrl,
   launcher,
-  language,
   disabled,
   onState,
 }: {
@@ -327,12 +324,10 @@ export function OrchesTab({
   connector: ConnectorManagementState | undefined
   connectorCtrl: ConnectorController | undefined
   launcher: string
-  language: string
   disabled: boolean
   onState: (state: ManagementState) => void
 }) {
-  const zh = language.startsWith('zh')
-  const t = (chinese: string, english: string) => zh ? chinese : english
+  const { t, language } = usePanelI18n()
   const [busyAction, setBusyAction] = useState<'toggle' | 'clear' | string | null>(null)
   const [error, setError] = useState('')
   const [expandedAgents, setExpandedAgents] = useState<Record<string, boolean>>({})
@@ -392,14 +387,8 @@ export function OrchesTab({
       <div className="aaBridgeOrchesToolbar">
         <p className="aaBridgeOrchesSummary">
           {ownership === 'managed' || ownership === 'delegated'
-            ? t(
-                `本机已发现 ${installedCount} 个 Agent（${readyCount} 个已启用），支持 Orches 子 Agent 协同与 ACP 客户端连接。`,
-                `Detected ${installedCount} local agents (${readyCount} enabled) for Orches orchestration and ACP access.`,
-              )
-            : t(
-                'Connector 未激活，请在「连接」页登录或等待 Agents Anywhere Connector 就绪。',
-                'Connector is inactive. Sign in on the Connections tab or wait for Connector to become ready.',
-              )}
+            ? t('orches.summaryActive', { installedCount, readyCount })
+            : t('orches.summaryInactive')}
         </p>
         {connectorCtrl && (ownership === 'managed' || ownership === 'delegated') && (
           <Button
@@ -409,22 +398,19 @@ export function OrchesTab({
             disabled={disabled || connectorBusy}
             onClick={() => { void connectorCtrl.runAction('refreshAgents', { action: 'connectorRefreshAgents' }) }}
           >
-            {isRescanning ? t('扫描中…', 'Rescanning…') : t('重新扫描', 'Rescan')}
+            {isRescanning ? t('orches.rescanning') : t('orches.rescan')}
           </Button>
         )}
       </div>
 
       <ToggleRow
-        label={t('启用 Orches 多 Agent 协同', 'Enable Orches multi-agent orchestration')}
+        label={t('orches.enableLabel')}
         badge={
           orchesEnabled
-            ? t(`${readyCount} 个可用`, `${readyCount} ready`)
-            : t('已停用', 'Disabled')
+            ? t('orches.readyBadge', { readyCount })
+            : t('orches.disabledBadge')
         }
-        description={t(
-          '在 DSH 内以原生子 Agent 形态协同其他本机 Agent，支持实时流式查看、原生工具卡片与审批冒泡；同时可通过下方 ACP 命令接入支持 ACP 协议的外部客户端。',
-          'Orchestrate other local agents inside DSH as native subagents with live output, tool cards, and approval bubbling, or connect external ACP clients via the commands below.',
-        )}
+        description={t('orches.enableDesc')}
         checked={orchesEnabled}
         disabled={disabled || busyAction !== null}
         onChange={checked => { void runOrchesAction('toggle', { action: 'orchesToggle', enabled: checked }) }}
@@ -433,19 +419,19 @@ export function OrchesTab({
       {error && <p className={detail.reason}>{error}</p>}
 
       {(ownership === 'managed' || ownership === 'delegated') && otherAgents.length > 0 ? (
-        <div className="aaBridgeAccordionList" role="region" aria-label={t('本机 Agent 列表', 'Local agents list')}>
+        <div className="aaBridgeAccordionList" role="region" aria-label={t('orches.agentsRegion')}>
           {installedAgents.map((agent: ConnectorAgentSummary) => {
             const expanded = Boolean(expandedAgents[agent.agentId])
             const dot = agentDotState(agent)
             const statusLabel = !agent.installed && agent.kind === 'builtin'
-              ? t('未安装', 'Not installed')
+              ? t('orches.agent.notInstalled')
               : agent.status === 'running'
-                ? t('运行中', 'Running')
+                ? t('orches.agent.running')
                 : agent.status === 'starting'
-                  ? t('启动中', 'Starting')
+                  ? t('orches.agent.starting')
                   : agent.status === 'error'
-                    ? t('异常', 'Error')
-                    : t('未启用', 'Disabled')
+                    ? t('orches.agent.error')
+                    : t('orches.agent.disabled')
             const versionText = formatVersion(agent.version)
             const canToggle = ownership === 'managed' && (agent.installed || agent.kind === 'custom' || agent.enabled)
             const hasEndpoints = agent.installed || agent.enabled
@@ -475,7 +461,7 @@ export function OrchesTab({
                           </>
                         )}
                         <span>·</span>
-                        <span>{t('AAP / ACP', 'AAP / ACP')}</span>
+                        <span>{t('orches.agent.protocols')}</span>
                       </div>
                     </div>
                   </button>
@@ -483,7 +469,7 @@ export function OrchesTab({
                   <div className="aaBridgeAccordionRight">
                     {canToggle && connectorCtrl && (
                       <Switch
-                        label={t(`启用 ${agent.name}`, `Enable ${agent.name}`)}
+                        label={t('orches.agent.enableLabel', { name: agent.name })}
                         checked={agent.enabled}
                         disabled={disabled || connectorBusy}
                         onChange={checked => {
@@ -498,7 +484,9 @@ export function OrchesTab({
                     <button
                       type="button"
                       className="aaBridgeAccordionChevronBtn"
-                      aria-label={expanded ? t(`收起 ${agent.name} 详情`, `Collapse ${agent.name}`) : t(`展开 ${agent.name} 详情`, `Expand ${agent.name}`)}
+                      aria-label={expanded
+                        ? t('orches.agent.collapse', { name: agent.name })
+                        : t('orches.agent.expand', { name: agent.name })}
                       aria-expanded={expanded}
                       data-open={expanded ? '' : undefined}
                       onClick={() => toggleExpand(agent)}
@@ -516,16 +504,13 @@ export function OrchesTab({
                           <div className="aaBridgeAccordionSubCopy">
                             <code className="aaBridgeAccordionSubCode">{route}</code>
                             <span className="aaBridgeAccordionSubHint">
-                              {t(
-                                'Orches 协作路由 · 可在主会话中将任务委派给此 Agent',
-                                'Orches route · Delegate tasks to this agent from DSH conversations',
-                              )}
+                              {t('orches.agent.routeHint')}
                             </span>
                           </div>
                           <CopyActionButton
                             text={route}
-                            label={t('复制路由', 'Copy route')}
-                            copiedLabel={t('已复制', 'Copied')}
+                            label={t('orches.agent.copyRoute')}
+                            copiedLabel={t('common.copied')}
                           />
                         </div>
 
@@ -533,16 +518,13 @@ export function OrchesTab({
                           <div className="aaBridgeAccordionSubCopy">
                             <code className="aaBridgeAccordionSubCode">{acpCommand}</code>
                             <span className="aaBridgeAccordionSubHint">
-                              {t(
-                                'ACP 客户端命令 · 在外部 ACP 客户端中填入此命令，通过 Connector 连接此 Agent',
-                                'ACP client command · Configure in external ACP clients to connect via Connector',
-                              )}
+                              {t('orches.agent.acpHint')}
                             </span>
                           </div>
                           <CopyActionButton
                             text={acpCommand}
-                            label={t('复制 ACP 命令', 'Copy ACP')}
-                            copiedLabel={t('已复制', 'Copied')}
+                            label={t('orches.agent.copyAcp')}
+                            copiedLabel={t('common.copied')}
                           />
                         </div>
 
@@ -552,17 +534,13 @@ export function OrchesTab({
                           catalog={orches?.agentCatalogs?.[agent.agentId]}
                           busyAction={busyAction}
                           disabled={disabled}
-                          t={t}
                           onAction={runOrchesAction}
                         />
                       </>
                     ) : (
                       <div className="aaBridgeAccordionSubRow">
                         <span className="aaBridgeAccordionSubHint">
-                          {t(
-                            '本机暂未检测到该 Agent；安装后点击右上角「重新扫描」即可识别并启用。',
-                            'Not detected locally yet; install it and click Rescan above to enable.',
-                          )}
+                          {t('orches.agent.notDetectedHint')}
                         </span>
                       </div>
                     )}
@@ -588,13 +566,10 @@ export function OrchesTab({
                   onClick={() => setUninstalledOpen(current => !current)}
                 >
                   <div className="aaBridgeAccordionCopy">
-                    <div className="aaBridgeAccordionTitle">{t('未安装', 'Not installed')}</div>
+                    <div className="aaBridgeAccordionTitle">{t('orches.agent.notInstalled')}</div>
                     <div className="aaBridgeAccordionMeta">
                       <span>
-                        {t(
-                          `${uninstalledAgents.length} 个 Agent · 安装后点击右上角「重新扫描」即可启用`,
-                          `${uninstalledAgents.length} agents · Install and click Rescan to enable`,
-                        )}
+                        {tCount(t, uninstalledAgents.length, 'orches.uninstalledSummary.one', 'orches.uninstalledSummary.other')}
                       </span>
                     </div>
                   </div>
@@ -604,7 +579,7 @@ export function OrchesTab({
                   <button
                     type="button"
                     className="aaBridgeAccordionChevronBtn"
-                    aria-label={uninstalledOpen ? t('收起未安装 Agent', 'Collapse uninstalled agents') : t('展开未安装 Agent', 'Expand uninstalled agents')}
+                    aria-label={uninstalledOpen ? t('orches.collapseUninstalled') : t('orches.expandUninstalled')}
                     aria-expanded={uninstalledOpen}
                     data-open={uninstalledOpen ? '' : undefined}
                     onClick={() => setUninstalledOpen(current => !current)}
@@ -622,11 +597,11 @@ export function OrchesTab({
                         <span className="aaBridgeAccordionSubTitle">{agent.name}</span>
                         <div className="aaBridgeAccordionMeta">
                           <StateDot state="warning" />
-                          <span>{t('未安装', 'Not installed')}</span>
+                          <span>{t('orches.agent.notInstalled')}</span>
                           <span>·</span>
                           <code className="aaBridgeAccordionAgentId">{agent.agentId}</code>
                           <span>·</span>
-                          <span>{t('AAP / ACP', 'AAP / ACP')}</span>
+                          <span>{t('orches.agent.protocols')}</span>
                         </div>
                         {agent.lastError && <p className={detail.reason}>{agent.lastError}</p>}
                       </div>
@@ -640,24 +615,18 @@ export function OrchesTab({
       ) : (
         <div className="aaBridgeCard">
           <div className="aaBridgeRowCopy">
-            <span className="aaBridgeName">{t('暂无本机 Agent', 'No local agents found')}</span>
+            <span className="aaBridgeName">{t('orches.emptyTitle')}</span>
             <span className="aaBridgeSecondary">
               {ownership === 'managed' || ownership === 'delegated'
-                ? t(
-                    '安装外部 Agent CLI 后，点击右上角「重新扫描」即可在列表中看到它们。',
-                    'Install supported local agent CLIs and click Rescan above.',
-                  )
-                : t(
-                    '完成 Connector 授权后，即可在此统一管理本机发现的所有 Agent。',
-                    'Sign in to Connector to discover and manage local agents here.',
-                  )}
+                ? t('orches.emptyRescanDesc')
+                : t('orches.emptySignInDesc')}
             </span>
           </div>
         </div>
       )}
 
       <DisclosureRow
-        title={t('会话绑定（持久化上下文）', 'Session bindings (persistent context)')}
+        title={t('orches.bindingsTitle')}
         icon={<IconChevronDownOutlineRegular />}
         previewChevron={false}
         open={bindingsOpen}
@@ -665,7 +634,7 @@ export function OrchesTab({
         expandOnRowClick
         collapsedContent={
           <span className="aaBridgeDisclosureSummary">
-            {t(`${bindings.length} 条绑定`, `${bindings.length} bindings`)}
+            {tCount(t, bindings.length, 'orches.bindingsCount.one', 'orches.bindingsCount.other')}
           </span>
         }
         onToggle={() => setBindingsOpen(current => !current)}
@@ -680,16 +649,13 @@ export function OrchesTab({
                 disabled={disabled || busyAction !== null}
                 onClick={() => { void runOrchesAction('clear', { action: 'orchesClearBindings' }) }}
               >
-                {busyAction === 'clear' ? t('清空中…', 'Clearing…') : t('清空全部绑定', 'Clear all')}
+                {busyAction === 'clear' ? t('orches.clearingBindings') : t('orches.clearBindings')}
               </Button>
             </div>
           )}
-          <p className={field.hint}>{t(
-            '每个 DSH 子 Agent 会话（或工具委派会话）都会持久绑定对应的外部 Connector 会话，重启插件后仍可继续多轮追问。',
-            'Each DSH child session (or delegated task) stays mapped to its external Connector session across restarts for multi-turn follow-ups.',
-          )}</p>
+          <p className={field.hint}>{t('orches.bindingsHint')}</p>
           {bindings.length === 0 ? (
-            <p className={field.hint}>{t('尚无会话绑定。通过 connector/<agentId> 发起协作后会自动记录。', 'No bindings yet. Delegating to connector/<agentId> records one automatically.')}</p>
+            <p className={field.hint}>{t('orches.bindingsEmpty')}</p>
           ) : (
             bindings.map(binding => (
               <div key={binding.dshSessionId} className={field.field}>
@@ -721,7 +687,7 @@ export function OrchesTab({
                       })
                     }}
                   >
-                    {t('解除绑定', 'Unbind')}
+                    {t('orches.unbind')}
                   </Button>
                 </div>
                 <p className={field.hint}>

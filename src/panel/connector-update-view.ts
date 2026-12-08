@@ -2,6 +2,7 @@
  * Pure presentation helpers for Connector update check feedback and version labels.
  */
 import type { ConnectorUpdateState } from '../management-contract.js'
+import { resolvePanelTranslator, type PanelTranslate } from './i18n.js'
 
 export type ConnectorUpdateDotState = 'done' | 'ongoing' | 'warning' | 'error'
 export type ConnectorUpdateDetailTone = 'warning' | 'error'
@@ -36,20 +37,22 @@ export function formatConnectorUpdateFeedback(
     readonly checking: boolean
     readonly checkError?: string | undefined
     readonly language: string
+    readonly t?: PanelTranslate | undefined
   },
 ): ConnectorUpdateFeedback | undefined {
-  const zh = options.language.startsWith('zh')
+  const t = resolvePanelTranslator(options.t ?? options.language)
+  const zh = t('language') === 'zh'
   if (options.checking) {
     return {
       dotState: 'ongoing',
-      label: zh ? '检查中…' : 'Checking…',
-      title: zh ? '正在检查内置 Connector 更新…' : 'Checking for Connector updates…',
+      label: t('common.checking'),
+      title: t('connector.update.checkingTitle'),
     }
   }
   if (options.checkError) {
     return {
       dotState: 'error',
-      label: zh ? '检查失败' : 'Check failed',
+      label: t('connector.update.checkFailed'),
       title: options.checkError,
       detail: options.checkError,
       detailTone: 'error',
@@ -63,16 +66,16 @@ export function formatConnectorUpdateFeedback(
     case 'updated':
       return {
         dotState: 'done',
-        label: zh ? '已更新' : 'Updated',
-        title: zh
-          ? `已热更新至 ${versionText}${checkedTime ? `（${checkedTime}）` : ''}`
-          : `Updated to ${versionText}${checkedTime ? ` (${checkedTime})` : ''}`,
+        label: t('connector.update.updated'),
+        title: checkedTime
+          ? t('connector.update.updatedTitleWithTime', { version: versionText, time: checkedTime })
+          : t('connector.update.updatedTitle', { version: versionText }),
       }
     case 'up-to-date': {
       if (update.lastMessage) {
         return {
           dotState: 'warning',
-          label: zh ? '已跳过新版' : 'Update skipped',
+          label: t('connector.update.skipped'),
           title: checkedTime ? `${update.lastMessage} (${checkedTime})` : update.lastMessage,
           detail: update.lastMessage,
           detailTone: 'warning',
@@ -80,29 +83,29 @@ export function formatConnectorUpdateFeedback(
       }
       return {
         dotState: 'done',
-        label: zh ? '已是最新' : 'Up to date',
-        title: zh
-          ? `已是最新版本${checkedTime ? `（${checkedTime} 检查）` : ''}`
-          : `Up to date${checkedTime ? ` (checked ${checkedTime})` : ''}`,
+        label: t('connector.update.upToDate'),
+        title: checkedTime
+          ? t('connector.update.upToDateTitleWithTime', { time: checkedTime })
+          : t('connector.update.upToDateTitle'),
       }
     }
     case 'incompatible': {
-      const detail = zh
-        ? `需升级插件${update.lastMessage ? `：${update.lastMessage}` : ''}`
-        : `Plugin update required${update.lastMessage ? `: ${update.lastMessage}` : ''}`
+      const detail = update.lastMessage
+        ? t('connector.update.incompatibleWithMessage', { message: update.lastMessage })
+        : t('connector.update.incompatible')
       return {
         dotState: 'warning',
-        label: zh ? '发现新版' : 'Update available',
+        label: t('connector.update.available'),
         title: checkedTime ? `${detail} (${checkedTime})` : detail,
         detail,
         detailTone: 'warning',
       }
     }
     case 'error': {
-      const detail = update.lastMessage || (zh ? '无法获取更新清单' : 'Could not fetch update manifest')
+      const detail = update.lastMessage || t('connector.update.fetchError')
       return {
         dotState: 'error',
-        label: zh ? '检查失败' : 'Check failed',
+        label: t('connector.update.checkFailed'),
         title: checkedTime ? `${detail} (${checkedTime})` : detail,
         detail,
         detailTone: 'error',
@@ -112,7 +115,7 @@ export function formatConnectorUpdateFeedback(
       if (update.lastMessage) {
         return {
           dotState: 'warning',
-          label: zh ? '更新提示' : 'Update notice',
+          label: t('connector.update.notice'),
           title: update.lastMessage,
           detail: update.lastMessage,
           detailTone: 'warning',

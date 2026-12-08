@@ -22,6 +22,8 @@ import {
   SettingsGroup, ToggleRow,
 } from './controls.js'
 import { LogSourceTabs, LogsSection, type LogViewMode } from './logs-section.js'
+import { CHECK_LABEL_KEYS, createPanelTranslator, tCount, type PanelTranslate } from './i18n.js'
+import { PanelI18nProvider, usePanelI18n } from './i18n-context.js'
 import { callManagement, ManagementError, managementErrorText, readManagementWhenReady } from './management-client.js'
 import { OrchesTab } from './orches-tab.js'
 import { cua, detail, field } from './official-styles.js'
@@ -31,17 +33,11 @@ import {
   type StartupSettings,
 } from '../management-contract.js'
 
-type Translate = (zh: string, en: string) => string
 type Action = 'check' | 'save' | 'saveRouter' | 'repair' | 'preference' | 'application' | 'detectApplications' | 'removeApplication'
 type BridgeTab = 'connections' | 'autostart' | 'settings' | 'logs' | 'orches'
 export type PanelFrame = 'section' | 'page' | 'view'
 
 const applicationIcons = { next: nextIcon, beta: betaIcon, official: officialIcon, other: undefined }
-
-const CHECK_LABELS: Record<string, string> = {
-  Launcher: '启动脚本', Plugin: '插件文件', Runtime: '运行环境',
-  'Startup settings': '启动设置', 'Router settings': '监听端口设置', 'Connector settings': 'Connector 设置',
-}
 
 function validPortInput(text: string): { valid: boolean; port: number } {
   const trimmed = text.trim()
@@ -132,13 +128,25 @@ function mergeManagementActionState(
   }
 }
 
-export function Panel({ language, frame = 'section', placement }: {
+export function Panel({ t, language, frame = 'section', placement }: {
+  t?: PanelTranslate
   language: string
   frame?: PanelFrame
   placement?: BridgePlacement
 }) {
-  const zh = language.startsWith('zh')
-  const t: Translate = (chinese, english) => zh ? chinese : english
+  const translate = t ?? createPanelTranslator(language)
+  return (
+    <PanelI18nProvider t={translate} language={language}>
+      <PanelContent frame={frame} placement={placement} />
+    </PanelI18nProvider>
+  )
+}
+
+function PanelContent({ frame, placement }: {
+  frame: PanelFrame
+  placement?: BridgePlacement | undefined
+}) {
+  const { t, language } = usePanelI18n()
   const navId = useId()
 
   const [state, setState] = useState<ManagementState>()
@@ -235,7 +243,7 @@ export function Panel({ language, frame = 'section', placement }: {
     })
   }, [])
 
-  const connectorCtrl = useConnectorController(state?.connector, language, applyConnectorState)
+  const connectorCtrl = useConnectorController(state?.connector, applyConnectorState)
   const appCount = state?.applications?.length ?? 0
   const autoStartActive = pendingEnabled ?? state?.settings.enabled ?? false
 
@@ -326,12 +334,12 @@ export function Panel({ language, frame = 'section', placement }: {
   const headerTag = !connections
     ? undefined
     : connections.ready && state?.checks.every(check => check.ok)
-      ? { tone: 'success' as const, label: t('已就绪', 'Ready') }
-      : { tone: 'warning' as const, label: t('需注意', 'Attention') }
+      ? { tone: 'success' as const, label: t('common.ready') }
+      : { tone: 'warning' as const, label: t('common.attention') }
 
   const header = frame !== 'view' && (
     <header className="aaBridgeHeader" data-window-drag={frame === 'page' ? '' : undefined}>
-      {frame === 'page' ? <h1>Agent Bridge</h1> : <h2>Agent Bridge</h2>}
+      {frame === 'page' ? <h1>{t('title')}</h1> : <h2>{t('title')}</h2>}
       {state && <Tag className="aaBridgeStatusTag" tone="neutral">{`v${state.bridgeVersion}`}</Tag>}
       {headerTag && <Tag className="aaBridgeStatusTag" tone={headerTag.tone}>{headerTag.label}</Tag>}
     </header>
@@ -348,20 +356,22 @@ export function Panel({ language, frame = 'section', placement }: {
               <p className="aaBridgeError" role="alert">{managementErrorText(error, language)}</p>
               <div className="aaBridgeActions">
                 <Button variant="primary" size="sm" disabled={busy.has('check')} onClick={() => { void act('check') }}>
-                  {t('重试', 'Retry')}
+                  {t('common.retry')}
                 </Button>
               </div>
             </>
           ) : (
-            <p className="aaBridgeSecondary" role="status">{t('正在读取…', 'Loading…')}</p>
+            <p className="aaBridgeSecondary" role="status">{t('common.loading')}</p>
           )}
         </div>
       </div>
     )
   }
 
-  const checkLabel = (label: string) => zh ? CHECK_LABELS[label] ?? label : label
-  const count = (value: number, unit: string, noun: string) => zh ? `${value} 个${unit}` : `${value} ${noun}${value === 1 ? '' : 's'}`
+  const checkLabel = (label: string) => {
+    const key = CHECK_LABEL_KEYS[label]
+    return key ? t(key) : label
+  }
   const timeoutValid = Number.isInteger(draft.timeoutSeconds) && draft.timeoutSeconds >= 1 && draft.timeoutSeconds <= 600
   const parsedRouterPort = validPortInput(routerPortText)
   const routerDamaged = state.checks.some(check => check.label === 'Router settings' && !check.ok)
@@ -393,8 +403,8 @@ export function Panel({ language, frame = 'section', placement }: {
   const aapSummary = state.aap
     ? [
       `v${state.aap.protocolVersion}`,
-      aapPort ? t(`端口 ${aapPort}`, `Port ${aapPort}`) : null,
-      connections.aap ? `${count(connections.aap.activeWatchers, '订阅', 'watcher')} · ${count(connections.aap.trackedSessions, '会话', 'session')}` : null,
+      aapPort ? t('connections.aapPort', { port: aapPort }) : null,
+      connections.aap ? `${tCount(t, connections.aap.activeWatchers, 'count.watchers.one', 'count.watchers.other')} · ${tCount(t, connections.aap.trackedSessions, 'count.sessions.one', 'count.sessions.other')}` : null,
     ].filter(Boolean).join(' · ')
     : ''
 
@@ -412,11 +422,11 @@ export function Panel({ language, frame = 'section', placement }: {
     panelId: `${navId}-${value}-panel`,
   })
   const tabs: [SegmentedTab<BridgeTab>, ...SegmentedTab<BridgeTab>[]] = [
-    tabItem('connections', t('连接', 'Connections')),
-    tabItem('autostart', t('自启', 'Auto-start')),
-    tabItem('settings', t('设置', 'Settings')),
-    tabItem('logs', t('日志', 'Logs')),
-    tabItem('orches', 'Orches'),
+    tabItem('connections', t('tabs.connections')),
+    tabItem('autostart', t('tabs.autostart')),
+    tabItem('settings', t('tabs.settings')),
+    tabItem('logs', t('tabs.logs')),
+    tabItem('orches', t('tabs.orches')),
   ]
   const tab: BridgeTab = tabs.some(item => item.value === selectedTab) ? selectedTab : 'connections'
 
@@ -424,19 +434,19 @@ export function Panel({ language, frame = 'section', placement }: {
     <div className="aaBridgePage" data-agent-bridge="" data-frame={frame}>
       {header}
       <div className="aaBridgeSection">
-        {connectorCtrl && <ConnectorHeroCard ctrl={connectorCtrl} language={language} />}
-        {connectorCtrl && <ConnectorPairingsCard ctrl={connectorCtrl} language={language} />}
+        {connectorCtrl && <ConnectorHeroCard ctrl={connectorCtrl} />}
+        {connectorCtrl && <ConnectorPairingsCard ctrl={connectorCtrl} />}
 
         <div className="aaBridgeTabsBar">
           <SegmentedTabs
             className="aaBridgeTabs"
-            label={t('功能分区', 'Bridge sections')}
+            label={t('tabs.navLabel')}
             value={tab}
             items={tabs}
             onChange={setSelectedTab}
           />
           {tab === 'logs' && (
-            <LogSourceTabs language={language} view={logView} onChange={setLogView} />
+            <LogSourceTabs view={logView} onChange={setLogView} />
           )}
         </div>
 
@@ -444,34 +454,34 @@ export function Panel({ language, frame = 'section', placement }: {
           {liveStatus !== 'live' && (
             <p className="aaBridgeNotice" role="status">
               <span>{liveStatus === 'connecting'
-                ? t('正在连接实时状态流…', 'Connecting to live status updates…')
-                : t('实时更新已中断，正在重连；当前显示上次状态。', 'Live updates interrupted. Reconnecting; showing last snapshot.')}</span>
+                ? t('connections.liveConnecting')
+                : t('connections.liveReconnecting')}</span>
             </p>
           )}
           {refreshError && <p className="aaBridgeError" role="alert">{refreshError}</p>}
           {state.aap?.portFallbackReason && (
             <p className="aaBridgeNotice" role="status">
-              <span>{t(
-                `配置的端口 ${state.aap.requestedPort ?? ''} 不可用（${state.aap.portFallbackReason}），已自动改用当前端口。`,
-                `Configured port ${state.aap.requestedPort ?? ''} was unavailable (${state.aap.portFallbackReason}); fell back to the active port.`,
-              )}</span>
+              <span>{t('connections.portFallback', {
+                port: state.aap.requestedPort ?? '',
+                reason: state.aap.portFallbackReason,
+              })}</span>
             </p>
           )}
 
-          {connectorCtrl && <ConnectorSettingsGroup ctrl={connectorCtrl} language={language} />}
+          {connectorCtrl && <ConnectorSettingsGroup ctrl={connectorCtrl} />}
 
-          <SettingsGroup title={t('本地服务', 'Local service')}>
+          <SettingsGroup title={t('connections.localService')}>
             <ControlRow
-              label={t('运行状态', 'Service status')}
-              badge={`${count(connections.connections, '连接', 'connection')} · ${count(connections.sessions, '会话', 'session')}`}
-              description={t('DSH ACP 与原生 AAP v0.1 协议网关状态', 'Local DSH ACP & native AAP v0.1 bridge status')}
+              label={t('connections.serviceStatus')}
+              badge={`${tCount(t, connections.connections, 'count.connections.one', 'count.connections.other')} · ${tCount(t, connections.sessions, 'count.sessions.one', 'count.sessions.other')}`}
+              description={t('connections.localServiceDesc')}
             >
               <span className="aaBridgeStatusInline">
                 <StateDot state={connections.ready ? 'done' : 'error'} />
-                <span>{connections.ready ? t('已就绪', 'Ready') : t('未就绪', 'Not ready')}</span>
+                <span>{connections.ready ? t('common.ready') : t('common.notReady')}</span>
               </span>
               <RefreshIconButton
-                label={t('刷新连接状态', 'Refresh connections')}
+                label={t('connections.refresh')}
                 spinning={refreshing}
                 disabled={refreshing}
                 onClick={() => { void refreshConnections() }}
@@ -479,33 +489,33 @@ export function Panel({ language, frame = 'section', placement }: {
             </ControlRow>
 
             <ControlRow
-              label={t('连接命令', 'Connection command')}
+              label={t('connections.commandLabel')}
               description={<code className="aaBridgeCode aaBridgeCommandCode">{state.launcher}</code>}
             >
-              <CopyActionButton text={state.launcher} label={t('复制命令', 'Copy')} copiedLabel={t('已复制', 'Copied')} />
+              <CopyActionButton text={state.launcher} label={t('connections.copyCommand')} copiedLabel={t('common.copied')} />
             </ControlRow>
 
             {state.aap && (
               <ExpandableRow
-                label={t('AAP 协议端点', 'AAP endpoints')}
-                description={t('查看实例标识、本地 MeshCall 路由与 stdio 命令', 'Inspect instance ID, local MeshCall endpoints, and stdio command')}
+                label={t('connections.aapEndpoints')}
+                description={t('connections.aapEndpointsDesc')}
                 summary={aapSummary}
                 open={aapDetailsOpen}
                 onToggle={() => setAapDetailsOpen(current => !current)}
-                expandLabel={t('展开 AAP 协议端点', 'Expand AAP endpoints')}
-                collapseLabel={t('收起 AAP 协议端点', 'Collapse AAP endpoints')}
+                expandLabel={t('connections.aapExpand')}
+                collapseLabel={t('connections.aapCollapse')}
               >
-                <FactRow label={t('实例 ID', 'Instance ID')} value={state.aap.instanceId} />
-                <FactRow label={t('MeshCall 服务', 'MeshCall services')} value={state.aap.services.join(', ')} />
-                <FactRow label={t('MeshCall Router', 'MeshCall Router')} value={state.aap.routerUrl} />
-                <FactRow label={t('MeshCall HTTP', 'MeshCall HTTP')} value={state.aap.httpUrl} />
+                <FactRow label={t('connections.instanceId')} value={state.aap.instanceId} />
+                <FactRow label={t('connections.meshcallServices')} value={state.aap.services.join(', ')} />
+                <FactRow label={t('connections.meshcallRouter')} value={state.aap.routerUrl} />
+                <FactRow label={t('connections.meshcallHttp')} value={state.aap.httpUrl} />
                 <div className="aaBridgeFactRow aaBridgeFactCommandRow">
                   <div className="aaBridgeFactCommandCopy">
-                    <span className="aaBridgeFactLabel">{t('AAP stdio 命令', 'AAP stdio command')}</span>
+                    <span className="aaBridgeFactLabel">{t('connections.aapStdioCommand')}</span>
                     <code className="aaBridgeCode aaBridgeCommandCode">{state.aap.stdioCommand}</code>
                   </div>
                   <div className="aaBridgeControlEnd">
-                    <CopyActionButton text={state.aap.stdioCommand} label={t('复制 AAP 命令', 'Copy AAP')} copiedLabel={t('已复制', 'Copied')} />
+                    <CopyActionButton text={state.aap.stdioCommand} label={t('connections.copyAap')} copiedLabel={t('common.copied')} />
                   </div>
                 </div>
               </ExpandableRow>
@@ -513,27 +523,24 @@ export function Panel({ language, frame = 'section', placement }: {
           </SettingsGroup>
 
           {state.aap && (
-            <SettingsGroup title={t('网络与端口', 'Network & port')}>
+            <SettingsGroup title={t('connections.networkPort')}>
               <div className="aaBridgeFormCardBody">
                 <SettingsForm
                   state={{ available: true, writable: true, dirty: routerDirty, invalid: savingRouter || !parsedRouterPort.valid, saving: savingRouter, failed: routerSaveError !== '' }}
-                  labels={{ unavailable: '', readOnly: '', saveFailed: routerSaveError, save: t('保存', 'Save'), saving: t('保存中…', 'Saving…') }}
+                  labels={{ unavailable: '', readOnly: '', saveFailed: routerSaveError, save: t('common.save'), saving: t('common.saving') }}
                   onSave={() => { void act('saveRouter') }}
                   onDiscard={() => {}}
                 >
                   <SettingsValueField
                     id="agent-bridge-router-port"
-                    label={t('监听端口', 'Listen port')}
+                    label={t('connections.listenPort')}
                     numeric
-                    hint={t(
-                      '0 或留空为自动分配，1024–65535 为固定端口；下次重启插件或 DSH 后生效，端口占用时自动回退随机端口',
-                      '0 or blank for automatic, 1024–65535 for a fixed port; takes effect on restart and falls back automatically if busy',
-                    )}
+                    hint={t('connections.listenPortHint')}
                     text={routerPortText}
                     invalid={!parsedRouterPort.valid}
-                    invalidLabel={t('请输入 0 或 1024–65535 之间的整数', 'Enter 0 or a whole number from 1024 to 65535')}
+                    invalidLabel={t('connections.listenPortInvalid')}
                     overridden={Boolean(state.routerPortOverridden)}
-                    overriddenLabel={t('已由环境变量或插件配置覆盖', 'Overridden by env var or plugin config')}
+                    overriddenLabel={t('connections.overridden')}
                     resetLabel=""
                     onReset={() => {}}
                     disabled={savingRouter}
@@ -547,15 +554,15 @@ export function Panel({ language, frame = 'section', placement }: {
 
         <div className="aaBridgeTabPanel" role="tabpanel" id={`${navId}-autostart-panel`} aria-labelledby={`${navId}-autostart`} hidden={tab !== 'autostart'}>
           <SettingsGroup
-            title={t('自动启动', 'Auto-start')}
+            title={t('autostart.enableLabel').includes('DSH') ? t('tabs.autostart') : t('tabs.autostart')}
             bare
             footer={preferenceError ? <p className={detail.reason} role="alert">{preferenceError}</p> : undefined}
           >
             <div className="aaBridgeExpandCard" data-open={autoStartEnabled || settingsDamaged ? '' : undefined}>
               <div className="aaBridgeSubsetHead">
                 <ToggleRow
-                  label={t('自动启动 DSH', 'Automatically start DSH')}
-                  description={t('客户端连接时，若 DSH 未运行则自动启动。', 'Start DSH when a client connects if it is not running.')}
+                  label={t('autostart.enableLabel')}
+                  description={t('autostart.enableDesc')}
                   checked={autoStartEnabled}
                   disabled={savingPreference || removingApplication}
                   onChange={enabled => { void act('preference', { ...state.settings, enabled }) }}
@@ -569,9 +576,9 @@ export function Panel({ language, frame = 'section', placement }: {
                       <div className="aaBridgeAppGrid aaBridgeSubsetAppGrid" data-managing={managingApps ? '' : undefined}>
                         <div className="aaBridgeSubsetSubHead">
                           <span className={field.labelGroup}>
-                            <span className={field.label}>{t('启动配置', 'Startup configurations')}</span>
+                            <span className={field.label}>{t('autostart.configsLabel')}</span>
                             {applications.length > 0 && (
-                              <Tag tone="neutral" className="aaBridgeStatusTag">{count(applications.length, '配置', 'config')}</Tag>
+                              <Tag tone="neutral" className="aaBridgeStatusTag">{tCount(t, applications.length, 'count.configs.one', 'count.configs.other')}</Tag>
                             )}
                           </span>
                           <Button
@@ -581,7 +588,7 @@ export function Panel({ language, frame = 'section', placement }: {
                             disabled={detectingApplications || removingApplication}
                             onClick={() => { void act('detectApplications') }}
                           >
-                            {detectingApplications ? t('检测中…', 'Checking…') : t('检测', 'Check')}
+                            {detectingApplications ? t('autostart.checking') : t('autostart.check')}
                           </Button>
                           <Button
                             variant={managingApps ? 'primary' : 'outline'}
@@ -590,9 +597,9 @@ export function Panel({ language, frame = 'section', placement }: {
                             onClick={() => setManagingApps(current => !current)}
                           >
                             <span className="aaBridgeStableLabel">
-                              <span>{managingApps ? t('完成', 'Done') : t('管理', 'Manage')}</span>
-                              <span className="aaBridgeStableLabelReserve" aria-hidden="true">{t('管理', 'Manage')}</span>
-                              <span className="aaBridgeStableLabelReserve" aria-hidden="true">{t('完成', 'Done')}</span>
+                              <span>{managingApps ? t('autostart.done') : t('autostart.manage')}</span>
+                              <span className="aaBridgeStableLabelReserve" aria-hidden="true">{t('autostart.manage')}</span>
+                              <span className="aaBridgeStableLabelReserve" aria-hidden="true">{t('autostart.done')}</span>
                             </span>
                           </Button>
                         </div>
@@ -610,14 +617,14 @@ export function Panel({ language, frame = 'section', placement }: {
                                 <span className="aaBridgeAppCopy">
                                   <span className="aaBridgeAppTitleRow">
                                     <span className={field.label}>{display.title}</span>
-                                    {isCurrent && <Tag tone="info" className={detail.statusTag}>{t('当前', 'Current')}</Tag>}
+                                    {isCurrent && <Tag tone="info" className={detail.statusTag}>{t('autostart.currentTag')}</Tag>}
                                     {check && (!check.ok
-                                      ? <Tag tone="danger" className={detail.statusTag}>{t('不可用', 'Unavailable')}</Tag>
-                                      : <Tag tone="success" className={detail.statusTag}>{check.running ? t('运行中', 'Running') : t('可用', 'Available')}</Tag>)}
+                                      ? <Tag tone="danger" className={detail.statusTag}>{t('autostart.unavailableTag')}</Tag>
+                                      : <Tag tone="success" className={detail.statusTag}>{check.running ? t('autostart.runningTag') : t('autostart.availableTag')}</Tag>)}
                                   </span>
                                   {display.disambiguator && <span className={detail.subjectSpec}>{display.disambiguator}</span>}
                                   {check && !check.ok && check.issues.length > 0 && (
-                                    <span className={detail.reason}>{check.issues.map(issue => formatApplicationIssue(issue, language)).join(zh ? '；' : '; ')}</span>
+                                    <span className={detail.reason}>{check.issues.map(issue => formatApplicationIssue(issue, language)).join(t('autostart.issueJoiner'))}</span>
                                   )}
                                 </span>
                               </span>
@@ -629,22 +636,22 @@ export function Panel({ language, frame = 'section', placement }: {
                                   className={detail.danger}
                                   icon={<IconTrashOutlineRegular size={13} />}
                                   disabled={removingApplication || detectingApplications || isCurrent}
-                                  title={isCurrent ? t('无法移除当前运行中的应用', 'Cannot remove the currently running application') : t('移除此启动配置', 'Remove this startup configuration')}
+                                  title={isCurrent ? t('autostart.cannotRemoveRunning') : t('autostart.removeConfigTitle')}
                                   onClick={() => { void act('removeApplication', undefined, app.id) }}
                                 >
-                                  {removingId === app.id ? t('移除中…', 'Removing…') : t('移除', 'Remove')}
+                                  {removingId === app.id ? t('autostart.removing') : t('autostart.remove')}
                                 </Button>
                               ) : (
-                                <CopyActionButton key="copy" text={`--app ${app.id}`} label={t('复制参数', 'Copy args')} copiedLabel={t('已复制', 'Copied')} />
+                                <CopyActionButton key="copy" text={`--app ${app.id}`} label={t('autostart.copyArgs')} copiedLabel={t('common.copied')} />
                               )}
                               <Switch
                                 className="aaBridgeAppDefault"
                                 label={isDefault
-                                  ? t(`${display.title}（默认启动配置）`, `${display.title} (default startup configuration)`)
-                                  : t(`将 ${display.title} 设为默认启动配置`, `Set ${display.title} as default startup configuration`)}
+                                  ? t('autostart.appDefaultActiveLabel', { title: display.title })
+                                  : t('autostart.appDefaultSetLabel', { title: display.title })}
                                 title={isDefault
-                                  ? t('当前默认启动配置', 'Current default startup configuration')
-                                  : t('设为默认启动配置', 'Set as default startup configuration')}
+                                  ? t('autostart.appDefaultActiveTitle')
+                                  : t('autostart.appDefaultSetTitle')}
                                 checked={isDefault}
                                 disabled={savingApplication || removingApplication}
                                 onChange={next => {
@@ -661,8 +668,8 @@ export function Panel({ language, frame = 'section', placement }: {
                       {applications.length === 0 && (
                         <div className="aaBridgeExpandCardRow">
                           <div className="aaBridgeExpandCardRowCopy">
-                            <span className={field.label}>{t('默认应用', 'Default application')}</span>
-                            <span className={field.hint}>{t('暂无可用应用，请先手动启动 DSH。', 'No application detected yet. Start DSH manually first.')}</span>
+                            <span className={field.label}>{t('autostart.defaultApp')}</span>
+                            <span className={field.hint}>{t('autostart.defaultAppEmpty')}</span>
                           </div>
                         </div>
                       )}
@@ -672,10 +679,10 @@ export function Panel({ language, frame = 'section', placement }: {
                           {detectionSummary && <p className={detectionSummary.ok ? detail.status : detail.reason} role="status">{detectionSummary.text}</p>}
                           {applicationError && <p className={detail.reason} role="alert">{applicationError}</p>}
                           {!launchable && (
-                            <p className={detail.reason} role="status">{t('暂无可用的启动配置，请先手动启动 DSH。', 'No startup configuration is available. Start DSH manually.')}</p>
+                            <p className={detail.reason} role="status">{t('autostart.noConfigAvailable')}</p>
                           )}
                           {showPlatformWindowHint && (
-                            <p className={field.hint}>{t('当前平台启动时可能打开窗口。', 'Startup may open a window on this platform.')}</p>
+                            <p className={field.hint}>{t('autostart.windowPlatformHint')}</p>
                           )}
                         </div>
                       )}
@@ -685,18 +692,18 @@ export function Panel({ language, frame = 'section', placement }: {
                   <div className="aaBridgeSubsetFormRow">
                     <SettingsForm
                       state={{ available: true, writable: true, dirty, invalid: saving || !timeoutValid || (draft.enabled && !launchable), saving, failed: saveError !== '' }}
-                      labels={{ unavailable: '', readOnly: '', saveFailed: saveError, save: t('保存', 'Save'), saving: t('保存中…', 'Saving…') }}
+                      labels={{ unavailable: '', readOnly: '', saveFailed: saveError, save: t('common.save'), saving: t('common.saving') }}
                       onSave={() => { void act('save') }}
                       onDiscard={() => {}}
                     >
                       <SettingsValueField
                         id="agent-bridge-start-timeout"
-                        label={t('启动等待时间（秒）', 'Startup timeout (seconds)')}
+                        label={t('autostart.timeoutLabel')}
                         numeric
-                        hint={t('1–600，默认 90', '1–600, 90 by default')}
+                        hint={t('autostart.timeoutHint')}
                         text={Number.isNaN(draft.timeoutSeconds) ? '' : String(draft.timeoutSeconds)}
                         invalid={!timeoutValid}
-                        invalidLabel={t('请输入 1–600 之间的整数', 'Enter a whole number from 1 to 600')}
+                        invalidLabel={t('autostart.timeoutInvalid')}
                         overridden={false}
                         overriddenLabel=""
                         resetLabel=""
@@ -715,26 +722,28 @@ export function Panel({ language, frame = 'section', placement }: {
         <div className="aaBridgeTabPanel" role="tabpanel" id={`${navId}-settings-panel`} aria-labelledby={`${navId}-settings`} hidden={tab !== 'settings'}>
           {Boolean(error) && <p className="aaBridgeError" role="alert">{managementErrorText(error, language)}</p>}
 
-          {placement !== undefined && <PlacementSection placement={placement} t={t} />}
+          {placement !== undefined && <PlacementSection placement={placement} />}
 
           <SettingsGroup
-            title={t('诊断与环境', 'Diagnostics')}
-            badge={`${passedChecks}/${state.checks.length} ${t('项通过', 'passed')}`}
+            title={t('diagnostics.title')}
+            badge={t('diagnostics.passedSummary', { passed: passedChecks, total: state.checks.length })}
             bare
           >
             <ExpandableCard
-              label={t('本地运行环境', 'Local runtime environment')}
+              label={t('diagnostics.runtimeTitle')}
               description={healthy
-                ? t('所有本地运行环境、启动脚本与配置均正常。', 'All local runtime, launcher, and configuration checks passed.')
-                : (failedChecks[0] ? `${checkLabel(failedChecks[0].label)}${zh ? '：' : ': '}${failedChecks[0].detail}` : t('ACP / AAP 服务尚未就绪。', 'Service is not ready.'))}
+                ? t('diagnostics.allPassed')
+                : (failedChecks[0]
+                  ? t('diagnostics.failedPrefix', { label: checkLabel(failedChecks[0].label), detail: failedChecks[0].detail })
+                  : t('diagnostics.notReady'))}
               actions={(
                 <>
                   <span className="aaBridgeStatusInline">
                     <StateDot state={healthy ? 'done' : 'error'} />
-                    <span>{healthy ? t('正常', 'OK') : t('异常', 'Needs attention')}</span>
+                    <span>{healthy ? t('common.ok') : t('diagnostics.needsAttention')}</span>
                   </span>
                   <RefreshIconButton
-                    label={t('重新检查', 'Check again')}
+                    label={t('common.checkAgain')}
                     spinning={checkingDiagnostics}
                     disabled={checkingDiagnostics || repairingLauncher}
                     onClick={() => { void act('check') }}
@@ -742,7 +751,7 @@ export function Panel({ language, frame = 'section', placement }: {
                   {failedChecks.some(check => check.label === 'Launcher') && (
                     <Button variant="primary" size="sm" disabled={repairingLauncher || checkingDiagnostics || !connections.ready}
                       onClick={() => { void act('repair') }}>
-                      {repairingLauncher ? t('修复中…', 'Repairing…') : t('修复启动脚本', 'Repair launcher')}
+                      {repairingLauncher ? t('diagnostics.repairing') : t('diagnostics.repairLauncher')}
                     </Button>
                   )}
                   <CopyActionButton
@@ -750,25 +759,25 @@ export function Panel({ language, frame = 'section', placement }: {
                       ...state, live: connections, ready: connections.ready,
                       connections: connections.connections, sessions: connections.sessions,
                     }, null, 2)}
-                    label={t('复制诊断', 'Copy')}
-                    copiedLabel={t('已复制', 'Copied')}
+                    label={t('diagnostics.copy')}
+                    copiedLabel={t('common.copied')}
                   />
                   {!healthy && (
                     <Button variant="outline" size="sm" onClick={() => setSelectedTab('logs')}>
-                      {t('查看日志', 'View logs')}
+                      {t('diagnostics.viewLogs')}
                     </Button>
                   )}
                 </>
               )}
               open={showDiagnostics}
               onToggle={() => setDiagnosticsOpen(!showDiagnostics)}
-              expandLabel={t('展开诊断详情', 'Expand diagnostic details')}
-              collapseLabel={t('收起诊断详情', 'Collapse diagnostic details')}
+              expandLabel={t('diagnostics.expandDetails')}
+              collapseLabel={t('diagnostics.collapseDetails')}
             >
               {settingsDamaged && (
                 <div className="aaBridgeExpandCardRow">
                   <p className={detail.reason}>
-                    {t('请在「自启 → 启动等待时间」中点击「保存」。', 'Click Save under Auto-start → Startup timeout to save the configuration again.')}
+                    {t('diagnostics.repairSettingsHint')}
                   </p>
                 </div>
               )}
@@ -780,34 +789,34 @@ export function Panel({ language, frame = 'section', placement }: {
                   </div>
                   <span className={detail.rowState}>
                     <StateDot state={check.ok ? 'done' : 'error'} />
-                    {check.ok ? t('正常', 'OK') : t('异常', 'Failed')}
+                    {check.ok ? t('common.ok') : t('diagnostics.checkFailed')}
                   </span>
                 </div>
               ))}
               {state.lastStart && (
                 <div className="aaBridgeExpandCardRow">
                   <div className="aaBridgeExpandCardRowCopy">
-                    <span className={field.label}>{t('最近一次启动', 'Last start')}</span>
+                    <span className={field.label}>{t('diagnostics.lastStart')}</span>
                     <span className={field.hint}>{new Date(state.lastStart.at).toLocaleString(language)}</span>
                     <span className={detail.subjectMeta}>{state.lastStart.message}</span>
                   </div>
                   <span className={detail.rowState}>
                     <StateDot state={state.lastStart.ok ? 'done' : 'error'} />
-                    {state.lastStart.ok ? t('成功', 'Succeeded') : t('失败', 'Failed')}
+                    {state.lastStart.ok ? t('diagnostics.lastStartSucceeded') : t('common.failed')}
                   </span>
                 </div>
               )}
               <div className="aaBridgeExpandCardFooter">
-                <p className={field.hint}>{t('复制诊断信息含本机路径、客户端信息和会话标题。', 'Diagnostics JSON includes local paths, client information, and session titles.')}</p>
+                <p className={field.hint}>{t('diagnostics.privacyHint')}</p>
               </div>
             </ExpandableCard>
           </SettingsGroup>
 
-          {connectorCtrl && <ConnectorResourcesGroup language={language} />}
+          {connectorCtrl && <ConnectorResourcesGroup />}
         </div>
 
         <div className="aaBridgeTabPanel" role="tabpanel" id={`${navId}-logs-panel`} aria-labelledby={`${navId}-logs`} hidden={tab !== 'logs'}>
-          <LogsSection language={language} active={tab === 'logs'} view={logView} onViewChange={setLogView} />
+          <LogsSection active={tab === 'logs'} view={logView} onViewChange={setLogView} />
         </div>
 
         <div className="aaBridgeTabPanel" role="tabpanel" id={`${navId}-orches-panel`} aria-labelledby={`${navId}-orches`} hidden={tab !== 'orches'}>
@@ -816,7 +825,6 @@ export function Panel({ language, frame = 'section', placement }: {
             connector={state.connector}
             connectorCtrl={connectorCtrl}
             launcher={state.launcher}
-            language={language}
             disabled={busy.size > 0}
             onState={next => { setState(next) }}
           />
@@ -826,7 +834,8 @@ export function Panel({ language, frame = 'section', placement }: {
   )
 }
 
-function PlacementSection({ placement, t }: { placement: BridgePlacement; t: Translate }) {
+function PlacementSection({ placement }: { placement: BridgePlacement }) {
+  const { t } = usePanelI18n()
   const value = useSyncExternalStore(placement.subscribe, placement.getSnapshot, placement.getSnapshot)
   const [pending, setPending] = useState<Partial<PlacementSettings>>({})
   const [saveError, setSaveError] = useState('')
@@ -856,23 +865,23 @@ function PlacementSection({ placement, t }: { placement: BridgePlacement; t: Tra
 
   return (
     <SettingsGroup
-      title={t('显示', 'Display')}
+      title={t('tabs.display')}
       footer={saveError ? <p className={detail.reason} role="alert">{saveError}</p> : undefined}
     >
       {!value ? (
-        <p className="aaBridgeCardEmpty" role="status">{t('正在读取…', 'Loading…')}</p>
+        <p className="aaBridgeCardEmpty" role="status">{t('common.loading')}</p>
       ) : (
         <>
           <ToggleRow
-            label={t('在左侧边栏显示', 'Show in the left sidebar')}
-            description={t('左侧边栏加一个 Agent Bridge 入口，点开直接进入这个页面。', 'Adds an Agent Bridge entry to the left sidebar that opens this page.')}
+            label={t('display.sidebarLabel')}
+            description={t('display.sidebarDesc')}
             checked={pending.sidebar ?? value.sidebar}
             disabled={pending.sidebar !== undefined}
             onChange={next => { void update('sidebar', next) }}
           />
           <ToggleRow
-            label={t('在会话区显示', 'Show in conversations')}
-            description={t('会话的视图标签里加一个 Agent Bridge，不离开会话就能查看与管理连接。', 'Adds an Agent Bridge tab beside each conversation to manage connections without leaving it.')}
+            label={t('display.conversationLabel')}
+            description={t('display.conversationDesc')}
             checked={pending.conversation ?? value.conversation}
             disabled={pending.conversation !== undefined}
             onChange={next => { void update('conversation', next) }}

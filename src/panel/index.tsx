@@ -6,22 +6,17 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import { registerBridgeEntries } from './entries.js'
 import { BRIDGE_PACKAGE_NAME } from './entry-registry.js'
+import { PANEL_LOCALE_DICTS } from './i18n.js'
+import type {} from './i18n-context.js'
 import { createBridgePlacement } from './placement.js'
 import { installBridgePanelStyles } from './styles.js'
-
-declare module '@deepseek-ai/dsh-client-ui-slots' {
-  interface LocaleNamespaceMap { 'agent-bridge': 'title' | 'language' }
-}
 
 const PLACEMENT_RETRY_MS = [300, 600, 1200, 2000, 5000] as const
 
 export const inject = ['slots', 'locale']
 
 export function apply(ctx: Context): void {
-  ctx.effect(() => ctx.locale.register('agent-bridge', {
-    zh: { title: 'Agent Bridge', language: 'zh' },
-    en: { title: 'Agent Bridge', language: 'en' },
-  }), 'agent bridge labels')
+  ctx.effect(() => ctx.locale.register('agent-bridge', PANEL_LOCALE_DICTS), 'agent bridge labels')
   ctx.effect(installBridgePanelStyles, 'agent bridge panel styles')
 
   const t = ctx.locale.bind('agent-bridge')

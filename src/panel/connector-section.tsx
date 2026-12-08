@@ -13,6 +13,7 @@ import {
   ControlRow, CopyActionButton, ExpandableRow, ExternalLink, FactRow, RefreshIconButton,
   SettingsGroup, ToggleRow,
 } from './controls.js'
+import { usePanelI18n } from './i18n-context.js'
 import { callManagement, managementErrorText } from './management-client.js'
 import { detail } from './official-styles.js'
 import type {
@@ -24,10 +25,10 @@ const CONNECTOR_POLL_INTERVAL_MS = 4_000
 const AGENTS_ANYWHERE_URL = 'https://www.agents-anywhere.com'
 
 const HOME_LINKS = [
-  { zh: '下载桌面端', en: 'Download Desktop', url: AGENTS_ANYWHERE_URL, icon: 'download' as const },
-  { zh: '内测交流群', en: 'Beta Community', url: 'https://github.com/anywhere-labs/Agents-Anywhere#%E4%BA%A4%E6%B5%81%E4%B8%8E%E5%8F%8D%E9%A6%88', icon: 'link' as const },
-  { zh: 'AAP 协议', en: 'AAP Protocol', url: 'https://github.com/anywhere-labs/anywhere-agent-protocol', icon: 'link' as const },
-  { zh: 'GitHub', en: 'GitHub', url: 'https://github.com/anywhere-labs/Agents-Anywhere', icon: 'link' as const },
+  { key: 'connector.linkDownload' as const, url: AGENTS_ANYWHERE_URL, icon: 'download' as const },
+  { key: 'connector.linkCommunity' as const, url: 'https://github.com/anywhere-labs/Agents-Anywhere#%E4%BA%A4%E6%B5%81%E4%B8%8E%E5%8F%8D%E9%A6%88', icon: 'link' as const },
+  { key: 'connector.linkAapProtocol' as const, url: 'https://github.com/anywhere-labs/anywhere-agent-protocol', icon: 'link' as const },
+  { key: 'connector.linkGithub' as const, url: 'https://github.com/anywhere-labs/Agents-Anywhere', icon: 'link' as const },
 ] as const
 
 function CloudGlyph() {
@@ -151,11 +152,9 @@ export interface ConnectorController {
 
 export function useConnectorController(
   connector: ConnectorManagementState | undefined,
-  language: string,
   onApplyState: (next: ManagementState, mode: ConnectorStateMode) => void,
 ): ConnectorController | undefined {
-  const zh = language.startsWith('zh')
-  const t = (chinese: string, english: string) => zh ? chinese : english
+  const { t } = usePanelI18n()
   const [busyActions, setBusyActions] = useState<ReadonlySet<string>>(() => new Set())
   const [pendingEnabled, setPendingEnabled] = useState<boolean | undefined>(undefined)
   const [pendingAutoUpdate, setPendingAutoUpdate] = useState<boolean | undefined>(undefined)
@@ -276,7 +275,7 @@ export function useConnectorController(
       onSuccess?.(next)
     } catch (cause) {
       if (mounted.current) {
-        const msg = managementErrorText(cause, language)
+        const msg = managementErrorText(cause, t)
         setError(msg)
         if (label === 'checkUpdate') setCheckUpdateError(msg)
       }
@@ -336,39 +335,39 @@ export function useConnectorController(
 
   const connectionText = !status
     ? (connector.ownership === 'starting'
-      ? t('正在启动…', 'Starting…')
+      ? t('connector.status.starting')
       : connector.ownership === 'conflict'
-        ? t('进程冲突', 'Conflict')
+        ? t('connector.status.conflict')
         : connector.ownership === 'delegated' && connector.delegatedKind === 'desktop'
-          ? t('由桌面端管理', 'Managed by Desktop')
+          ? t('connector.status.managedDesktop')
           : connector.ownership === 'delegated' && connector.delegatedKind === 'external'
-            ? t('由其他实例管理', 'Managed by another instance')
+            ? t('connector.status.managedOtherInstance')
             : connector.ownership === 'delegated'
-              ? t('由外部进程管理', 'Managed externally')
-              : t('未运行', 'Stopped'))
+              ? t('connector.status.managedExternal')
+              : t('connector.status.stopped'))
     : pending
-      ? t('等待授权登录…', 'Waiting for sign-in…')
+      ? t('connector.status.waitingSignIn')
       : status.needsEnrollmentChoice
-        ? t('待选择上线模式', 'Choose device mode')
+        ? t('connector.status.chooseEnrollment')
         : status.connection === 'online'
-          ? t('在线', 'Online')
+          ? t('connector.status.online')
           : status.connection === 'connecting'
-            ? t('正在连接…', 'Connecting…')
+            ? t('connector.status.connecting')
             : status.connection === 'error'
-              ? t('连接异常', 'Connection error')
-              : t('已离线（仅本机）', 'Offline')
+              ? t('connector.status.error')
+              : t('connector.status.offline')
 
   const modeText = status?.mode === 'encrypted'
-    ? t('端到端加密', 'Encrypted')
+    ? t('connector.mode.encrypted')
     : status?.mode === 'normal'
-      ? t('普通模式', 'Normal')
-      : t('未选择', 'Not enrolled')
+      ? t('connector.mode.normal')
+      : t('connector.mode.notEnrolled')
 
   const userText = !status?.loggedIn
-    ? t('未登录', 'Not signed in')
+    ? t('connector.user.notSignedIn')
     : status.user
       ? (status.user.name || status.user.email || status.user.id)
-      : t('已登录设备', 'Signed-in device')
+      : t('connector.user.device')
 
   const webAppUrl = resolveWebUrl(status?.serverUrl, connector.settings.serverUrl || connector.defaultServerUrl)
   const sameDefaultServer = Boolean(
@@ -404,12 +403,10 @@ export function useConnectorController(
   }
 }
 
-function ConnectorInlineLoginCard({ ctrl, language }: {
+function ConnectorInlineLoginCard({ ctrl }: {
   ctrl: ConnectorController
-  language: string
 }) {
-  const zh = language.startsWith('zh')
-  const t = (chinese: string, english: string) => zh ? chinese : english
+  const { t } = usePanelI18n()
   const { connector, connectionBusy, isActionBusy, error } = ctrl
   const pending = connector.pendingLogin
   const prefilledCustom = connector.settings.serverUrl
@@ -434,17 +431,11 @@ function ConnectorInlineLoginCard({ ctrl, language }: {
 
   const legalFooter = (
     <p className="aaBridgeLoginLegal">
-      {zh ? (
-        <>
-          继续即表示同意<ExternalLink href={termsUrl}>用户条款</ExternalLink>和
-          <ExternalLink href={privacyUrl}>隐私政策</ExternalLink>。
-        </>
-      ) : (
-        <>
-          By continuing, you agree to the <ExternalLink href={termsUrl}>Terms of Service</ExternalLink> and{' '}
-          <ExternalLink href={privacyUrl}>Privacy Policy</ExternalLink>.
-        </>
-      )}
+      {t('connector.legalPrefix')}
+      <ExternalLink href={termsUrl}>{t('connector.termsOfService')}</ExternalLink>
+      {t('connector.legalAnd')}
+      <ExternalLink href={privacyUrl}>{t('connector.privacyPolicy')}</ExternalLink>
+      {t('connector.legalSuffix')}
     </p>
   )
 
@@ -456,10 +447,7 @@ function ConnectorInlineLoginCard({ ctrl, language }: {
       ctrl.clearError()
       setSelectedServer({ target: 'server', url: normalized })
     } catch {
-      setValidationError(t(
-        '请输入有效的 HTTP 或 HTTPS 服务器地址（不含账号密码或查询参数）。',
-        'Enter a valid HTTP or HTTPS server URL without credentials or query parameters.',
-      ))
+      setValidationError(t('connector.invalidCustomServerUrl'))
     }
   }
 
@@ -479,16 +467,16 @@ function ConnectorInlineLoginCard({ ctrl, language }: {
     <div className="aaBridgeCard aaBridgeSignedOut">
       <div className="aaBridgeSignedOutTitle">
         {pending
-          ? t('等待浏览器授权登录', 'Waiting for browser authorization')
-          : (zh ? <>登录 {agentsLink}</> : <>Sign in to {agentsLink}</>)}
+          ? t('connector.waitingAuthTitle')
+          : <>{t('connector.signInTitlePrefix')}{agentsLink}</>}
       </div>
       {showingChoice ? (
         <div className="aaBridgeSignedOutDescription">
-          {t('在手机或 Web 端访问这台电脑上的 DSH 与其他 Agent、会话和工作空间。', 'Access DSH and your local agents, sessions, and workspaces from any device.')}
+          {t('connector.signInDesc')}
         </div>
       ) : pending && (
         <div className="aaBridgeSignedOutDescription">
-          {t('完成授权后将自动返回，请核对下方授权码。', 'Status updates automatically after authorization. Verify the code below.')}
+          {t('connector.waitingAuthDesc')}
         </div>
       )}
 
@@ -507,7 +495,7 @@ function ConnectorInlineLoginCard({ ctrl, language }: {
                   setSelectedServer({ target: 'cloud', url: connector.defaultServerUrl })
                 }}
               >
-                {t('登录 Agents Anywhere Cloud', 'Sign in to Agents Anywhere Cloud')}
+                {t('connector.signInCloud')}
               </Button>
 
               {showSelfHosted ? (
@@ -520,12 +508,12 @@ function ConnectorInlineLoginCard({ ctrl, language }: {
                 >
                   <div className="aaBridgeLoginDivider" aria-hidden="true">
                     <span />
-                    <span>{t('或', 'OR')}</span>
+                    <span>{t('connector.or')}</span>
                     <span />
                   </div>
                   <div>
                     <label className="aaBridgeLoginFieldLabel" htmlFor="aa-bridge-selfhosted-url">
-                      {t('连接到你自己的 Agents Anywhere 服务实例', 'Connect to your own Agents Anywhere server')}
+                      {t('connector.selfHostedLabel')}
                     </label>
                     <Input
                       id="aa-bridge-selfhosted-url"
@@ -545,7 +533,7 @@ function ConnectorInlineLoginCard({ ctrl, language }: {
                         setValidationError('')
                         ctrl.clearError()
                       }}
-                      placeholder={t('输入服务器地址，例如 https://your-server.com', 'Server address, e.g. https://your-server.com')}
+                      placeholder={t('connector.selfHostedPlaceholder')}
                       aria-invalid={Boolean(validationError) || undefined}
                     />
                     {validationError && <p className={detail.reason} role="alert">{validationError}</p>}
@@ -556,7 +544,7 @@ function ConnectorInlineLoginCard({ ctrl, language }: {
                     className="aaBridgeLoginPillBtn aaBridgeLoginOutlineBtn"
                     disabled={connectionBusy || !customUrl.trim()}
                   >
-                    {t('连接服务器', 'Connect to server')}
+                    {t('connector.connectServer')}
                   </Button>
                 </form>
               ) : (
@@ -570,7 +558,7 @@ function ConnectorInlineLoginCard({ ctrl, language }: {
                     setShowSelfHosted(true)
                   }}
                 >
-                  {t('连接到你自己的 Agents Anywhere 服务实例', 'Connect to your own Agents Anywhere server')}
+                  {t('connector.selfHostedLabel')}
                 </Button>
               )}
             </>
@@ -589,7 +577,7 @@ function ConnectorInlineLoginCard({ ctrl, language }: {
                   disabled={connectionBusy}
                   onClick={handleChangeServer}
                 >
-                  {t('更换服务器', 'Use a different server')}
+                  {t('connector.useDifferentServer')}
                 </Button>
               </div>
 
@@ -597,7 +585,7 @@ function ConnectorInlineLoginCard({ ctrl, language }: {
                 <>
                   <div className="aaBridgeLoginCodeBox">
                     <span className="aaBridgeLoginCodeValue">{pending.userCode}</span>
-                    <CopyActionButton text={pending.userCode} label={t('复制', 'Copy')} copiedLabel={t('已复制', 'Copied')} />
+                    <CopyActionButton text={pending.userCode} label={t('logs.copy')} copiedLabel={t('common.copied')} />
                   </div>
                   <div className="aaBridgeLoginWaitingActions">
                     {ctrl.verifyUrl && (
@@ -607,7 +595,7 @@ function ConnectorInlineLoginCard({ ctrl, language }: {
                         icon={<IconGlobeOutlineRegular size={14} />}
                         onClick={() => openExternal(ctrl.verifyUrl!)}
                       >
-                        {t('在浏览器中打开', 'Open in browser')}
+                        {t('connector.pending.openBrowser')}
                       </Button>
                     )}
                     <Button
@@ -616,7 +604,7 @@ function ConnectorInlineLoginCard({ ctrl, language }: {
                       disabled={connectionBusy}
                       onClick={() => { void ctrl.runAction('poll', { action: 'connectorLoginPoll' }) }}
                     >
-                      {isActionBusy('poll') ? t('检查中…', 'Checking…') : t('立即检查', 'Check status')}
+                      {isActionBusy('poll') ? t('common.checking') : t('connector.pending.checkNow')}
                     </Button>
                     <Button
                       variant="ghost"
@@ -624,7 +612,7 @@ function ConnectorInlineLoginCard({ ctrl, language }: {
                       disabled={connectionBusy}
                       onClick={() => { void ctrl.runAction('cancelLogin', { action: 'connectorLoginCancel' }) }}
                     >
-                      {t('取消', 'Cancel')}
+                      {t('common.cancel')}
                     </Button>
                   </div>
                 </>
@@ -639,7 +627,7 @@ function ConnectorInlineLoginCard({ ctrl, language }: {
                     ctrl.startLogin(target, target === 'server' ? selectedServer?.url : undefined)
                   }}
                 >
-                  {startingLogin ? t('正在连接…', 'Connecting…') : t('使用 Agents Anywhere 继续', 'Continue with Agents Anywhere')}
+                  {startingLogin ? t('connector.status.connecting') : t('connector.continueWithAgents')}
                 </Button>
               )}
             </>
@@ -674,14 +662,12 @@ function UserAvatar({ avatarUrl }: { avatarUrl?: string | undefined }) {
   )
 }
 
-function OnlineModeSelector({ online, busy, language, onSelect }: {
+function OnlineModeSelector({ online, busy, onSelect }: {
   online: boolean
   busy: boolean
-  language: string
   onSelect: (next: 'online' | 'offline') => void
 }) {
-  const zh = language.startsWith('zh')
-  const t = (chinese: string, english: string) => zh ? chinese : english
+  const { t } = usePanelI18n()
   const [open, setOpen] = useState(false)
   const selectorRef = useRef<HTMLButtonElement>(null)
   const current: 'online' | 'offline' = online ? 'online' : 'offline'
@@ -706,12 +692,12 @@ function OnlineModeSelector({ online, busy, language, onSelect }: {
       className="aaBridgeSelectTrigger"
       disabled={busy}
       aria-busy={busy}
-      aria-label={t('远程连接状态', 'Remote connection state')}
+      aria-label={t('connector.remoteStateLabel')}
       aria-haspopup="menu"
       aria-expanded={open}
       onClick={() => setOpen(prev => !prev)}
     >
-      <span>{online ? t('在线', 'Online') : t('离线', 'Offline')}</span>
+      <span>{online ? t('connector.modeOnline') : t('connector.modeOffline')}</span>
       {busy
         ? <IconLoadingOutlineRegular size={12} className="aaBridgeSpin" />
         : <IconChevronDownOutlineRegular size={12} className="aaBridgeSelectChevron" />}
@@ -723,8 +709,8 @@ function OnlineModeSelector({ online, busy, language, onSelect }: {
       open={open}
       onClose={closeMenu}
       items={[
-        { id: 'online', label: t('在线', 'Online') },
-        { id: 'offline', label: t('离线', 'Offline') },
+        { id: 'online', label: t('connector.modeOnline') },
+        { id: 'offline', label: t('connector.modeOffline') },
       ]}
       selectedId={current}
       onSelect={handleSelect}
@@ -735,9 +721,8 @@ function OnlineModeSelector({ online, busy, language, onSelect }: {
   )
 }
 
-export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorController; language: string }) {
-  const zh = language.startsWith('zh')
-  const t = (chinese: string, english: string) => zh ? chinese : english
+export function ConnectorHeroCard({ ctrl }: { ctrl: ConnectorController }) {
+  const { t } = usePanelI18n()
   const [confirmLogout, setConfirmLogout] = useState(false)
   const {
     connector, connectionBusy, refreshing, openingDesktop, isActionBusy,
@@ -756,23 +741,17 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
   if (connector.ownership === 'delegated') {
     const isDesktop = connector.delegatedKind === 'desktop'
     const delegatedLabel = isDesktop
-      ? t('桌面端接管', 'Desktop managed')
+      ? t('connector.delegated.desktop')
       : connector.delegatedKind === 'external'
-        ? t('其他实例接管', 'Other instance')
-        : t('外部进程接管', 'External managed')
+        ? t('connector.delegated.otherInstance')
+        : t('connector.delegated.external')
     const subtitle = status?.loggedIn
       ? [userText, status.deviceName, modeText].filter(Boolean).join(' · ')
       : isDesktop
-        ? t(
-            'Agents Anywhere 桌面端正在运行，远程连接已交由桌面端管理。',
-            'Agents Anywhere Desktop is running; remote access is managed by Desktop.',
-          )
+        ? t('connector.delegated.desktopDesc')
         : connector.delegatedKind === 'external'
-          ? t(
-              '检测到其他 DSH 实例或外部 Connector 正在运行，已自动复用以避免重复启动。',
-              'Another DSH instance or external Connector is already running; reusing it to prevent duplicates.',
-            )
-          : t('已交由外部 aa-connector 进程接管', 'Handled by external aa-connector process')
+          ? t('connector.delegated.otherInstanceDesc')
+          : t('connector.delegated.externalDesc')
     return (
       <>
         <div className="aaBridgeHeroCard">
@@ -790,7 +769,7 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
             <span className="aaBridgeActions">
               <span className="aaBridgeStatusInline"><StateDot state={dotState} /><span>{connectionText}</span></span>
               <RefreshIconButton
-                label={t('刷新状态', 'Refresh status')}
+                label={t('common.refreshStatus')}
                 spinning={refreshing}
                 disabled={refreshing || connectionBusy}
                 onClick={() => { void ctrl.runAction('refresh', { action: 'connectorRefresh' }) }}
@@ -799,25 +778,25 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
           </div>
           <div className="aaBridgeDivider" />
           <div className="aaBridgeRow">
-            <span>{t('远程连接', 'Remote connection')}</span>
+            <span>{t('connector.remoteConnection')}</span>
             <span className="aaBridgeActions">
               {isDesktop && connector.desktop?.canOpen ? (
                 <>
                   {status?.loggedIn && (
                     <Button variant="outline" size="sm" icon={<IconGlobeOutlineRegular size={14} />}
                       onClick={() => openExternal(webAppUrl)}>
-                      {t('打开 Web', 'Open Web')}
+                      {t('connector.openWeb')}
                     </Button>
                   )}
                   <Button variant="primary" size="sm" disabled={openingDesktop}
                     onClick={() => { void ctrl.runAction('openDesktop', { action: 'connectorOpenDesktop' }) }}>
-                    {openingDesktop ? t('正在打开…', 'Opening…') : t('打开 Agents Anywhere', 'Open Agents Anywhere')}
+                    {openingDesktop ? t('connector.opening') : t('connector.openDesktop')}
                   </Button>
                 </>
               ) : status?.loggedIn && (
                 <Button variant="primary" size="sm" icon={<IconGlobeOutlineRegular size={14} />}
                   onClick={() => openExternal(webAppUrl)}>
-                  {t('打开 Web', 'Open Web')}
+                  {t('connector.openWeb')}
                 </Button>
               )}
             </span>
@@ -829,7 +808,7 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
   }
 
   if (connector.ownership === 'managed' && (pending || (status && !status.loggedIn))) {
-    return <ConnectorInlineLoginCard ctrl={ctrl} language={language} />
+    return <ConnectorInlineLoginCard ctrl={ctrl} />
   }
 
   if (connector.ownership === 'managed' && status?.loggedIn) {
@@ -847,13 +826,13 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
               <UserAvatar avatarUrl={status.user?.avatar} />
               <span className="aaBridgeIdentityCopy">
                 <span className="aaBridgeName">{userText}</span>
-                <span className="aaBridgeSecondary">{metaLine || t('已登录', 'Signed in')}</span>
+                <span className="aaBridgeSecondary">{metaLine || t('connector.user.signedIn')}</span>
               </span>
             </div>
             <span className="aaBridgeActions">
               <span className="aaBridgeStatusInline"><StateDot state={dotState} /><span>{connectionText}</span></span>
               <RefreshIconButton
-                label={t('刷新状态', 'Refresh status')}
+                label={t('common.refreshStatus')}
                 spinning={refreshing}
                 disabled={refreshing || connectionBusy}
                 onClick={() => { void ctrl.runAction('refresh', { action: 'connectorRefresh' }) }}
@@ -862,17 +841,17 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
           </div>
           <div className="aaBridgeDivider" />
           <div className="aaBridgeRow">
-            <span>{t('远程连接', 'Remote connection')}</span>
+            <span>{t('connector.remoteConnection')}</span>
             <span className="aaBridgeActions">
               {status.needsEnrollmentChoice ? (
                 <>
                   <Button variant="primary" size="sm" disabled={connectionBusy}
                     onClick={() => { void ctrl.runAction('online:encrypted', { action: 'connectorOnline', mode: 'encrypted' }) }}>
-                    {t('加密模式上线（推荐）', 'Encrypted mode')}
+                    {t('connector.enrollEncrypted')}
                   </Button>
                   <Button variant="outline" size="sm" disabled={connectionBusy}
                     onClick={() => { void ctrl.runAction('online:normal', { action: 'connectorOnline', mode: 'normal' }) }}>
-                    {t('普通模式上线', 'Normal mode')}
+                    {t('connector.enrollNormal')}
                   </Button>
                 </>
               ) : (
@@ -880,14 +859,13 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
                   <OnlineModeSelector
                     online={status.online}
                     busy={connectionBusy}
-                    language={language}
                     onSelect={(next) => {
                       void ctrl.runAction(next, { action: next === 'online' ? 'connectorOnline' : 'connectorOffline' })
                     }}
                   />
                   <Button variant="primary" size="sm" icon={<IconGlobeOutlineRegular size={14} />}
                     onClick={() => openExternal(webAppUrl)}>
-                    {t('打开 Web', 'Open Web')}
+                    {t('connector.openWeb')}
                   </Button>
                 </>
               )}
@@ -895,11 +873,11 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
           </div>
           <div className="aaBridgeDivider" />
           <div className="aaBridgeRow">
-            <span>{t('退出登录', 'Sign out')}</span>
+            <span>{t('connector.signOut')}</span>
             <span className="aaBridgeActions">
               <Button variant="outline" size="sm" className={detail.danger} disabled={connectionBusy} aria-haspopup="dialog"
                 onClick={() => { ctrl.clearError(); setConfirmLogout(true) }}>
-                {t('退出', 'Sign out')}
+                {t('connector.signOutBtn')}
               </Button>
             </span>
           </div>
@@ -907,19 +885,19 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
         {failure && !confirmLogout && <p className="aaBridgeError" role="alert">{failure}</p>}
         <Modal
           open={confirmLogout}
-          title={t('退出登录', 'Sign out')}
-          closeLabel={t('关闭退出登录确认', 'Close sign-out confirmation')}
-          description={t('退出登录后，本机 Agents Anywhere 远程连接将停止。确定要退出登录吗？', 'Remote connection on this device will stop after signing out. Continue?')}
+          title={t('connector.signOut')}
+          closeLabel={t('connector.signOutCloseLabel')}
+          description={t('connector.signOutConfirmDesc')}
           onClose={() => { if (!connectionBusy) setConfirmLogout(false) }}
           footer={
             <>
               <Button variant="outline" data-modal-autofocus disabled={connectionBusy} onClick={() => setConfirmLogout(false)}>
-                {t('取消', 'Cancel')}
+                {t('common.cancel')}
               </Button>
               <Button variant="primary" className="aaBridgeDangerFill" disabled={connectionBusy} onClick={() => {
                 void ctrl.runAction('logout', { action: 'connectorLogout', unbind: false }, () => setConfirmLogout(false))
               }}>
-                {isActionBusy('logout') ? t('正在退出…', 'Signing out…') : t('确认退出', 'Confirm sign out')}
+                {isActionBusy('logout') ? t('connector.signingOut') : t('connector.signOutConfirmBtn')}
               </Button>
             </>
           }
@@ -931,12 +909,12 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
   }
 
   const fallbackDesc = connector.desktop?.status === 'error'
-    ? (connector.desktop.message || t('无法确认 Agents Anywhere 桌面端是否正在运行，请检查进程查询权限后重试。', 'Unable to verify whether Agents Anywhere Desktop is running. Check process permissions and retry.'))
+    ? (connector.desktop.message || t('connector.desktopVerifyError'))
     : connector.ownership === 'disabled'
-      ? t('开启后将在插件内运行 Agents Anywhere Connector，供手机和 Web 端远程连接。', 'Enable to run Agents Anywhere Connector for remote access from mobile or Web.')
+      ? t('connector.disabledDesc')
       : connector.ownership === 'conflict'
-        ? t('检测到本机 Connector 锁文件被占用或冲突，请检查运行进程后刷新。', 'Another Connector lock conflict was detected. Check running processes and refresh.')
-        : t('正在准备远程接入进程，可刷新状态或手动启动。', 'Preparing the remote Connector runtime.')
+        ? t('connector.conflictDesc')
+        : t('connector.preparingDesc')
   return (
     <>
       <div className="aaBridgeHeroCard">
@@ -951,7 +929,7 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
           <span className="aaBridgeActions">
             <span className="aaBridgeStatusInline"><StateDot state={dotState} /><span>{connectionText}</span></span>
             <RefreshIconButton
-              label={t('刷新状态', 'Refresh status')}
+              label={t('common.refreshStatus')}
               spinning={refreshing}
               disabled={refreshing || connectionBusy}
               onClick={() => { void ctrl.runAction('refresh') }}
@@ -959,18 +937,18 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
             {connector.desktop?.status === 'error' ? (
               <Button variant="outline" size="sm" disabled={refreshing}
                 onClick={() => { void ctrl.runAction('refresh') }}>
-                {refreshing ? t('检查中…', 'Checking…') : t('重新检查', 'Check again')}
+                {refreshing ? t('common.checking') : t('common.checkAgain')}
               </Button>
             ) : connector.ownership === 'disabled' && !connector.settings.enabled && (
               <Button variant="primary" size="sm" disabled={connectionBusy}
                 onClick={() => { void ctrl.runAction('toggle', { action: 'connectorToggle', enabled: true }) }}>
-                {t('开启远程接入', 'Enable')}
+                {t('connector.enableRemote')}
               </Button>
             )}
             {connector.desktop?.status !== 'error' && connector.ownership !== 'conflict' && connector.settings.enabled && (
               <Button variant="primary" size="sm" disabled={connectionBusy}
                 onClick={() => { void ctrl.runAction('start', { action: 'connectorStart' }) }}>
-                {isActionBusy('start') ? t('启动中…', 'Starting…') : t('启动 Connector', 'Start')}
+                {isActionBusy('start') ? t('connector.startingAction') : t('connector.startConnector')}
               </Button>
             )}
           </span>
@@ -981,9 +959,8 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
   )
 }
 
-export function ConnectorPairingsCard({ ctrl, language }: { ctrl: ConnectorController; language: string }) {
-  const zh = language.startsWith('zh')
-  const t = (chinese: string, english: string) => zh ? chinese : english
+export function ConnectorPairingsCard({ ctrl }: { ctrl: ConnectorController }) {
+  const { t } = usePanelI18n()
   const { connector, isActionBusy } = ctrl
   if (connector.pairings.length === 0) return null
   return (
@@ -997,24 +974,24 @@ export function ConnectorPairingsCard({ ctrl, language }: { ctrl: ConnectorContr
             <div className="aaBridgeRow">
               <span className="aaBridgeRowCopy">
                 <span>{pairing.clientLabel}{pairing.platform ? ` (${pairing.platform})` : ''}</span>
-                {pairing.sasCode && <span className="aaBridgeSecondary">{t('配对码：', 'SAS: ')}<code>{pairing.sasCode}</code></span>}
+                {pairing.sasCode && <span className="aaBridgeSecondary">{t('connector.pairingSasPrefix')}<code>{pairing.sasCode}</code></span>}
               </span>
               <span className="aaBridgeActions">
                 {pairing.status === 'awaiting_allow' && (
                   <Button variant="primary" size="sm" disabled={pairingBusy}
                     onClick={() => { void ctrl.runAction(pairingAction, { action: 'connectorResolvePairing', pairingId: pairing.pairingId, decision: 'allow' }) }}>
-                    {t('允许配对', 'Allow')}
+                    {t('connector.pairingAllow')}
                   </Button>
                 )}
                 {pairing.status === 'awaiting_approval' && (
                   <Button variant="primary" size="sm" disabled={pairingBusy}
                     onClick={() => { void ctrl.runAction(pairingAction, { action: 'connectorResolvePairing', pairingId: pairing.pairingId, decision: 'approve' }) }}>
-                    {t('确认配对', 'Approve')}
+                    {t('connector.pairingApprove')}
                   </Button>
                 )}
                 <Button variant="outline" size="sm" disabled={pairingBusy}
                   onClick={() => { void ctrl.runAction(pairingAction, { action: 'connectorResolvePairing', pairingId: pairing.pairingId, decision: 'reject' }) }}>
-                  {t('拒绝', 'Reject')}
+                  {t('connector.pairingReject')}
                 </Button>
               </span>
             </div>
@@ -1025,23 +1002,22 @@ export function ConnectorPairingsCard({ ctrl, language }: { ctrl: ConnectorContr
   )
 }
 
-export function ConnectorSettingsGroup({ ctrl, language }: { ctrl: ConnectorController; language: string }) {
-  const zh = language.startsWith('zh')
-  const t = (chinese: string, english: string) => zh ? chinese : english
+export function ConnectorSettingsGroup({ ctrl }: { ctrl: ConnectorController }) {
+  const { t, language } = usePanelI18n()
   const [detailsOpen, setDetailsOpen] = useState(false)
   const { connector, connectionBusy, checkingUpdate, checkUpdateError, autoUpdateBusy, enabledChecked, autoUpdateChecked } = ctrl
   const status = connector.status
   const update = connector.update
   const versionText = update ? formatConnectorVersion(update.version, update.commit) : ''
   const updateFeedback = update
-    ? formatConnectorUpdateFeedback(update, { checking: checkingUpdate, checkError: checkUpdateError, language })
+    ? formatConnectorUpdateFeedback(update, { checking: checkingUpdate, checkError: checkUpdateError, language, t })
     : undefined
   const runtimeFacts = (
     <>
-      {status?.deviceId && <FactRow label={t('设备 ID', 'Device ID')} value={status.deviceId} />}
-      {status?.serverUrl && <FactRow label={t('服务地址', 'Server URL')} value={status.serverUrl} />}
-      {status && <FactRow label={t('运行进程', 'Process')} value={`PID ${status.pid} · v${status.connectorVersion}`} />}
-      <FactRow label={t('数据目录', 'Data directory')} value={status?.dataDir || connector.dataDir} />
+      {status?.deviceId && <FactRow label={t('connector.deviceId')} value={status.deviceId} />}
+      {status?.serverUrl && <FactRow label={t('connector.serverUrl')} value={status.serverUrl} />}
+      {status && <FactRow label={t('connector.process')} value={`PID ${status.pid} · v${status.connectorVersion}`} />}
+      <FactRow label={t('connector.dataDir')} value={status?.dataDir || connector.dataDir} />
     </>
   )
 
@@ -1049,20 +1025,20 @@ export function ConnectorSettingsGroup({ ctrl, language }: { ctrl: ConnectorCont
     const summary = status
       ? `v${status.connectorVersion} · PID ${status.pid}`
       : connector.delegatedKind === 'desktop'
-        ? t('由桌面端管理', 'Managed by Desktop')
+        ? t('connector.runtime.desktopRunning')
         : connector.delegatedKind === 'external'
-          ? t('由其他实例管理', 'Managed by another instance')
-          : t('由外部进程管理', 'Managed externally')
+          ? t('connector.runtime.otherInstance')
+          : t('connector.runtime.externalProcess')
     return (
       <SettingsGroup title="Connector">
         <ExpandableRow
-          label={t('Connector 运行信息', 'Connector runtime')}
-          description={t('查看当前进程、设备标识与本地数据目录', 'Inspect active process, device identity, and local data directory')}
+          label={t('connector.runtimeTitle')}
+          description={t('connector.runtimeDesc')}
           summary={summary}
           open={detailsOpen}
           onToggle={() => setDetailsOpen(current => !current)}
-          expandLabel={t('展开 Connector 运行信息', 'Expand Connector runtime info')}
-          collapseLabel={t('收起 Connector 运行信息', 'Collapse Connector runtime info')}
+          expandLabel={t('connector.runtimeExpand')}
+          collapseLabel={t('connector.runtimeCollapse')}
         >
           {runtimeFacts}
         </ExpandableRow>
@@ -1075,28 +1051,22 @@ export function ConnectorSettingsGroup({ ctrl, language }: { ctrl: ConnectorCont
       {update ? (
         <>
           <ToggleRow
-            label={t('自动启动本机 Connector', 'Automatically start Connector')}
-            description={t(
-              '在插件内运行 Agents Anywhere Connector，使手机或 Web 端可连接 DSH 与本机其他 Agent；检测到桌面端运行时将自动交由桌面端管理。',
-              'Runs Agents Anywhere Connector to expose DSH and other local agents; automatically yields when Agents Anywhere Desktop is running.',
-            )}
+            label={t('connector.autoStartLabel')}
+            description={t('connector.autoStartDesc')}
             checked={enabledChecked}
             disabled={connectionBusy}
             onChange={enabled => { void ctrl.runAction('toggle', { action: 'connectorToggle', enabled }) }}
           />
           <ToggleRow
-            label={t('自动更新内置 Connector', 'Auto-update bundled Connector')}
-            description={t(
-              '在兼容当前插件协议的前提下，自动拉取 Agents Anywhere 最新 Connector 修复，无需升级整个插件。',
-              'Automatically fetches compatible Connector updates from Agents Anywhere without upgrading the whole plugin.',
-            )}
+            label={t('connector.autoUpdateLabel')}
+            description={t('connector.autoUpdateDesc')}
             checked={autoUpdateChecked}
             disabled={autoUpdateBusy}
             onChange={enabled => { void ctrl.runAction('autoUpdate', { action: 'connectorAutoUpdate', enabled }) }}
           />
           <ExpandableRow
-            label={t('内置 Connector 版本', 'Bundled Connector version')}
-            badge={update.source === 'cached' ? t('热更新', 'Hot-updated') : t('内置', 'Bundled')}
+            label={t('connector.versionLabel')}
+            badge={update.source === 'cached' ? t('connector.tagHotUpdated') : t('connector.tagBundled')}
             description={updateFeedback?.detail ? (
               <span className="aaBridgeUpdateDesc">
                 <span>{versionText}</span>
@@ -1129,18 +1099,18 @@ export function ConnectorSettingsGroup({ ctrl, language }: { ctrl: ConnectorCont
                   disabled={checkingUpdate}
                   onClick={() => { void ctrl.runAction('checkUpdate', { action: 'connectorCheckUpdate' }) }}
                 >
-                  {t('检查更新', 'Check for updates')}
+                  {t('connector.checkUpdates')}
                 </Button>
               </>
             )}
             open={detailsOpen}
             onToggle={() => setDetailsOpen(current => !current)}
-            expandLabel={t('展开 Connector 运行信息', 'Expand Connector runtime info')}
-            collapseLabel={t('收起 Connector 运行信息', 'Collapse Connector runtime info')}
+            expandLabel={t('connector.runtimeExpand')}
+            collapseLabel={t('connector.runtimeCollapse')}
           >
             {update.source === 'cached' && (
               <FactRow
-                label={t('插件内置版本', 'Bundled baseline')}
+                label={t('connector.bundledBaseline')}
                 value={formatConnectorVersion(update.bundledVersion, update.bundledCommit)}
               />
             )}
@@ -1149,14 +1119,11 @@ export function ConnectorSettingsGroup({ ctrl, language }: { ctrl: ConnectorCont
         </>
       ) : (
         <ExpandableRow
-          label={t('自动启动本机 Connector', 'Automatically start Connector')}
-          description={t(
-            '在插件内运行 Agents Anywhere Connector，使手机或 Web 端可连接 DSH 与本机其他 Agent；检测到桌面端运行时将自动交由桌面端管理。',
-            'Runs Agents Anywhere Connector to expose DSH and other local agents; automatically yields when Agents Anywhere Desktop is running.',
-          )}
+          label={t('connector.autoStartLabel')}
+          description={t('connector.autoStartDesc')}
           actions={(
             <Switch
-              label={t('自动启动本机 Connector', 'Automatically start Connector')}
+              label={t('connector.autoStartLabel')}
               checked={enabledChecked}
               disabled={connectionBusy}
               onChange={enabled => { void ctrl.runAction('toggle', { action: 'connectorToggle', enabled }) }}
@@ -1164,8 +1131,8 @@ export function ConnectorSettingsGroup({ ctrl, language }: { ctrl: ConnectorCont
           )}
           open={detailsOpen}
           onToggle={() => setDetailsOpen(current => !current)}
-          expandLabel={t('展开 Connector 详细信息', 'Expand Connector details')}
-          collapseLabel={t('收起 Connector 详细信息', 'Collapse Connector details')}
+          expandLabel={t('connector.detailsExpand')}
+          collapseLabel={t('connector.detailsCollapse')}
         >
           {runtimeFacts}
         </ExpandableRow>
@@ -1174,13 +1141,12 @@ export function ConnectorSettingsGroup({ ctrl, language }: { ctrl: ConnectorCont
   )
 }
 
-export function ConnectorResourcesGroup({ language }: { language: string }) {
-  const zh = language.startsWith('zh')
-  const t = (chinese: string, english: string) => zh ? chinese : english
+export function ConnectorResourcesGroup() {
+  const { t } = usePanelI18n()
   return (
-    <SettingsGroup title={t('关于', 'About')}>
-      <ControlRow label={t('相关链接', 'Resources')}>
-        {HOME_LINKS.map(({ zh: zhLabel, en: enLabel, url, icon }) => (
+    <SettingsGroup title={t('connector.aboutTitle')}>
+      <ControlRow label={t('connector.resources')}>
+        {HOME_LINKS.map(({ key, url, icon }) => (
           <Button
             key={url}
             variant="outline"
@@ -1188,7 +1154,7 @@ export function ConnectorResourcesGroup({ language }: { language: string }) {
             icon={icon === 'download' ? <IconDownloadOutlineRegular size={13} /> : <IconLinkOutlineRegular size={13} />}
             onClick={() => openExternal(url)}
           >
-            {t(zhLabel, enLabel)}
+            {t(key)}
           </Button>
         ))}
       </ControlRow>
