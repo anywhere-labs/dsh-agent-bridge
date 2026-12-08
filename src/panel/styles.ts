@@ -628,6 +628,14 @@ const CSS = `
   padding: 0 10px 12px 20px;
 }
 
+.aaBridgeLogDetailHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .aaBridgeLogDetail p {
   margin: 0;
   font-size: 11px;
@@ -635,12 +643,26 @@ const CSS = `
   overflow-wrap: anywhere;
 }
 
+.aaBridgeLogDetailBox {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: .5px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-base);
+}
+
 .aaBridgeLogEntry pre {
-  margin: 8px 0 0;
+  margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: var(--dsw-alias-label-secondary);
   font: 11px/1.6 var(--dsw-font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+}
+
+.aaBridgeLogDetailBox > pre + pre {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: .5px solid var(--dsw-alias-border-l2);
 }
 
 .aaBridgeLogException {

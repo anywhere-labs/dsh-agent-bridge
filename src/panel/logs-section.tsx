@@ -468,9 +468,16 @@ function UnifiedRuntimeLogView({
                         <span className="aaBridgeLogOutcome">{outcomeLabel}</span>
                       </summary>
                       <div className="aaBridgeLogDetail">
-                        <p>#{entry.seq} · {srcLabel} · {entry.name} · {entry.level.toUpperCase()}</p>
-                        {detailText && <pre>{detailText}</pre>}
-                        {entry.exception && <pre className="aaBridgeLogException">{entry.exception}</pre>}
+                        <div className="aaBridgeLogDetailHead">
+                          <p>#{entry.seq} · {srcLabel} · {entry.name} · {entry.level.toUpperCase()}</p>
+                          <CopyActionButton text={formatEntriesForCopy([entry])} label={t('复制', 'Copy')} copiedLabel={t('已复制', 'Copied')} />
+                        </div>
+                        {(detailText || entry.exception) && (
+                          <div className="aaBridgeLogDetailBox">
+                            {detailText && <pre>{detailText}</pre>}
+                            {entry.exception && <pre className="aaBridgeLogException">{entry.exception}</pre>}
+                          </div>
+                        )}
                       </div>
                     </details>
                   </li>
@@ -659,8 +666,17 @@ function PreStartupDiagnosticsView({ zh, active }: { zh: boolean; active: boolea
                       <span className="aaBridgeLogOutcome">{t('失败', 'Failed')}</span>
                     </summary>
                     <div className="aaBridgeLogDetail">
-                      <p>{translateDiagnostic(failure.message, zh)}</p>
-                      <pre>{failure.details}</pre>
+                      <div className="aaBridgeLogDetailHead">
+                        <p>{translateDiagnostic(failure.message, zh)}</p>
+                        <CopyActionButton
+                          text={`${failure.time} [${failure.source.toUpperCase()}] [ERROR] ${failure.event}\n${failure.message}\n${failure.details}`}
+                          label={t('复制', 'Copy')}
+                          copiedLabel={t('已复制', 'Copied')}
+                        />
+                      </div>
+                      <div className="aaBridgeLogDetailBox">
+                        <pre>{failure.details}</pre>
+                      </div>
                     </div>
                   </details>
                 </li>
