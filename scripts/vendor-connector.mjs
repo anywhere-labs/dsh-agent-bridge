@@ -54,7 +54,6 @@ if (!(await exists(cliRunnerDist)) || !(await exists(warningsDist))) {
     console.log(`Installing connector-v3 dependencies in ${sourceDir}...`)
     run('corepack', ['yarn', 'install'], sourceDir, {
       YARN_ENABLE_IMMUTABLE_INSTALLS: 'false',
-      YARN_NPM_MINIMAL_AGE_GATE: '0',
     })
   }
   console.log(`Building connector-v3 in ${sourceDir}...`)
