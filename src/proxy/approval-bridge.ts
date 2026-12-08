@@ -12,6 +12,11 @@ import type {
   AskUserQuestionAnswer, AskUserQuestionItem, AskUserQuestionOption,
 } from '@deepseek-ai/dsh-user-questions'
 import type { Log } from '../host/log.js'
+import {
+  partitionPermissionButtons,
+  pickAutoApproveButton,
+  type ButtonAction,
+} from '../shared/aap-semantics.js'
 import { isFullAccessPermission } from './selections.js'
 
 const IGNORED_QUESTION_ERROR_CODES = new Set(['ASK_ABORTED', 'NO_PROVIDER', 'CALLER_NOT_LIVE'])
@@ -25,7 +30,6 @@ function isIgnoredUserQuestionError(error: unknown): { ignored: boolean; code?: 
   return { ignored: false }
 }
 
-type ButtonAction = Extract<InteractionAction, { kind: 'button' }>
 type FormAction = Extract<InteractionAction, { kind: 'form' }>
 type TextInputAction = Extract<InteractionAction, { kind: 'text_input' }>
 
@@ -44,35 +48,13 @@ function buttonDetail(interaction: Interaction): string {
   return combined || interaction.title || 'Permission requested by external agent'
 }
 
-function matchesReject(action: ButtonAction): boolean {
-  if (action.tone === 'danger') return true
-  const hay = `${action.id} ${action.label}`.toLowerCase()
-  return /\b(reject|deny|decline|refuse|abort|cancel|disallow)\b/u.test(hay) || /拒绝|取消|不允许/u.test(hay)
-}
-
-function matchesAlways(action: ButtonAction): boolean {
-  const hay = `${action.id} ${action.label}`.toLowerCase()
-  return /\b(always|forever|persist|remember|allow_always)\b/u.test(hay) || /始终|总是|永久/u.test(hay)
-}
-
-function matchesApprove(action: ButtonAction): boolean {
-  if (action.tone === 'accent' || action.tone === 'success') return true
-  const hay = `${action.id} ${action.label}`.toLowerCase()
-  return /\b(allow|approve|accept|confirm|grant|allow_once|yes|ok)\b/u.test(hay) || /允许|批准|同意|确认/u.test(hay)
-}
-
 /**
  * Pick a safe approving button action for automated approval when DSH's active root
  * session runs with full access (`danger-full-access` / `bypass`). Returns `undefined`
  * for non-permission interactions (`question`, `plan_review`) or unrecognized buttons.
  */
 export function pickAutoApproveAction(interaction: Interaction): ButtonAction | undefined {
-  if (interaction.role !== 'permission') return undefined
-  const buttons = interaction.actions.filter(
-    (a): a is ButtonAction => a.kind === 'button' && !matchesReject(a),
-  )
-  if (buttons.length === 0) return undefined
-  return buttons.find(matchesAlways) ?? buttons.find(matchesApprove)
+  return pickAutoApproveButton(interaction)
 }
 
 function buildPermissionPlan(agentId: string, interaction: Interaction): InteractionPlan | undefined {
@@ -83,18 +65,7 @@ function buildPermissionPlan(agentId: string, interaction: Interaction): Interac
   const title = `[${agentId}] ${interaction.title || 'Permission request'}`
 
   if (buttons.length >= 2 && buttons.length <= 3) {
-    let rejectBtn = buttons.find(matchesReject)
-    let alwaysBtn = buttons.find(b => b !== rejectBtn && matchesAlways(b))
-    let approveBtn = buttons.find(b => b !== rejectBtn && b !== alwaysBtn && matchesApprove(b))
-    if (!approveBtn) {
-      approveBtn = buttons.find(b => b !== rejectBtn && b !== alwaysBtn)
-    }
-    if (!rejectBtn && buttons.length === 2) {
-      rejectBtn = buttons.find(b => b !== approveBtn)
-    }
-    if (buttons.length === 3 && !alwaysBtn) {
-      alwaysBtn = buttons.find(b => b !== approveBtn && b !== rejectBtn)
-    }
+    const { approve: approveBtn, always: alwaysBtn, reject: rejectBtn } = partitionPermissionButtons(buttons)
 
     const mapped = [approveBtn, rejectBtn, ...(alwaysBtn ? [alwaysBtn] : [])].filter(
       (b): b is ButtonAction => b !== undefined,

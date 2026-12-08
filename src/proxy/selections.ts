@@ -3,7 +3,7 @@
  * and external AAP v0.1 Connector agents.
  */
 
-import type { Selection, SelectionOption, SelectionValue } from '@anywhere-labs/aap'
+import type { Selection, SelectionValue } from '@anywhere-labs/aap'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-permission-presets'
@@ -12,12 +12,24 @@ import type {
   OrchesAgentEffortOption,
   OrchesAgentModelOption,
 } from '../management-contract.js'
+import {
+  findModelSelection,
+  findPermissionSelection,
+  findPlanToggleSelection,
+  findReasoningEffortSelection,
+  isFullAccessPermissionPreset,
+  matchPermissionOption,
+} from '../shared/aap-semantics.js'
+
+export {
+  findModelSelection,
+  findPermissionSelection,
+  findReasoningEffortSelection,
+  isFullAccessPermissionPreset,
+}
 
 export const CONNECTOR_PROVIDER_ID = 'connector'
 export const DEFAULT_CONTEXT_WINDOW = 200_000
-
-const FULL_ACCESS_PRESET_RE = /^(?:danger-full-access|bypass|bypasspermissions|yolo|full[_-]?access|turbo|never|unrestricted)$/iu
-const PERMISSION_MODE_VALUE_RE = /^(?:bypassPermissions|bypass|turbo|yolo|danger-full-access|acceptEdits|accept-edits|dontAsk|request-review|default|auto|read-only|workspace-write|ask)$/iu
 
 /**
  * Resolve the effective DSH permission preset (`workspace-write`, `auto`, `danger-full-access`, etc.).
@@ -37,10 +49,6 @@ export function resolveEffectivePermissionPreset(
   } catch {
     return undefined
   }
-}
-
-export function isFullAccessPermissionPreset(preset: string | undefined): boolean {
-  return typeof preset === 'string' && FULL_ACCESS_PRESET_RE.test(preset.trim())
 }
 
 export function isFullAccessPermission(
@@ -76,56 +84,6 @@ export function resolvePlanActive(
   }
 }
 
-export function findPermissionSelection(selections: readonly Selection[]): Selection | undefined {
-  const direct = selections.find(s => s.kind === 'single' && s.role === 'permission')
-  if (direct) return direct
-
-  return selections.find((s) => {
-    if (s.kind !== 'single' || s.role !== 'mode') return false
-    const idLabel = `${s.id} ${s.label}`
-    if (/permission|approval|sandbox|权限/iu.test(idLabel)) return true
-    return (s.options ?? []).some(opt =>
-      opt.tone === 'danger' || PERMISSION_MODE_VALUE_RE.test(opt.value),
-    )
-  })
-}
-
-function matchPermissionOption(
-  options: readonly SelectionOption[],
-  dshPermissionPreset: string | undefined,
-  planActive: boolean | undefined,
-): SelectionOption | undefined {
-  if (planActive) {
-    const planOpt = options.find(o => /^plan$/iu.test(o.value))
-      ?? options.find(o => /\bplan\b/iu.test(`${o.value} ${o.label}`))
-    if (planOpt) return planOpt
-  }
-  if (!dshPermissionPreset) return undefined
-
-  const normalized = dshPermissionPreset.trim().toLowerCase()
-  if (isFullAccessPermissionPreset(normalized)) {
-    return options.find(o =>
-      /^(?:bypassPermissions|bypass|turbo|danger-full-access|yolo|full[_-]?access|never)$/iu.test(o.value),
-    )
-      ?? options.find(o => o.tone === 'danger')
-      ?? options.find(o => /bypass|turbo|yolo|full.?access|unrestricted/iu.test(`${o.value} ${o.label}`))
-  }
-
-  if (normalized === 'auto') {
-    return options.find(o => /^(?:auto|acceptEdits|accept-edits|approve-for-me)$/iu.test(o.value))
-      ?? options.find(o => o.tone === 'warning' && !/dontask|deny|reject/iu.test(`${o.value} ${o.label}`))
-  }
-
-  if (normalized === 'read-only' || normalized === 'plan') {
-    return options.find(o => /^(?:plan|read[_-]?only|request[_-]?review)$/iu.test(o.value))
-      ?? options.find(o => /read.?only|request.?review|plan/iu.test(`${o.value} ${o.label}`))
-  }
-
-  // Default / workspace-write / ask
-  return options.find(o => /^(?:default|ask|workspace-write)$/iu.test(o.value))
-    ?? options.find(o => o.tone !== 'danger' && !/\bplan\b/iu.test(o.value))
-}
-
 export interface DesiredAapPermissionState {
   readonly dshPermissionPreset?: string
   readonly planActive?: boolean
@@ -134,20 +92,6 @@ export interface DesiredAapPermissionState {
 export interface DesiredAapSelections extends DesiredAapPermissionState {
   readonly modelId?: string
   readonly reasoningEffort?: string
-}
-
-export function findModelSelection(selections: readonly Selection[]): Selection | undefined {
-  return selections.find(s => s.kind === 'single' && s.role === 'model')
-    ?? selections.find(s => s.kind === 'single' && s.role !== 'permission' && /^(?:model|model_id)$/iu.test(s.id))
-}
-
-export function findReasoningEffortSelection(selections: readonly Selection[]): Selection | undefined {
-  return selections.find(s => s.kind === 'single' && (s.role === 'reasoning' || s.role === 'effort'))
-    ?? selections.find((s) => {
-      if (s.kind !== 'single' || s.role === 'permission' || s.role === 'model') return false
-      return /^(?:reasoning|reasoning_effort|effort|thinking|thinking_level)$/iu.test(s.id)
-        || /reasoning|effort|thinking|思考|推理/iu.test(`${s.id} ${s.label}`)
-    })
 }
 
 export function extractOrchesAgentCatalog(
@@ -215,7 +159,7 @@ export function buildAapPermissionPatch(
   const patch: Record<string, SelectionValue> = {}
 
   if (desired.planActive !== undefined) {
-    const planToggle = selections.find(s => s.kind === 'toggle' && (s.role === 'plan' || s.id === 'plan_mode'))
+    const planToggle = findPlanToggleSelection(selections)
     if (planToggle && planToggle.value !== desired.planActive) {
       patch[planToggle.id] = desired.planActive
     }

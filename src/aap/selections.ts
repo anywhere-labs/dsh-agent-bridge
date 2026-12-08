@@ -8,6 +8,7 @@ import {
   type Choice,
 } from '../host/options.js'
 import { record, type HostCommand } from '../host/types.js'
+import { permissionToneForId } from '../shared/aap-semantics.js'
 
 export interface AapSelectionState {
   catalog?: ModelCatalog | undefined
@@ -50,13 +51,6 @@ function modelSelectionOptions(catalog: ModelCatalog | undefined, current: Model
     }
   }
   return options
-}
-
-function permissionTone(id: string): Selection['tone'] {
-  const lower = id.toLowerCase()
-  if (lower.includes('bypass') || lower.includes('yolo') || lower.includes('full')) return 'danger'
-  if (lower.includes('auto')) return 'warning'
-  return undefined
 }
 
 /** Build declarative AAP Selections matching DSH's model, effort, permission, preset, plan and team controls. */
@@ -114,12 +108,12 @@ export function buildSelections(state: AapSelectionState): Selection[] {
       label: item.name,
       short_label: item.name,
       ...(item.description ? { description: item.description } : {}),
-      ...(permissionTone(item.id) ? { tone: permissionTone(item.id) } : {}),
+      ...(permissionToneForId(item.id) ? { tone: permissionToneForId(item.id) } : {}),
     }))
     if (!options.some(option => option.value === current)) {
       options.push({ value: current, label: current, short_label: current })
     }
-    const tone = permissionTone(current)
+    const tone = permissionToneForId(current)
     selections.push({
       id: OPTION.permission,
       kind: 'single',

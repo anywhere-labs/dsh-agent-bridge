@@ -19,6 +19,9 @@ import { randomUUID } from 'node:crypto'
 import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import {
+  classifySelectionRole, toAcpPermissionKind, type AcpPermissionOptionKind,
+} from '../shared/aap-semantics.js'
 
 const MAX_TEXT = 200_000
 const BASE64_CHARS = /^[A-Za-z0-9+/]*={0,2}$/u
@@ -219,18 +222,15 @@ export function aapPartsToText(parts: readonly ContentPart[]): string {
   return segments.join('\n')
 }
 
-function selectionCategory(role: string): 'model' | 'thought_level' | 'mode' | undefined {
-  switch (role.toLowerCase()) {
+function selectionCategory(selection: Selection): 'model' | 'thought_level' | 'mode' | undefined {
+  switch (classifySelectionRole(selection)) {
     case 'model':
       return 'model'
-    case 'reasoning':
     case 'reasoning_effort':
-    case 'thought_level':
-    case 'effort':
       return 'thought_level'
-    case 'mode':
     case 'permission':
-    case 'permissions':
+    case 'plan_toggle':
+    case 'mode':
       return 'mode'
     default:
       return undefined
@@ -243,7 +243,7 @@ export function aapSelectionsToAcpConfig(
 ): SessionConfigOption[] {
   const result: SessionConfigOption[] = []
   for (const sel of selections) {
-    const category = selectionCategory(sel.role)
+    const category = selectionCategory(sel)
     if (sel.kind === 'toggle') {
       const active = Boolean(sel.value)
       if (booleanOptions) {
@@ -448,17 +448,10 @@ export function aapChecklistToAcpPlan(entries: readonly ChecklistEntry[]): PlanE
   }))
 }
 
-export type PermissionOptionKind = 'allow_once' | 'allow_always' | 'reject_once'
+export type PermissionOptionKind = AcpPermissionOptionKind
 
 export function inferPermissionKind(action: Extract<InteractionAction, { kind: 'button' }>): PermissionOptionKind {
-  const text = `${action.id} ${action.label}`
-  if (action.tone === 'danger' || /\b(reject|deny|decline|cancel|refuse|abort|no)\b|拒绝|取消|不同意/iu.test(text)) {
-    return 'reject_once'
-  }
-  if (/\b(always|remember|session|forever)\b|总是|始终|永久/iu.test(text)) {
-    return 'allow_always'
-  }
-  return 'allow_once'
+  return toAcpPermissionKind(action)
 }
 
 export function interactionToPermissionParams(
