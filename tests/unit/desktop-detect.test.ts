@@ -1,9 +1,18 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { detectDesktop, detectRecordedDesktop } from '../../src/desktop/detect.js'
+import {
+  detectDesktop,
+  detectRecordedDesktop,
+  findInstalledDesktop,
+  installedDesktopCandidates,
+  isIgnoredDesktopBundlePath,
+  parseLinuxDesktopExec,
+  parseMacMdfindApps,
+  parseWindowsInstalledPaths,
+} from '../../src/desktop/detect.js'
 import { desktopLaunchUrl, V2_DESKTOP_PROTOCOL, V3_DESKTOP_PROTOCOL } from '../../src/desktop/launch.js'
 import { localRuntimePath } from '../../src/desktop/local-runtime.js'
 import {
@@ -179,19 +188,42 @@ test('detectDesktop prefers live v3 process over stopped v2 record and surfaces 
     appPath: home,
   })
 
-  // Recorded v2 stopped -> absent
+  // Unpackaged dev record stopped -> absent (when no standard packaged install exists)
   const absent = await detectDesktop(home, process.platform, {
     findV3: async () => null,
+    findInstalled: async () => null,
     isRecordedRunning: async () => false,
   })
   assert.equal(absent.status, 'absent')
 
-  // Live v3 overrides stopped v2 record -> running with v3 scheme
+  // Stopped packaged install found on disk -> installed
+  const installed = await detectDesktop(home, process.platform, {
+    findV3: async () => null,
+    findInstalled: async () => ({
+      executablePath: '/Applications/Agents Anywhere.app/Contents/MacOS/Agents Anywhere',
+      launchArgs: [],
+      packaged: true,
+      scheme: V3_DESKTOP_PROTOCOL,
+    }),
+    isRecordedRunning: async () => false,
+  })
+  assert.equal(installed.status, 'installed')
+  if (installed.status === 'installed') {
+    assert.equal(installed.scheme, V3_DESKTOP_PROTOCOL)
+  }
+
+  // Live v3 overrides both stopped dev record and stopped packaged install -> running with v3 scheme
   const v3Running = await detectDesktop(home, process.platform, {
     findV3: async () => ({
       executablePath: '/Applications/Agents Anywhere.app/Contents/MacOS/Agents Anywhere',
       launchArgs: [],
       packaged: true,
+    }),
+    findInstalled: async () => ({
+      executablePath: '/Applications/Agents Anywhere.app/Contents/MacOS/Agents Anywhere',
+      launchArgs: [],
+      packaged: true,
+      scheme: V3_DESKTOP_PROTOCOL,
     }),
     isRecordedRunning: async () => false,
   })
@@ -203,6 +235,7 @@ test('detectDesktop prefers live v3 process over stopped v2 record and surfaces 
   // Recorded v2 live -> running with v2 scheme
   const v2Running = await detectDesktop(home, process.platform, {
     findV3: async () => null,
+    findInstalled: async () => null,
     isRecordedRunning: async () => true,
   })
   assert.equal(v2Running.status, 'running')
@@ -216,6 +249,135 @@ test('detectDesktop prefers live v3 process over stopped v2 record and surfaces 
   })
   assert.equal(queryError.status, 'error')
   assert.match(queryError.message, /进程查询权限/u)
+
+  // findV3 query failure -> must surface `error` instead of falling back to `installed`
+  const findV3Error = await detectDesktop(home, process.platform, {
+    findV3: async () => { throw new Error('ps failed') },
+    findInstalled: async () => ({
+      executablePath: '/Applications/Agents Anywhere.app/Contents/MacOS/Agents Anywhere',
+      launchArgs: [],
+      packaged: true,
+      scheme: V3_DESKTOP_PROTOCOL,
+    }),
+    isRecordedRunning: async () => false,
+  })
+  assert.equal(findV3Error.status, 'error')
+  assert.match(findV3Error.message, /进程查询权限/u)
+
+  // Stopped packaged record -> installed
+  await writeRuntimeRecord(home, {
+    platform: process.platform,
+    executablePath: process.execPath,
+    launchArgs: [],
+    packaged: true,
+  })
+  const packagedStopped = await detectRecordedDesktop(home, process.platform, async () => false)
+  assert.equal(packagedStopped.status, 'installed')
+})
+
+test('OS-wide installation parsers extract valid paths and filter build/trash directories', () => {
+  assert.equal(isIgnoredDesktopBundlePath('/Users/alice/.Trash/Agents Anywhere.app'), true)
+  assert.equal(isIgnoredDesktopBundlePath('/repo/desktop-v3/release/mac-arm64/Agents Anywhere.app'), true)
+  assert.equal(isIgnoredDesktopBundlePath('/Users/alice/MyApps/Agents Anywhere.app'), false)
+
+  assert.deepEqual(
+    parseMacMdfindApps([
+      '/Users/alice/.Trash/Agents Anywhere.app',
+      '/repo/desktop-v3/dist/Agents Anywhere.app',
+      '/Applications/Agents Anywhere.app',
+      '/Users/alice/Apps/Agents Anywhere.app',
+      '/Applications/Agents Anywhere.app',
+    ].join('\n')),
+    [
+      {
+        executablePath: '/Applications/Agents Anywhere.app/Contents/MacOS/Agents Anywhere',
+        launchArgs: [],
+        packaged: true,
+        scheme: V3_DESKTOP_PROTOCOL,
+      },
+      {
+        executablePath: '/Users/alice/Apps/Agents Anywhere.app/Contents/MacOS/Agents Anywhere',
+        launchArgs: [],
+        packaged: true,
+        scheme: V3_DESKTOP_PROTOCOL,
+      },
+    ],
+  )
+
+  assert.deepEqual(
+    parseWindowsInstalledPaths(JSON.stringify([
+      '"D:\\Custom\\Agents Anywhere\\Agents Anywhere.exe" "%1"',
+      'D:\\Custom\\Agents Anywhere\\Agents Anywhere.exe,0',
+      'C:\\Program Files\\OtherApp\\other.exe',
+      'd:\\custom\\agents anywhere\\agents anywhere.exe',
+      '\\\\SERVER\\Share\\Agents Anywhere\\Agents Anywhere.exe',
+    ])),
+    [
+      'D:\\Custom\\Agents Anywhere\\Agents Anywhere.exe',
+      '\\\\SERVER\\Share\\Agents Anywhere\\Agents Anywhere.exe',
+    ],
+  )
+
+  assert.equal(
+    parseLinuxDesktopExec('[Desktop Entry]\nName=Agents Anywhere\nExec="/home/alice/Applications/Agents Anywhere.AppImage" %U\n'),
+    '/home/alice/Applications/Agents Anywhere.AppImage',
+  )
+  assert.equal(
+    parseLinuxDesktopExec('[Desktop Entry]\nName=Agents Anywhere\nExec=/opt/Agents Anywhere/agents-anywhere %U\n'),
+    '/opt/Agents Anywhere/agents-anywhere',
+  )
+  assert.equal(
+    parseLinuxDesktopExec('[Desktop Entry]\nName=Other App\nExec=/usr/bin/other-app %U\n'),
+    null,
+  )
+})
+
+test('installedDesktopCandidates and findInstalledDesktop locate packaged Desktop across platforms', async (t) => {
+  assert.deepEqual(installedDesktopCandidates('/Users/alice', 'darwin', {}), [
+    '/Applications/Agents Anywhere.app/Contents/MacOS/Agents Anywhere',
+    '/Users/alice/Applications/Agents Anywhere.app/Contents/MacOS/Agents Anywhere',
+  ])
+  assert.deepEqual(
+    installedDesktopCandidates('C:\\Users\\alice', 'win32', {
+      LOCALAPPDATA: 'C:\\Users\\alice\\AppData\\Local',
+      ProgramFiles: 'C:\\Program Files',
+      'ProgramFiles(x86)': 'C:\\Program Files (x86)',
+    }),
+    [
+      'C:\\Users\\alice\\AppData\\Local\\Programs\\Agents Anywhere\\Agents Anywhere.exe',
+      'C:\\Program Files\\Agents Anywhere\\Agents Anywhere.exe',
+      'C:\\Program Files (x86)\\Agents Anywhere\\Agents Anywhere.exe',
+    ],
+  )
+  assert.deepEqual(installedDesktopCandidates('/home/alice', 'linux', {}), [
+    '/opt/Agents Anywhere/agents-anywhere',
+    '/usr/bin/agents-anywhere',
+    '/usr/local/bin/agents-anywhere',
+    '/home/alice/.local/bin/agents-anywhere',
+  ])
+
+  const home = await mkdtemp(join(tmpdir(), 'dsh-bridge-desktop-inst-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const exe = process.platform === 'darwin'
+    ? join(home, 'Applications', 'Agents Anywhere.app', 'Contents', 'MacOS', 'Agents Anywhere')
+    : process.platform === 'linux'
+      ? join(home, '.local', 'bin', 'agents-anywhere')
+      : join(home, 'AppData', 'Local', 'Programs', 'Agents Anywhere', 'Agents Anywhere.exe')
+  await mkdir(dirname(exe), { recursive: true })
+  await writeFile(exe, '#!/bin/sh\n')
+  if (process.platform !== 'win32') await chmod(exe, 0o755)
+
+  const env = process.platform === 'win32'
+    ? { LOCALAPPDATA: join(home, 'AppData', 'Local') }
+    : {}
+  const found = await findInstalledDesktop(home, process.platform, env)
+  assert.ok(found)
+  if (process.platform !== 'darwin') {
+    // On darwin, system /Applications/Agents Anywhere.app may precede user home if installed.
+    assert.equal(found.executablePath, exe)
+  }
+  assert.equal(found.packaged, true)
+  assert.equal(found.scheme, V3_DESKTOP_PROTOCOL)
 })
 
 test('desktopLaunchUrl builds valid URLs for both v3 and v2 protocols', () => {

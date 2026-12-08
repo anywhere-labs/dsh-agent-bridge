@@ -8,6 +8,7 @@ import { readFile, readdir, readlink } from 'node:fs/promises'
 import { userInfo } from 'node:os'
 import { basename, join } from 'node:path'
 import { promisify } from 'node:util'
+import { runTasklist, windowsPowerShell } from '../autostart.js'
 import { processAlive } from '../endpoint.js'
 
 const run = promisify(execFile)
@@ -191,17 +192,30 @@ export function matchDesktopV3Candidate(
 }
 
 async function macProcesses(): Promise<DesktopProcessCandidate[]> {
-  const { stdout } = await run('/bin/ps', ['-axo', 'command=', '-ww'], { timeout: 3_000, maxBuffer: 8 * 1024 * 1024 })
+  const { stdout } = await run('/bin/ps', ['-axo', 'command=', '-ww'], { timeout: 5_000, maxBuffer: 8 * 1024 * 1024 })
   return stdout.split('\n').filter(Boolean).map(commandLine => ({ commandLine }))
 }
 
 async function windowsProcessesByNames(names: readonly string[]): Promise<DesktopProcessCandidate[]> {
+  if (names.every(name => /^[\x20-\x7e]+$/u.test(name))) {
+    const fast = await runTasklist(process.env)
+    if (fast.code === 0) {
+      const runningImages = new Set<string>()
+      for (const line of fast.stdout.split(/\r?\n/u)) {
+        const match = /^"([^"]+)","(\d+)"/u.exec(line.trim())
+        if (match?.[1]) runningImages.add(match[1].toLowerCase())
+      }
+      if (runningImages.size > 0 && !names.some(name => runningImages.has(name.toLowerCase()))) {
+        return []
+      }
+    }
+  }
   const filter = names
     .map(name => `Name = '${name.replaceAll("'", "''")}'`)
     .join(' OR ')
   const script = `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $ErrorActionPreference = 'Stop'; @(Get-CimInstance Win32_Process -Filter "${filter}" | Select-Object ExecutablePath,CommandLine) | ConvertTo-Json -Compress`
   const encoded = Buffer.from(script, 'utf16le').toString('base64')
-  const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+  const { stdout } = await run(windowsPowerShell(process.env), ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
     timeout: 5_000,
     windowsHide: true,
     maxBuffer: 2 * 1024 * 1024,
@@ -295,7 +309,7 @@ async function inspectPidForV3(pid: number, platform: NodeJS.Platform): Promise<
   if (!processAlive(pid)) return null
   try {
     if (platform === 'darwin') {
-      const { stdout } = await run('/bin/ps', ['-p', String(pid), '-o', 'command='], { timeout: 1_500 })
+      const { stdout } = await run('/bin/ps', ['-p', String(pid), '-o', 'command=', '-ww'], { timeout: 3_000 })
       const commandLine = stdout.trim()
       if (!commandLine) return null
       return matchDesktopV3Candidate({ commandLine }, 'darwin')

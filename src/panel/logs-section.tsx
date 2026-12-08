@@ -4,13 +4,17 @@
  * using `@deepseek-ai/dsh-client-ui-primitives` and DSH `--dsw-*` design tokens.
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Button, SegmentedTabs, type SegmentedTab } from '@deepseek-ai/dsh-client-ui-primitives'
+import {
+  Button, IconFolderOpenOutlineRegular, SegmentedTabs, type SegmentedTab,
+} from '@deepseek-ai/dsh-client-ui-primitives'
 import type {
-  ConnectorLogEntry, RuntimeLogEntry, RuntimeLogLevel, RuntimeLogPage, RuntimeLogSource,
+  ConnectorLogEntry, LogDirectoryTarget, RuntimeLogEntry, RuntimeLogLevel, RuntimeLogPage, RuntimeLogSource,
   StartupFailureDiagnostic,
 } from '../management-contract.js'
 import { CopyActionButton } from './controls.js'
-import { readConnectorLogs, readRuntimeLogs, readStartupDiagnostics } from './logs-client.js'
+import {
+  openLogsDirectory, readConnectorLogs, readRuntimeLogs, readStartupDiagnostics,
+} from './logs-client.js'
 
 export type LogViewMode = 'all' | RuntimeLogSource | 'bootstrap'
 type RuntimeSourceFilter = 'all' | RuntimeLogSource
@@ -193,6 +197,52 @@ export function LogsSection({
   )
 }
 
+function OpenLogsDirButton({
+  target,
+  pathHint,
+  zh,
+  onError,
+}: {
+  target: LogDirectoryTarget
+  pathHint?: string | undefined
+  zh: boolean
+  onError: (message: string | null) => void
+}) {
+  const [opening, setOpening] = useState(false)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  const handleOpen = async () => {
+    onError(null)
+    setOpening(true)
+    try {
+      await openLogsDirectory(target)
+    } catch (error) {
+      if (mountedRef.current) {
+        onError(error instanceof Error && error.message ? error.message : (zh ? '无法打开日志目录。' : 'Unable to open logs folder.'))
+      }
+    } finally {
+      if (mountedRef.current) setOpening(false)
+    }
+  }
+
+  return (
+    <Button
+      size="sm"
+      variant="outline"
+      icon={<IconFolderOpenOutlineRegular size={13} />}
+      disabled={opening}
+      {...(pathHint ? { title: pathHint } : {})}
+      onClick={() => { void handleOpen() }}
+    >
+      {zh ? '打开日志目录' : 'Open logs folder'}
+    </Button>
+  )
+}
+
 function UnifiedRuntimeLogView({
   zh,
   active,
@@ -208,6 +258,7 @@ function UnifiedRuntimeLogView({
   const [minLevel, setMinLevel] = useState<RuntimeLogLevel>('debug')
   const [paused, setPaused] = useState(false)
   const [manualBusy, setManualBusy] = useState(false)
+  const [openDirError, setOpenDirError] = useState<string | null>(null)
   const [viewState, setViewState] = useState<UnifiedViewState>({
     entries: [],
     older: false,
@@ -392,6 +443,10 @@ function UnifiedRuntimeLogView({
     return () => clearInterval(timer)
   }, [active, paused, source, minLevel, runFetch])
 
+  useEffect(() => {
+    setOpenDirError(null)
+  }, [source])
+
   const sourceLabel = (entrySource: RuntimeLogSource) =>
     entrySource === 'plugin' ? t('插件', 'Plugin') : entrySource === 'bridge' ? 'Bridge' : 'Connector'
 
@@ -409,20 +464,13 @@ function UnifiedRuntimeLogView({
           <h3>{t('运行日志', 'Runtime logs')}</h3>
           <p>{t('插件、Bridge 与 Connector 统一运行日志 · 点击查看详情', 'Unified Plugin, Bridge, and Connector runtime logs · Click for details')}</p>
         </div>
-        <div className="aaBridgeActions">
-          <CopyActionButton
-            text={copyText}
-            disabled={viewState.entries.length === 0}
-            label={t('复制日志', 'Copy')}
-            copiedLabel={t('已复制', 'Copied')}
-          />
-          <Button size="sm" variant="ghost" onClick={() => setPaused(value => !value)}>
-            {paused ? t('继续刷新', 'Resume updates') : t('暂停刷新', 'Pause updates')}
-          </Button>
-          <Button size="sm" variant="outline" disabled={manualBusy} onClick={() => void runFetch('manual', source, minLevel)}>
-            {t('刷新', 'Refresh')}
-          </Button>
-        </div>
+        <p className="aaBridgeLogStatus" role="status">
+          {viewState.pageMeta
+            ? `${refreshText} · ${t(`更新于 ${formatTime(viewState.pageMeta.updatedAt, zh)}`, `Updated at ${formatTime(viewState.pageMeta.updatedAt, zh)}`)} · ${scopeText} · ${t(`已显示 ${viewState.entries.length} 条`, `Showing ${viewState.entries.length} entries`)}`
+            : viewState.error
+              ? t('尚未读取到日志', 'No logs loaded yet')
+              : t('正在读取运行日志…', 'Loading runtime logs…')}
+        </p>
       </div>
 
       <div className="aaBridgeLogFilters">
@@ -439,15 +487,29 @@ function UnifiedRuntimeLogView({
             </Button>
           ))}
         </div>
-        <p className="aaBridgeLogStatus" role="status">
-          {viewState.pageMeta
-            ? `${refreshText} · ${t(`更新于 ${formatTime(viewState.pageMeta.updatedAt, zh)}`, `Updated at ${formatTime(viewState.pageMeta.updatedAt, zh)}`)} · ${scopeText} · ${t(`已显示 ${viewState.entries.length} 条`, `Showing ${viewState.entries.length} entries`)}`
-            : viewState.error
-              ? t('尚未读取到日志', 'No logs loaded yet')
-              : t('正在读取运行日志…', 'Loading runtime logs…')}
-        </p>
+        <div className="aaBridgeActions">
+          <OpenLogsDirButton
+            target={source === 'connector' ? 'connector' : 'bridge'}
+            pathHint={viewState.pageMeta?.logsPath ?? undefined}
+            zh={zh}
+            onError={setOpenDirError}
+          />
+          <CopyActionButton
+            text={copyText}
+            disabled={viewState.entries.length === 0}
+            label={t('复制日志', 'Copy')}
+            copiedLabel={t('已复制', 'Copied')}
+          />
+          <Button size="sm" variant="outline" aria-pressed={paused} onClick={() => setPaused(value => !value)}>
+            {paused ? t('继续刷新', 'Resume updates') : t('暂停刷新', 'Pause updates')}
+          </Button>
+          <Button size="sm" variant="outline" disabled={manualBusy} onClick={() => void runFetch('manual', source, minLevel)}>
+            {t('刷新', 'Refresh')}
+          </Button>
+        </div>
       </div>
 
+      {openDirError && <p className="aaBridgeError" role="alert">{openDirError}</p>}
       {viewState.error && <p className="aaBridgeError" role="alert">{viewState.error}</p>}
 
       <div className="aaBridgeLogBox">
@@ -534,6 +596,7 @@ function PreStartupDiagnosticsView({ zh, active }: { zh: boolean; active: boolea
   const [error, setError] = useState<string | null>(null)
   const [failures, setFailures] = useState<StartupFailureDiagnostic[]>([])
   const [diagnosticError, setDiagnosticError] = useState(false)
+  const [openDirError, setOpenDirError] = useState<string | null>(null)
 
   const viewport = useRef<HTMLDivElement>(null)
   const current = useRef<ConnectorLogEntry[]>([])
@@ -655,14 +718,23 @@ function PreStartupDiagnosticsView({ zh, active }: { zh: boolean; active: boolea
           <h3>{t('启动前诊断', 'Pre-startup diagnostics')}</h3>
           <p>{t('当前启动失败与本地进程引导输出 · 独立于统一运行日志', 'Current startup failures and local bootstrap output · Separate from unified runtime logs')}</p>
         </div>
+        <p className="aaBridgeLogStatus" role="status">
+          {manualBusy
+            ? t('正在读取…', 'Loading…')
+            : `${paused ? t('已暂停刷新', 'Updates paused') : t('每 2 秒刷新', 'Updates every 2 seconds')} · ${t(`已显示 ${entries.length} 行`, `Showing ${entries.length} lines`)}`}
+        </p>
+      </div>
+
+      <div className="aaBridgeLogFilters aaBridgeLogFiltersEnd">
         <div className="aaBridgeActions">
+          <OpenLogsDirButton target="bootstrap" zh={zh} onError={setOpenDirError} />
           <CopyActionButton
             text={copyTerminalText}
             disabled={entries.length === 0}
             label={t('复制输出', 'Copy')}
             copiedLabel={t('已复制', 'Copied')}
           />
-          <Button size="sm" variant="ghost" onClick={() => setPaused(value => !value)}>
+          <Button size="sm" variant="outline" aria-pressed={paused} onClick={() => setPaused(value => !value)}>
             {paused ? t('继续刷新', 'Resume updates') : t('暂停刷新', 'Pause updates')}
           </Button>
           <Button size="sm" variant="outline" disabled={manualBusy} onClick={() => void refresh('manual')}>
@@ -670,6 +742,8 @@ function PreStartupDiagnosticsView({ zh, active }: { zh: boolean; active: boolea
           </Button>
         </div>
       </div>
+
+      {openDirError && <p className="aaBridgeError" role="alert">{openDirError}</p>}
 
       {diagnosticError && (
         <p className="aaBridgeError" role="alert">
@@ -712,12 +786,6 @@ function PreStartupDiagnosticsView({ zh, active }: { zh: boolean; active: boolea
           </div>
         </div>
       )}
-
-      <p className="aaBridgeLogStatus" role="status">
-        {manualBusy
-          ? t('正在读取…', 'Loading…')
-          : `${paused ? t('已暂停刷新', 'Updates paused') : t('每 2 秒刷新', 'Updates every 2 seconds')} · ${t(`已显示 ${entries.length} 行`, `Showing ${entries.length} lines`)}`}
-      </p>
 
       {error && <p className="aaBridgeError" role="alert">{error}</p>}
 

@@ -9,7 +9,9 @@ import {
 import {
   parsePlacementSettings, readPlacementSettings, writePlacementSettings,
 } from '../../src/placement-settings.js'
-import { BRIDGE_PANEL_ID, BRIDGE_VIEW_ID, registerBridgeEntrySlots } from '../../src/panel/entry-registry.js'
+import {
+  BRIDGE_PACKAGE_NAME, BRIDGE_PANEL_ID, BRIDGE_VIEW_ID, registerBridgeEntrySlots,
+} from '../../src/panel/entry-registry.js'
 import { createBridgePlacement } from '../../src/panel/placement.js'
 
 test('placement-settings defaults missing file, merges partial patches, and rejects non-booleans', async () => {
@@ -76,6 +78,35 @@ test('createBridgePlacement loads, publishes updates, and surfaces errors', asyn
   off()
 })
 
+test('createBridgePlacement clears snapshot on 404 while preserving snapshot on 503', async t => {
+  let status = 200
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (status === 404) return new Response('not found', { status: 404 })
+    if (status === 503) return new Response('unavailable', { status: 503 })
+    return Response.json({ sidebar: true, conversation: false } satisfies PlacementSettings)
+  })
+
+  const placement = createBridgePlacement()
+  const notifications: Array<PlacementSettings | undefined> = []
+  const off = placement.subscribe(() => { notifications.push(placement.getSnapshot()) })
+
+  await placement.load()
+  assert.deepEqual(placement.getSnapshot(), { sidebar: true, conversation: false })
+
+  status = 503
+  await assert.rejects(placement.load(), /placement-unavailable/u)
+  assert.deepEqual(placement.getSnapshot(), { sidebar: true, conversation: false })
+  assert.equal(notifications.length, 1)
+
+  status = 404
+  await assert.rejects(placement.load(), /placement-unavailable/u)
+  assert.equal(placement.getSnapshot(), undefined)
+  assert.equal(notifications.length, 2)
+  assert.equal(notifications[1], undefined)
+
+  off()
+})
+
 test('registerBridgeEntries registers main and dynamically toggles sidebar.panellist and conversation.view', async t => {
   let current: PlacementSettings = { sidebar: true, conversation: false }
   t.mock.method(globalThis, 'fetch', async (_input: string | URL | Request, init?: RequestInit) => {
@@ -117,14 +148,18 @@ test('registerBridgeEntries registers main and dynamically toggles sidebar.panel
   registerBridgeEntrySlots(fakeCtx as never, {
     label: () => 'Agent Bridge',
     placement,
-    components: { Glyph: Dummy, Page: Dummy as never, View: Dummy as never },
+    components: { Glyph: Dummy, Page: Dummy as never, View: Dummy as never, Section: Dummy as never },
   })
 
   assert.equal(active.some(e => e.slot === 'main' && e.options.key === BRIDGE_PANEL_ID), true)
+  assert.equal(active.some(e => e.slot === 'plugins.bundle.config'), false)
   assert.equal(active.some(e => e.slot === 'sidebar.panellist'), false)
   assert.equal(active.some(e => e.slot === 'conversation.view'), false)
 
   await placement.load()
+  const sectionEntry = active.find(e => e.slot === 'plugins.bundle.config')
+  assert.ok(sectionEntry)
+  assert.equal(sectionEntry.options.key, BRIDGE_PACKAGE_NAME)
   const sidebarEntry = active.find(e => e.slot === 'sidebar.panellist')
   assert.ok(sidebarEntry)
   assert.equal(sidebarEntry.options.id, BRIDGE_PANEL_ID)
@@ -132,6 +167,7 @@ test('registerBridgeEntries registers main and dynamically toggles sidebar.panel
   assert.equal(active.some(e => e.slot === 'conversation.view'), false)
 
   await placement.set({ sidebar: false, conversation: true })
+  assert.equal(active.some(e => e.slot === 'plugins.bundle.config' && e.options.key === BRIDGE_PACKAGE_NAME), true)
   assert.equal(active.some(e => e.slot === 'sidebar.panellist'), false)
   assert.equal(active.some(e => e.slot === 'main' && e.options.key === BRIDGE_PANEL_ID), true)
   const viewEntry = active.find(e => e.slot === 'conversation.view')
@@ -139,7 +175,17 @@ test('registerBridgeEntries registers main and dynamically toggles sidebar.panel
   assert.equal(viewEntry.options.id, BRIDGE_VIEW_ID)
   assert.equal(viewEntry.options.order, 55)
 
+  placement.clear()
+  assert.equal(active.some(e => e.slot === 'plugins.bundle.config'), false)
+  assert.equal(active.some(e => e.slot === 'sidebar.panellist'), false)
+  assert.equal(active.some(e => e.slot === 'conversation.view'), false)
+
+  await placement.load()
+  assert.equal(active.some(e => e.slot === 'plugins.bundle.config' && e.options.key === BRIDGE_PACKAGE_NAME), true)
+  assert.equal(active.some(e => e.slot === 'conversation.view'), true)
+
   for (const cleanup of cleanups) cleanup()
+  assert.equal(active.some(e => e.slot === 'plugins.bundle.config'), false)
   assert.equal(active.some(e => e.slot === 'sidebar.panellist'), false)
   assert.equal(active.some(e => e.slot === 'conversation.view'), false)
 })

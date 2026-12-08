@@ -5,8 +5,8 @@ import test from 'node:test'
 import { methods } from '@agentclientprotocol/sdk'
 import { applicationId, registerApplication, type Application } from '../../src/applications.js'
 import {
-  CONNECTOR_LOGS_PATH, CONNECTIONS_PATH, DEFAULT_PLACEMENT_SETTINGS, MANAGEMENT_PATH, PLACEMENT_PATH,
-  RUNTIME_LOGS_PATH, STARTUP_DIAGNOSTICS_PATH,
+  CONNECTOR_LOGS_PATH, CONNECTIONS_PATH, DEFAULT_PLACEMENT_SETTINGS, MANAGEMENT_PATH, OPEN_LOGS_DIR_PATH,
+  PLACEMENT_PATH, RUNTIME_LOGS_PATH, STARTUP_DIAGNOSTICS_PATH,
   type ConnectionState, type ConnectorLogPage, type ManagementState, type PlacementSettings,
   type RuntimeLogPage, type StartupFailureDiagnostic,
 } from '../../src/management-contract.js'
@@ -293,11 +293,18 @@ test('management serves owner-only runtime logs, connector bootstrap logs, and s
     const ownerPeer = interactionPeer(host.ctx.connection)
     const remotePeer = { ...ownerPeer, principal: { kind: 'remote' } } as unknown as typeof ownerPeer
     const get = (path: string, peer = ownerPeer) => handler.fetch(new Request(`http://localhost${path}`), peer)
+    const post = (path: string, body: string, peer = ownerPeer) => handler.fetch(new Request(`http://localhost${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body,
+    }), peer)
 
     for (const path of [RUNTIME_LOGS_PATH, CONNECTOR_LOGS_PATH, STARTUP_DIAGNOSTICS_PATH]) {
       const forbidden = await get(path, remotePeer)
       assert.equal(forbidden.status, 403, `remote peer must be forbidden on ${path}`)
     }
+    const forbiddenOpen = await post(OPEN_LOGS_DIR_PATH, JSON.stringify({ target: 'bridge' }), remotePeer)
+    assert.equal(forbiddenOpen.status, 403, `remote peer must be forbidden on ${OPEN_LOGS_DIR_PATH}`)
 
     const logsRes = await get(RUNTIME_LOGS_PATH)
     assert.equal(logsRes.status, 200)
@@ -334,9 +341,15 @@ test('management serves owner-only runtime logs, connector bootstrap logs, and s
     const diags = await diagRes.json() as StartupFailureDiagnostic[]
     assert.deepEqual(diags, [])
 
+    const badOpenTarget = await post(OPEN_LOGS_DIR_PATH, JSON.stringify({ target: '/etc/passwd' }))
+    assert.equal(badOpenTarget.status, 400)
+    const badOpenBody = await post(OPEN_LOGS_DIR_PATH, '[]')
+    assert.equal(badOpenBody.status, 400)
+
     await host.unload()
     assert.equal((await get(RUNTIME_LOGS_PATH)).status, 404)
     assert.equal((await get(CONNECTOR_LOGS_PATH)).status, 404)
     assert.equal((await get(STARTUP_DIAGNOSTICS_PATH)).status, 404)
+    assert.equal((await post(OPEN_LOGS_DIR_PATH, JSON.stringify({ target: 'bridge' }))).status, 404)
   } finally { await host.close() }
 })

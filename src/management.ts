@@ -14,12 +14,13 @@ import { bundledCli, exists, listProfiles, checkProfile } from './cli-launch.js'
 import { processAlive, readRecords } from './endpoint.js'
 import {
   CONNECTOR_LOGS_PATH, CONNECTIONS_PATH, DEFAULT_PLACEMENT_SETTINGS, DEFAULT_ROUTER_SETTINGS, DEFAULT_STARTUP,
-  MANAGEMENT_PATH, PLACEMENT_PATH, RUNTIME_LOGS_PATH, STARTUP_DIAGNOSTICS_PATH,
-  type ApplicationDetectionSummary, type ConnectorLogQuery, type ManagementState, type RuntimeLogPage,
-  type StartupFailureDiagnostic,
+  MANAGEMENT_PATH, OPEN_LOGS_DIR_PATH, PLACEMENT_PATH, RUNTIME_LOGS_PATH, STARTUP_DIAGNOSTICS_PATH,
+  type ApplicationDetectionSummary, type ConnectorLogQuery, type LogDirectoryTarget, type ManagementState,
+  type OpenLogsDirResult, type RuntimeLogPage, type StartupFailureDiagnostic,
 } from './management-contract.js'
 import { readConnectorLogs } from './logs/connector-logs.js'
 import { parseRuntimeLogQueryParams, type RuntimeLogStore } from './logs/runtime-logs.js'
+import { openFolder } from './open-folder.js'
 import { launcherPath, logsDirectory } from './paths.js'
 import { readPlacementSettings, writePlacementSettings } from './placement-settings.js'
 import { readRouterSettings, writeRouterSettings } from './router-settings.js'
@@ -96,6 +97,28 @@ export interface ManagementLogsProvider {
   runtimeLogs: RuntimeLogStore
   bootstrapLogsDir: string
   startupDiagnostics: () => StartupFailureDiagnostic[]
+  openFolder?: (path: string) => Promise<void>
+}
+
+export function resolveLogsDirectoryTarget(
+  rawTarget: unknown,
+  home: string,
+  logs?: Pick<ManagementLogsProvider, 'runtimeLogs' | 'bootstrapLogsDir'>,
+): string {
+  const target: unknown = rawTarget === undefined ? 'bridge' : rawTarget
+  if (target !== 'bridge' && target !== 'connector' && target !== 'bootstrap') {
+    throw new Error('日志目录参数无效。')
+  }
+  const kind: LogDirectoryTarget = target
+  if (kind === 'connector') {
+    const dir = logs?.runtimeLogs.connectorLogsDir
+    if (!dir) throw new Error('Connector 日志目录不可用。')
+    return dir
+  }
+  if (kind === 'bootstrap') {
+    return logs?.bootstrapLogsDir ?? logsDirectory(home)
+  }
+  return logs?.runtimeLogs.logsDir ?? logsDirectory(home)
 }
 
 function parseConnectorLogQueryParams(searchParams: URLSearchParams): ConnectorLogQuery {
@@ -232,6 +255,27 @@ export function installManagement(
         return Response.json(logs ? logs.startupDiagnostics() : [], { headers })
       },
     })
+    inner.connection.fetch.register({ path: OPEN_LOGS_DIR_PATH, methods: ['POST'], requestBody: 'buffered',
+      fetch: async (request: Request) => {
+        const headers = { 'cache-control': 'no-store' }
+        let targetPath: string
+        try {
+          const parsed: unknown = JSON.parse((await request.text()) || '{}')
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('日志目录请求格式无效。')
+          }
+          targetPath = resolveLogsDirectoryTarget((parsed as { target?: unknown }).target, home, logs)
+        } catch (error) {
+          return Response.json({ error: error instanceof Error ? error.message : '日志目录参数无效。' }, { status: 400, headers })
+        }
+        try {
+          await (logs?.openFolder ?? openFolder)(targetPath)
+          return Response.json({ opened: true, path: targetPath } satisfies OpenLogsDirResult, { headers })
+        } catch (error) {
+          return Response.json({ error: error instanceof Error ? error.message : '无法打开日志目录。' }, { status: 500, headers })
+        }
+      },
+    })
     inner.connection.fetch.register({ path: MANAGEMENT_PATH, methods: ['GET', 'POST'], requestBody: 'buffered',
       fetch: async (request: Request) => {
         const headers = { 'cache-control': 'no-store' }
@@ -297,6 +341,9 @@ export function installManagement(
                 await requireConnector().start()
               } else if (body.action === 'connectorOpenDesktop') {
                 await requireConnector().openDesktop()
+              } else if (body.action === 'connectorRefresh') {
+                refreshConnector = false
+                await requireConnector().refresh({ forceProfile: true })
               } else if (body.action === 'connectorLoginStart') {
                 if (body.serverUrl !== undefined && typeof body.serverUrl !== 'string') throw new Error('Invalid server URL')
                 await requireConnector().loginStart(body.serverUrl)

@@ -1,8 +1,8 @@
 /** Browser client helpers for Agent Bridge runtime logs and pre-startup diagnostics. */
 import {
-  CONNECTOR_LOGS_PATH, RUNTIME_LOGS_PATH, STARTUP_DIAGNOSTICS_PATH,
-  type ConnectorLogPage, type ConnectorLogQuery, type RuntimeLogPage, type RuntimeLogQuery,
-  type StartupFailureDiagnostic,
+  CONNECTOR_LOGS_PATH, OPEN_LOGS_DIR_PATH, RUNTIME_LOGS_PATH, STARTUP_DIAGNOSTICS_PATH,
+  type ConnectorLogPage, type ConnectorLogQuery, type LogDirectoryTarget, type OpenLogsDirResult,
+  type RuntimeLogPage, type RuntimeLogQuery, type StartupFailureDiagnostic,
 } from '../management-contract.js'
 import { ManagementError } from './management-client.js'
 
@@ -56,4 +56,26 @@ export async function readStartupDiagnostics(signal?: AbortSignal): Promise<Star
     throw new ManagementError('invalid', 200)
   }
   return list
+}
+
+export async function openLogsDirectory(target: LogDirectoryTarget): Promise<OpenLogsDirResult> {
+  const response = await fetch(OPEN_LOGS_DIR_PATH, {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ target }),
+  })
+  if (response.status === 404 || response.status === 503) {
+    throw new ManagementError('unavailable', response.status)
+  }
+  const value = await response.json().catch(() => undefined) as (OpenLogsDirResult & { error?: string }) | undefined
+  if (!response.ok) {
+    throw value && typeof value === 'object' && typeof value.error === 'string' && value.error
+      ? new Error(value.error)
+      : new ManagementError('http', response.status)
+  }
+  if (!value || value.opened !== true || typeof value.path !== 'string') {
+    throw new ManagementError('invalid', 200)
+  }
+  return value
 }

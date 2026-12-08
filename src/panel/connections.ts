@@ -8,7 +8,11 @@ export function latestConnectionState(previous: ConnectionState | undefined, nex
   return previous?.instanceId === next.instanceId && previous.revision > next.revision ? previous : next
 }
 
-export function watchConnections(onState: (state: ConnectionState) => void, onStatus: (status: LiveStatus) => void): () => void {
+export function watchConnections(
+  onState: (state: ConnectionState) => void,
+  onStatus: (status: LiveStatus) => void,
+  onUnavailable?: () => void,
+): () => void {
   let disposed = false
   let controller: AbortController | undefined
   let retry: ReturnType<typeof setTimeout> | undefined
@@ -24,7 +28,10 @@ export function watchConnections(onState: (state: ConnectionState) => void, onSt
     try {
       arm()
       const response = await fetch(`${CONNECTIONS_PATH}?watch=1`, { cache: 'no-store', signal: current.signal })
-      if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`)
+      if (!response.ok || !response.body) {
+        if (response.status === 404) onUnavailable?.()
+        throw new Error(`HTTP ${response.status}`)
+      }
       reader = response.body.getReader()
       const decoder = new TextDecoder()
       let buffer = ''

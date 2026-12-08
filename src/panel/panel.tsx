@@ -15,7 +15,7 @@ import { applicationDisplay, applicationTooltip, formatApplicationIssue, formatD
 import { latestConnectionState, watchConnections, type LiveStatus } from './connections.js'
 import {
   ConnectorHeroCard, ConnectorPairingsCard, ConnectorResourcesGroup, ConnectorSettingsGroup,
-  ConnectorSignOutGroup, useConnectorController, type ConnectorStateMode,
+  useConnectorController, type ConnectorStateMode,
 } from './connector-section.js'
 import {
   ControlRow, CopyActionButton, ExpandableCard, ExpandableRow, FactRow, RefreshIconButton,
@@ -192,6 +192,9 @@ export function Panel({ language, frame = 'section', placement }: {
         }
       } catch (cause) {
         retryOnConnection = cause instanceof ManagementError && cause.kind === 'unavailable'
+        if (cause instanceof ManagementError && cause.kind === 'unavailable' && cause.status === 404) {
+          placement?.clear()
+        }
         if (!controller.signal.aborted) setError(cause)
       } finally { loading = false }
     }
@@ -200,7 +203,7 @@ export function Panel({ language, frame = 'section', placement }: {
       setLive(previous => latestConnectionState(previous, value))
       setRefreshError('')
       if (retryOnConnection) void load()
-    }, setLiveStatus)
+    }, setLiveStatus, () => { placement?.clear() })
     void load()
     return () => { mounted.current = false; controller.abort(); unwatch(); refreshRequest.current?.abort() }
   }, [])
@@ -208,15 +211,23 @@ export function Panel({ language, frame = 'section', placement }: {
   const applyConnectorState = useCallback((next: ManagementState, mode: ConnectorStateMode) => {
     setState(previous => {
       if (!previous) return next
+      const aapChanged = next.aap?.instanceId !== previous.aap?.instanceId
+        || next.aap?.routerUrl !== previous.aap?.routerUrl
       if (mode === 'poll') {
-        if (JSON.stringify(previous.connector) === JSON.stringify(next.connector)) return previous
-        const { connector: _prev, ...rest } = previous
-        return next.connector ? { ...rest, connector: next.connector } : rest
+        if (!aapChanged && JSON.stringify(previous.connector) === JSON.stringify(next.connector)) return previous
+        const { connector: _prev, aap: _prevAap, ...rest } = previous
+        return {
+          ...rest,
+          ...(next.connector ? { connector: next.connector } : {}),
+          ...(next.aap ? { aap: next.aap } : {}),
+          ...(aapChanged ? { live: latestConnectionState(previous.live, next.live) } : {}),
+        }
       }
-      const { connector: _prev, ...rest } = previous
+      const { connector: _prev, aap: _prevAap, ...rest } = previous
       return {
         ...rest,
         ...(next.connector ? { connector: next.connector } : {}),
+        ...(next.aap ? { aap: next.aap } : {}),
         checks: next.checks,
         live: latestConnectionState(previous.live, next.live),
       }
@@ -326,6 +337,7 @@ export function Panel({ language, frame = 'section', placement }: {
   )
 
   if (!state || !draft || !connections) {
+    if (frame === 'section' && error instanceof ManagementError && error.kind === 'unavailable') return null
     return (
       <div className="aaBridgePage" data-agent-bridge="" data-frame={frame}>
         {header}
@@ -444,6 +456,8 @@ export function Panel({ language, frame = 'section', placement }: {
             </p>
           )}
 
+          {connectorCtrl && <ConnectorSettingsGroup ctrl={connectorCtrl} language={language} />}
+
           <SettingsGroup title={t('本地服务', 'Local service')}>
             <ControlRow
               label={t('运行状态', 'Service status')}
@@ -463,7 +477,7 @@ export function Panel({ language, frame = 'section', placement }: {
             </ControlRow>
 
             <ControlRow
-              label={t('连接命令（ACP / AAP）', 'Connection command (ACP / AAP)')}
+              label={t('连接命令', 'Connection command')}
               description={<code className="aaBridgeCode aaBridgeCommandCode">{state.launcher}</code>}
             >
               <CopyActionButton text={state.launcher} label={t('复制命令', 'Copy')} copiedLabel={t('已复制', 'Copied')} />
@@ -697,8 +711,6 @@ export function Panel({ language, frame = 'section', placement }: {
 
           {placement !== undefined && <PlacementSection placement={placement} t={t} />}
 
-          {connectorCtrl && <ConnectorSettingsGroup ctrl={connectorCtrl} language={language} />}
-
           <SettingsGroup
             title={t('诊断与环境', 'Diagnostics')}
             badge={`${passedChecks}/${state.checks.length} ${t('项通过', 'passed')}`}
@@ -786,8 +798,6 @@ export function Panel({ language, frame = 'section', placement }: {
           </SettingsGroup>
 
           {connectorCtrl && <ConnectorResourcesGroup language={language} />}
-
-          {connectorCtrl && <ConnectorSignOutGroup ctrl={connectorCtrl} language={language} />}
         </div>
 
         <div className="aaBridgeTabPanel" role="tabpanel" id={`${navId}-logs-panel`} aria-labelledby={`${navId}-logs`} hidden={tab !== 'logs'}>

@@ -3,8 +3,16 @@ export const MANAGEMENT_PATH = '/api/agents-anywhere/agent-bridge'
 export const CONNECTIONS_PATH = `${MANAGEMENT_PATH}/connections`
 export const PLACEMENT_PATH = `${MANAGEMENT_PATH}/placement`
 export const RUNTIME_LOGS_PATH = `${MANAGEMENT_PATH}/logs`
+export const OPEN_LOGS_DIR_PATH = `${MANAGEMENT_PATH}/logs/open`
 export const CONNECTOR_LOGS_PATH = `${MANAGEMENT_PATH}/connector-logs`
 export const STARTUP_DIAGNOSTICS_PATH = `${MANAGEMENT_PATH}/startup-diagnostics`
+
+export type LogDirectoryTarget = 'bridge' | 'connector' | 'bootstrap'
+
+export interface OpenLogsDirResult {
+  opened: true
+  path: string
+}
 
 export type RuntimeLogSource = 'plugin' | 'bridge' | 'connector'
 export type RuntimeLogLevel = 'debug' | 'info' | 'warn' | 'error'
@@ -129,9 +137,9 @@ export interface ConnectorUpdateState {
 }
 export const DEFAULT_CONNECTOR_SETTINGS: ConnectorSettings = { enabled: true, serverUrl: '' }
 export type ConnectorOwnership = 'disabled' | 'starting' | 'managed' | 'delegated' | 'conflict' | 'error'
-export type ConnectorDelegatedKind = 'desktop' | 'cli'
+export type ConnectorDelegatedKind = 'desktop' | 'cli' | 'external'
 export interface ConnectorDesktopState {
-  status: 'absent' | 'running' | 'error'
+  status: 'absent' | 'installed' | 'running' | 'error'
   canOpen: boolean
   message?: string
 }
@@ -146,7 +154,7 @@ export interface ConnectorStatusSummary {
   mode: 'encrypted' | 'normal' | null
   needsEnrollmentChoice: boolean
   serverUrl: string | null
-  user: { id: string; email?: string; name?: string } | null
+  user: { id: string; email?: string; name?: string; avatar?: string } | null
   deviceId: string | null
   deviceName: string | null
   connection: 'offline' | 'connecting' | 'online' | 'error'

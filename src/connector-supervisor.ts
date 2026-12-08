@@ -54,7 +54,57 @@ const DELEGATED_POLL_MS = 5_000
 const DESKTOP_POLL_MS = process.platform === 'win32' ? 5_000 : 2_500
 const AUTO_UPDATE_INITIAL_DELAY_MS = 15_000
 const AUTO_UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1_000
+const PROFILE_REFRESH_TTL_MS = 15_000
+const PROFILE_SYNC_SOFT_WAIT_MS = 1_200
 const MAX_STDERR_BYTES = 8_192
+
+export interface RemoteUserProfile {
+  id: string
+  name?: string
+  email?: string
+  avatar?: string | null
+}
+
+/** Accept only clean HTTP(S) avatar URLs with no whitespace or control characters. */
+export function sanitizeAvatarUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > 2_048 || /[\s\u0000-\u001f\u007f]/u.test(trimmed)) return null
+  try {
+    const parsed = new URL(trimmed)
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? trimmed : null
+  } catch {
+    return null
+  }
+}
+
+async function fetchRemoteProfile(serverUrl: string, accessToken: string, force: boolean): Promise<RemoteUserProfile | null> {
+  const base = serverUrl.trim().replace(/\/+$/u, '')
+  if (!base) return null
+  const url = `${base}/auth/me${force ? '?force=1' : ''}`
+  try {
+    const response = await fetch(url, {
+      cache: 'no-store',
+      headers: { authorization: `Bearer ${accessToken}`, accept: 'application/json' },
+      signal: AbortSignal.timeout(4_000),
+    })
+    if (!response.ok) return null
+    const data = await response.json().catch(() => undefined) as Record<string, unknown> | undefined
+    if (!data || typeof data !== 'object' || typeof data['id'] !== 'string' || !data['id']) return null
+    const name = typeof data['display_name'] === 'string' && data['display_name'].trim() ? data['display_name'].trim() : undefined
+    const email = typeof data['email'] === 'string' && data['email'].trim() ? data['email'].trim() : undefined
+    const hasAvatar = 'avatar' in data
+    const avatar = hasAvatar ? sanitizeAvatarUrl(data['avatar']) : undefined
+    return {
+      id: data['id'],
+      ...(name !== undefined ? { name } : {}),
+      ...(email !== undefined ? { email } : {}),
+      ...(avatar !== undefined ? { avatar } : {}),
+    }
+  } catch {
+    return null
+  }
+}
 
 const ACTIVE_PAIRING_STATUSES = new Set<ConnectorPairingSummary['status']>([
   'awaiting_allow',
@@ -150,10 +200,13 @@ export interface ConnectorSupervisorOptions {
   enableDesktopHandoff?: boolean
   detectDesktop?: () => Promise<DesktopDetection>
   launchDesktop?: DesktopLauncher
+  openDesktopSettleMs?: number
   updater?: ConnectorUpdater
   enableAutoUpdate?: boolean
   autoUpdateInitialDelayMs?: number
   autoUpdateIntervalMs?: number
+  fetchProfile?: (serverUrl: string, accessToken: string, force: boolean) => Promise<RemoteUserProfile | null>
+  profileRefreshTtlMs?: number
   bootstrapLogs?: ConnectorBootstrapLogs
   onStartupFailure?: (failure: StartupFailureDiagnostic | null) => void
   log?: Log
@@ -261,9 +314,12 @@ export class ConnectorSupervisor {
   readonly updater: ConnectorUpdater
   private readonly detectDesktopFn: () => Promise<DesktopDetection>
   private readonly launchDesktopFn: DesktopLauncher
+  private readonly openDesktopSettleMs: number
   private readonly enableAutoUpdate: boolean
   private readonly autoUpdateInitialDelayMs: number
   private readonly autoUpdateIntervalMs: number
+  private readonly fetchProfileFn: (serverUrl: string, accessToken: string, force: boolean) => Promise<RemoteUserProfile | null>
+  private readonly profileRefreshTtlMs: number
   private readonly bootstrapLogs: ConnectorBootstrapLogs | undefined
   private readonly onStartupFailure: ((failure: StartupFailureDiagnostic | null) => void) | undefined
   private readonly log: Log
@@ -290,6 +346,9 @@ export class ConnectorSupervisor {
   private roleTickInFlight = false
   private autoUpdateInitialTimer: NodeJS.Timeout | undefined
   private autoUpdateTimer: NodeJS.Timeout | undefined
+  private profileCache: { key: string; fetchedAt: number; profile: RemoteUserProfile } | undefined
+  private profileLastAttempt: { key: string; at: number } | undefined
+  private profileInFlight: { key: string; force: boolean; promise: Promise<void> } | undefined
 
   constructor(options: ConnectorSupervisorOptions) {
     this.dataDir = options.dataDir
@@ -306,6 +365,7 @@ export class ConnectorSupervisor {
       ?? (Boolean(options.detectDesktop) || resolve(options.dataDir) === resolve(defaultConnectorDataDir()))
     this.detectDesktopFn = options.detectDesktop ?? (() => detectDesktop())
     this.launchDesktopFn = options.launchDesktop ?? launchDesktop
+    this.openDesktopSettleMs = options.openDesktopSettleMs ?? (options.launchDesktop ? 0 : 2_500)
     this.desktopState = this.desktopHandoffEnabled ? { status: 'absent', canOpen: false } : undefined
     this.bootstrapLogs = options.bootstrapLogs
     this.onStartupFailure = options.onStartupFailure
@@ -319,6 +379,62 @@ export class ConnectorSupervisor {
       ?? (process.env.DSH_BRIDGE_CONNECTOR_AUTO_UPDATE !== '0' && process.env.NODE_ENV !== 'test')
     this.autoUpdateInitialDelayMs = options.autoUpdateInitialDelayMs ?? AUTO_UPDATE_INITIAL_DELAY_MS
     this.autoUpdateIntervalMs = options.autoUpdateIntervalMs ?? AUTO_UPDATE_INTERVAL_MS
+    this.fetchProfileFn = options.fetchProfile ?? fetchRemoteProfile
+    this.profileRefreshTtlMs = options.profileRefreshTtlMs ?? PROFILE_REFRESH_TTL_MS
+  }
+
+  private profileKey(serverUrl: string, userId: string): string {
+    return `${serverUrl.trim().replace(/\/+$/u, '')}\0${userId}`
+  }
+
+  private clearProfileCache(): void {
+    this.profileCache = undefined
+    this.profileLastAttempt = undefined
+  }
+
+  private shouldSyncProfile(serverUrl: string, userId: string, force: boolean): boolean {
+    if (force) return true
+    const key = this.profileKey(serverUrl, userId)
+    const now = Date.now()
+    if (this.profileCache?.key === key && now - this.profileCache.fetchedAt < this.profileRefreshTtlMs) {
+      return false
+    }
+    if (this.profileLastAttempt?.key === key && now - this.profileLastAttempt.at < this.profileRefreshTtlMs) {
+      return false
+    }
+    return true
+  }
+
+  private syncProfileWithToken(
+    serverUrl: string,
+    userId: string,
+    getToken: () => Promise<string | undefined>,
+    force: boolean,
+  ): Promise<void> {
+    const key = this.profileKey(serverUrl, userId)
+    if (this.profileInFlight && this.profileInFlight.key === key && (!force || this.profileInFlight.force)) {
+      return this.profileInFlight.promise
+    }
+    this.profileLastAttempt = { key, at: Date.now() }
+    let flight!: { key: string; force: boolean; promise: Promise<void> }
+    const promise = (async () => {
+      try {
+        const token = await getToken()
+        if (!token || this.closing) return
+        const profile = await this.fetchProfileFn(serverUrl, token, force)
+        if (!profile || profile.id !== userId || this.closing) return
+        this.profileCache = { key, fetchedAt: Date.now(), profile }
+      } catch {
+        /* Profile/avatar sync is best-effort and must never fail Connector status operations. */
+      } finally {
+        if (this.profileInFlight === flight) {
+          this.profileInFlight = undefined
+        }
+      }
+    })()
+    flight = { key, force, promise }
+    this.profileInFlight = flight
+    return promise
   }
 
   startupDiagnostic(): StartupFailureDiagnostic | null {
@@ -352,22 +468,44 @@ export class ConnectorSupervisor {
     return this.settings
   }
 
-  private async probeExternal(): Promise<RawLocalAdminStatus | undefined> {
+  private async probeExternal(options?: {
+    syncProfile?: boolean
+    forceProfile?: boolean
+  }): Promise<{ status: RawLocalAdminStatus; accessToken?: string } | undefined> {
     const discovery = await readDiscovery(this.dataDir)
     if (!discovery) return undefined
     let mesh: Mesh | undefined
     let timer: NodeJS.Timeout | undefined
-    const work = (async () => {
+    const work = (async (): Promise<{ status: RawLocalAdminStatus; accessToken?: string }> => {
       mesh = await Mesh.connect(new Router(discovery.router_url), {
         token: discovery.admin_token,
         retry: false,
       })
-      return await mesh.unary<Record<string, never>, RawLocalAdminStatus>(
+      const status = await mesh.unary<Record<string, never>, RawLocalAdminStatus>(
         LOCAL_ADMIN_SERVICE,
         'status',
         {},
         { timeoutMs: PROBE_TIMEOUT_MS },
       )
+      let accessToken: string | undefined
+      if (
+        options?.syncProfile
+        && status.logged_in
+        && status.user
+        && status.server_url
+        && this.shouldSyncProfile(status.server_url, status.user.id, Boolean(options.forceProfile))
+      ) {
+        const tokenRes = await mesh.unary<{ min_validity_seconds?: number }, { access_token?: string }>(
+          LOCAL_ADMIN_SERVICE,
+          'get_access_token',
+          { min_validity_seconds: 30 },
+          { timeoutMs: PROBE_TIMEOUT_MS },
+        ).catch(() => undefined)
+        if (typeof tokenRes?.access_token === 'string' && tokenRes.access_token) {
+          accessToken = tokenRes.access_token
+        }
+      }
+      return accessToken ? { status, accessToken } : { status }
     })()
     const timeout = new Promise<undefined>(resolve => {
       timer = setTimeout(() => resolve(undefined), PROBE_TIMEOUT_MS)
@@ -454,21 +592,68 @@ export class ConnectorSupervisor {
     }))
   }
 
-  private async applyDesktopRunning(detected: Extract<DesktopDetection, { status: 'running' }>): Promise<void> {
+  private async yieldManagedForDesktop(message: string): Promise<void> {
     const wasManaged = this.ownership === 'managed' || this.ownership === 'starting' || Boolean(this.child)
     if (wasManaged) {
-      this.log.info('agent-bridge: Agents Anywhere Desktop detected; yielding Connector control')
+      this.log.info(message)
       this.generation++
       await this.stopManagedInternal()
     } else {
       this.loginWatchAbort?.abort()
       this.loginWatchAbort = undefined
     }
-    const external = await this.probeExternal()
+  }
+
+  private async syncExternalProfile(
+    external: { status: RawLocalAdminStatus; accessToken?: string } | undefined,
+    options?: { forceProfile?: boolean; waitForProfile?: boolean },
+  ): Promise<void> {
+    if (!external) return
+    const { status, accessToken } = external
+    if (!status.logged_in || !status.user || !status.server_url) {
+      this.clearProfileCache()
+      return
+    }
+    if (!accessToken) return
+    const syncPromise = this.syncProfileWithToken(
+      status.server_url,
+      status.user.id,
+      async () => accessToken,
+      Boolean(options?.forceProfile),
+    )
+    if (options?.waitForProfile || options?.forceProfile) {
+      await Promise.race([syncPromise, delay(PROFILE_SYNC_SOFT_WAIT_MS)])
+    } else {
+      void syncPromise
+    }
+  }
+
+  private async applyDesktopRunning(
+    detected: Extract<DesktopDetection, { status: 'running' }>,
+    options?: { forceProfile?: boolean; waitForProfile?: boolean },
+  ): Promise<void> {
+    await this.yieldManagedForDesktop('agent-bridge: Agents Anywhere Desktop detected; yielding Connector control')
+    const external = await this.probeExternal({ syncProfile: true, ...(options?.forceProfile ? { forceProfile: true } : {}) })
     this.ownership = 'delegated'
     this.delegatedKind = 'desktop'
     this.desktopState = { status: 'running', canOpen: true, message: detected.message }
-    this.status = external ? toStatusSummary(external) : undefined
+    this.status = external ? toStatusSummary(external.status) : undefined
+    this.pendingLogin = undefined
+    this.pairings.clear()
+    this.lastError = undefined
+    this.setStartupFailure(null)
+    if (!external) this.clearProfileCache()
+    else await this.syncExternalProfile(external, options)
+    this.ensureRoleWatch()
+  }
+
+  private async applyDesktopInstalled(detected: Extract<DesktopDetection, { status: 'installed' }>): Promise<void> {
+    await this.yieldManagedForDesktop('agent-bridge: Agents Anywhere Desktop is installed; yielding Connector control')
+    this.ownership = 'delegated'
+    this.delegatedKind = 'desktop'
+    this.desktopState = { status: 'installed', canOpen: true, message: detected.message }
+    this.status = undefined
+    this.clearProfileCache()
     this.pendingLogin = undefined
     this.pairings.clear()
     this.lastError = undefined
@@ -485,6 +670,7 @@ export class ConnectorSupervisor {
     this.delegatedKind = undefined
     this.desktopState = { status: 'error', canOpen: false, message: detected.message }
     this.status = undefined
+    this.clearProfileCache()
     this.pendingLogin = undefined
     this.pairings.clear()
     this.lastError = detected.message
@@ -493,7 +679,11 @@ export class ConnectorSupervisor {
   }
 
   private setDelegated(raw: RawLocalAdminStatus): void {
-    const nextKind: ConnectorDelegatedKind = raw.host_mode === 'rpc' ? 'desktop' : 'cli'
+    const nextKind: ConnectorDelegatedKind = raw.host_mode === 'cli'
+      ? 'cli'
+      : this.desktopHandoffEnabled
+        ? 'external'
+        : 'desktop'
     const changed = this.ownership !== 'delegated' || this.delegatedKind !== nextKind
     this.ownership = 'delegated'
     this.delegatedKind = nextKind
@@ -508,10 +698,18 @@ export class ConnectorSupervisor {
     this.ensureRoleWatch()
   }
 
-  private async checkExternalOrLock(): Promise<boolean> {
-    const external = await this.probeExternal()
+  private async checkExternalOrLock(options?: {
+    syncProfile?: boolean
+    forceProfile?: boolean
+    waitForProfile?: boolean
+  }): Promise<boolean> {
+    const external = await this.probeExternal({
+      ...(options?.syncProfile ? { syncProfile: true } : {}),
+      ...(options?.forceProfile ? { forceProfile: true } : {}),
+    })
     if (external) {
-      this.setDelegated(external)
+      this.setDelegated(external.status)
+      await this.syncExternalProfile(external, options)
       return true
     }
     if (!this.desktopHandoffEnabled) {
@@ -594,7 +792,29 @@ export class ConnectorSupervisor {
         )) {
           if (signal.aborted || generation !== this.generation || this.ownership !== 'managed') return
           this.status = toStatusSummary(next)
-          if (next.logged_in) this.pendingLogin = undefined
+          if (next.logged_in) {
+            this.pendingLogin = undefined
+            if (next.user && next.server_url && this.shouldSyncProfile(next.server_url, next.user.id, false)) {
+              const userId = next.user.id
+              const serverUrl = next.server_url
+              void this.syncProfileWithToken(
+                serverUrl,
+                userId,
+                async () => {
+                  const res = await mesh.unary<{ min_validity_seconds?: number }, { access_token?: string }>(
+                    LOCAL_ADMIN_SERVICE,
+                    'get_access_token',
+                    { min_validity_seconds: 30 },
+                    { timeoutMs: PROBE_TIMEOUT_MS },
+                  ).catch(() => undefined)
+                  return typeof res?.access_token === 'string' && res.access_token ? res.access_token : undefined
+                },
+                false,
+              )
+            }
+          } else {
+            this.clearProfileCache()
+          }
         }
       } catch (error) {
         if (!signal.aborted) this.log.debug('agent-bridge: connector watch_status ended', error)
@@ -633,7 +853,7 @@ export class ConnectorSupervisor {
     })()
   }
 
-  private async syncManagedDetails(mesh: Mesh): Promise<void> {
+  private async syncManagedDetails(mesh: Mesh, forceProfile = false): Promise<void> {
     const [statusRaw, authRaw, pairingList] = await Promise.all([
       mesh.unary<Record<string, never>, RawLocalAdminStatus>(LOCAL_ADMIN_SERVICE, 'status', {}, { timeoutMs: RPC_TIMEOUT_MS }),
       mesh.unary<Record<string, never>, RawAuthStatus>(LOCAL_ADMIN_SERVICE, 'auth_status', {}, { timeoutMs: RPC_TIMEOUT_MS }).catch(() => undefined),
@@ -655,6 +875,29 @@ export class ConnectorSupervisor {
           this.pairings.set(item.pairing_id, toPairingSummary(item))
         }
       }
+    }
+    if (this.status.loggedIn && this.status.user && this.status.serverUrl) {
+      if (this.shouldSyncProfile(this.status.serverUrl, this.status.user.id, forceProfile)) {
+        const userId = this.status.user.id
+        const serverUrl = this.status.serverUrl
+        const syncPromise = this.syncProfileWithToken(
+          serverUrl,
+          userId,
+          async () => {
+            const res = await mesh.unary<{ min_validity_seconds?: number }, { access_token?: string }>(
+              LOCAL_ADMIN_SERVICE,
+              'get_access_token',
+              { min_validity_seconds: 30 },
+              { timeoutMs: PROBE_TIMEOUT_MS },
+            ).catch(() => undefined)
+            return typeof res?.access_token === 'string' && res.access_token ? res.access_token : undefined
+          },
+          forceProfile,
+        )
+        await Promise.race([syncPromise, delay(PROFILE_SYNC_SOFT_WAIT_MS)])
+      }
+    } else {
+      this.clearProfileCache()
     }
   }
 
@@ -786,6 +1029,14 @@ export class ConnectorSupervisor {
         await this.applyDesktopRunning(detected)
         return
       }
+      if (detected.status === 'installed') {
+        if (this.child === child) {
+          this.generation++
+          await this.stopManagedInternal()
+        }
+        await this.applyDesktopInstalled(detected)
+        return
+      }
       if (detected.status === 'error') {
         if (this.child === child) {
           this.generation++
@@ -853,6 +1104,10 @@ export class ConnectorSupervisor {
           await this.applyDesktopRunning(detected)
           return
         }
+        if (detected.status === 'installed') {
+          await this.applyDesktopInstalled(detected)
+          return
+        }
         if (detected.status === 'error') {
           await this.applyDesktopErrorAndStop(detected)
           return
@@ -891,14 +1146,21 @@ export class ConnectorSupervisor {
     })
   }
 
-  private async syncRoleInternal(options: { syncDetails: boolean; allowRecover: boolean }): Promise<ConnectorManagementState> {
+  private async syncRoleInternal(options: { syncDetails: boolean; allowRecover: boolean; forceProfile?: boolean }): Promise<ConnectorManagementState> {
     if (this.closing) return this.snapshot()
     const settings = await this.loadSettings()
 
     if (this.desktopHandoffEnabled) {
       const detected = await this.detectCurrentDesktop()
       if (detected.status === 'running') {
-        await this.applyDesktopRunning(detected)
+        await this.applyDesktopRunning(detected, {
+          ...(options.forceProfile ? { forceProfile: true } : {}),
+          waitForProfile: options.syncDetails,
+        })
+        return this.snapshot()
+      }
+      if (detected.status === 'installed') {
+        await this.applyDesktopInstalled(detected)
         return this.snapshot()
       }
       if (detected.status === 'error') {
@@ -911,7 +1173,7 @@ export class ConnectorSupervisor {
     if (this.ownership === 'managed' && this.adminMesh && this.child) {
       if (options.syncDetails) {
         try {
-          await this.syncManagedDetails(this.adminMesh)
+          await this.syncManagedDetails(this.adminMesh, Boolean(options.forceProfile))
           this.ensureRoleWatch()
           return this.snapshot()
         } catch (error) {
@@ -924,7 +1186,11 @@ export class ConnectorSupervisor {
       }
     }
 
-    if (await this.checkExternalOrLock()) {
+    if (await this.checkExternalOrLock({
+      syncProfile: true,
+      ...(options.forceProfile ? { forceProfile: true } : {}),
+      waitForProfile: options.syncDetails,
+    })) {
       this.ensureRoleWatch()
       return this.snapshot()
     }
@@ -970,8 +1236,12 @@ export class ConnectorSupervisor {
   }
 
   /** Refresh current status; yields to Desktop when running and recovers embedded Connector once it exits. */
-  async refresh(): Promise<ConnectorManagementState> {
-    return this.exclusive(() => this.syncRoleInternal({ syncDetails: true, allowRecover: this.autoRecover }))
+  async refresh(options?: { forceProfile?: boolean }): Promise<ConnectorManagementState> {
+    return this.exclusive(() => this.syncRoleInternal({
+      syncDetails: true,
+      allowRecover: this.autoRecover,
+      ...(options?.forceProfile ? { forceProfile: true } : {}),
+    }))
   }
 
   async openDesktop(): Promise<{ url: string }> {
@@ -984,6 +1254,24 @@ export class ConnectorSupervisor {
         await this.applyDesktopRunning(detected)
         const url = desktopLaunchUrl(detected.scheme)
         await this.launchDesktopFn(detected, url)
+        return { url }
+      }
+      if (detected.status === 'installed') {
+        await this.applyDesktopInstalled(detected)
+        const url = desktopLaunchUrl(detected.scheme)
+        await this.launchDesktopFn(detected, url)
+        if (this.openDesktopSettleMs > 0 && !this.closing) {
+          const deadline = Date.now() + this.openDesktopSettleMs
+          while (!this.closing && Date.now() < deadline) {
+            await delay(Math.min(250, Math.max(0, deadline - Date.now())))
+            if (this.closing) break
+            const settled = await this.detectCurrentDesktop()
+            if (settled.status === 'running') {
+              await this.applyDesktopRunning(settled)
+              break
+            }
+          }
+        }
         return { url }
       }
       if (detected.status === 'error') {
@@ -1010,6 +1298,10 @@ export class ConnectorSupervisor {
           const detected = await this.detectCurrentDesktop()
           if (detected.status === 'running') {
             await this.applyDesktopRunning(detected)
+            return this.snapshot()
+          }
+          if (detected.status === 'installed') {
+            await this.applyDesktopInstalled(detected)
             return this.snapshot()
           }
           if (detected.status === 'error') {
@@ -1088,6 +1380,8 @@ export class ConnectorSupervisor {
       const detected = await this.detectCurrentDesktop()
       if (detected.status === 'running') {
         await this.applyDesktopRunning(detected)
+      } else if (detected.status === 'installed') {
+        await this.applyDesktopInstalled(detected)
       } else if (detected.status === 'error') {
         await this.applyDesktopErrorAndStop(detected)
         throw new Error(detected.message)
@@ -1101,7 +1395,9 @@ export class ConnectorSupervisor {
       throw new Error(
         this.delegatedKind === 'desktop'
           ? 'Connector is managed by Agents Anywhere Desktop'
-          : 'Connector is managed by an external aa-connector process',
+          : this.delegatedKind === 'external'
+            ? 'Connector is managed by another local instance'
+            : 'Connector is managed by an external aa-connector process',
       )
     }
     if (this.ownership !== 'managed' || !this.adminMesh || !this.child) {
@@ -1252,6 +1548,7 @@ export class ConnectorSupervisor {
       )
       this.pendingLogin = undefined
       this.pairings.clear()
+      this.clearProfileCache()
       this.lastError = undefined
       await this.syncManagedDetails(mesh)
       return this.snapshot()
@@ -1277,6 +1574,23 @@ export class ConnectorSupervisor {
   }
 
   snapshot(): ConnectorManagementState {
+    let userSnapshot: ConnectorStatusSummary['user'] = null
+    if (this.status?.user) {
+      const base = this.status.user
+      const cached = this.status.loggedIn && this.status.serverUrl
+        && this.profileCache?.key === this.profileKey(this.status.serverUrl, base.id)
+        ? this.profileCache.profile
+        : undefined
+      const name = cached?.name ?? base.name
+      const email = cached?.email ?? base.email
+      const avatar = cached && 'avatar' in cached ? (cached.avatar ?? undefined) : base.avatar
+      userSnapshot = {
+        id: base.id,
+        ...(email ? { email } : {}),
+        ...(name ? { name } : {}),
+        ...(avatar ? { avatar } : {}),
+      }
+    }
     return {
       ownership: this.ownership,
       ...(this.delegatedKind ? { delegatedKind: this.delegatedKind } : {}),
@@ -1284,7 +1598,7 @@ export class ConnectorSupervisor {
       dataDir: this.dataDir,
       defaultServerUrl: this.defaultServerUrl,
       settings: { ...this.settings },
-      ...(this.status ? { status: { ...this.status, ...(this.status.user ? { user: { ...this.status.user } } : {}) } } : {}),
+      ...(this.status ? { status: { ...this.status, user: userSnapshot } } : {}),
       ...(this.pendingLogin ? { pendingLogin: { ...this.pendingLogin } } : {}),
       pairings: [...this.pairings.values()].map(item => ({ ...item })),
       ...(this.lastError ? { lastError: this.lastError } : {}),

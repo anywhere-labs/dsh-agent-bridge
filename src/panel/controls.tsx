@@ -36,7 +36,7 @@ export function ToggleRow({
     <div className="aaBridgeControlRow">
       <div className="aaBridgeControlCopy">
         <span className="aaBridgeControlTitleRow">
-          <span className={field.label}>{label}</span>
+          <span className="aaBridgeRowTitle">{label}</span>
           {badge !== undefined && <Tag tone="neutral" className="aaBridgeStatusTag">{badge}</Tag>}
         </span>
         {description !== undefined && <p className={field.hint}>{description}</p>}
@@ -63,7 +63,7 @@ export function ControlRow({
     <div className="aaBridgeControlRow">
       <div className="aaBridgeControlCopy">
         <span className="aaBridgeControlTitleRow">
-          <span className={field.label}>{label}</span>
+          <span className="aaBridgeRowTitle">{label}</span>
           {badge !== undefined && <Tag tone="neutral" className="aaBridgeStatusTag">{badge}</Tag>}
         </span>
         {description !== undefined && <p className={field.hint}>{description}</p>}
@@ -155,7 +155,7 @@ function ExpandableHeader({
         onClick={onToggle}
       >
         <span className="aaBridgeExpandTitleRow">
-          <span className={field.label}>{label}</span>
+          <span className="aaBridgeRowTitle">{label}</span>
           {badge !== undefined && <Tag tone="neutral" className="aaBridgeStatusTag">{badge}</Tag>}
         </span>
         {description !== undefined && <span className={field.hint}>{description}</span>}

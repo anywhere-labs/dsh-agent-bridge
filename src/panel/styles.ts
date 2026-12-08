@@ -152,8 +152,18 @@ const CSS = `
   height: 32px;
   border-radius: 50%;
   corner-shape: round;
+  overflow: hidden;
   color: var(--dsw-alias-label-tertiary);
   background: var(--dsw-alias-bg-skeleton);
+}
+
+.aaBridgeAvatarImg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  corner-shape: round;
+  object-fit: cover;
 }
 
 .aaBridgeIdentityCopy,
@@ -178,19 +188,43 @@ const CSS = `
   overflow-wrap: anywhere;
 }
 
-.aaBridgeAccountInfo {
+.aaBridgeSelectTrigger {
+  box-sizing: border-box;
   display: inline-flex;
-  flex: none;
   align-items: center;
-  gap: 2px;
+  gap: 8px;
+  height: 28px;
+  padding: 0 10px 0 12px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-module-platform);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
   color: var(--dsw-alias-label-primary);
-  font-size: 13px;
-  text-decoration: none;
+  cursor: pointer;
   white-space: nowrap;
 }
 
-.aaBridgeAccountInfo:hover {
-  text-decoration: underline;
+.aaBridgeSelectTrigger:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+@media (hover: hover) {
+  .aaBridgeSelectTrigger:hover:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.aaBridgeSelectTrigger:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+.aaBridgeSelectChevron {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .aaBridgeInlineLink {
@@ -217,13 +251,8 @@ const CSS = `
   flex-direction: column;
   justify-content: center;
   gap: 8px;
-  padding: 28px 16px;
+  padding: 24px 16px;
   text-align: center;
-}
-
-.aaBridgeSignedOut .aaBridgeActions {
-  justify-content: center;
-  margin-top: 8px;
 }
 
 .aaBridgeSignedOutTitle {
@@ -238,29 +267,10 @@ const CSS = `
   line-height: 18px;
 }
 
-.aaBridgeServerForm {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  width: min(100%, 440px);
-  margin-top: 8px;
-}
-
-.aaBridgeServerInput {
-  flex: 1 1 240px;
-  min-width: 0;
-}
-
-.aaBridgeCodeChip {
-  display: inline-block;
-  padding: 2px 8px;
-  border-radius: var(--dsw-radius-sm, 6px);
-  background: var(--dsw-alias-bg-layer-2);
-  color: var(--dsw-alias-label-primary);
-  font-family: var(--dsw-font-mono, ui-monospace, monospace);
-  font-size: 12px;
+.aaBridgeLoginInlineBody {
+  width: min(100%, 380px);
+  margin-top: 10px;
+  text-align: left;
 }
 
 .aaBridgeError {
@@ -311,7 +321,7 @@ const CSS = `
 .aaBridgeTabPanel {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 24px;
 }
 
 .aaBridgeTabPanel[hidden] {
@@ -362,7 +372,7 @@ const CSS = `
   padding: 0 16px;
   border: .5px solid var(--dsw-alias-settings-card-stroke);
   border-radius: var(--dsw-radius-xl);
-  background: transparent;
+  background: var(--dsw-alias-settings-card-fill);
 }
 
 .aaBridgeGroupCardFlush {
@@ -387,8 +397,15 @@ const CSS = `
   align-items: center;
   justify-content: space-between;
   gap: 12px 24px;
-  padding: 14px 0;
+  padding: 16px 0;
   min-width: 0;
+}
+
+.aaBridgeRowTitle {
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 22px;
+  color: var(--dsw-alias-label-primary);
 }
 
 .aaBridgeControlCopy {
@@ -471,7 +488,7 @@ const CSS = `
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 14px 0;
+  padding: 16px 0;
 }
 
 .aaBridgeExpandTrigger {
@@ -558,6 +575,10 @@ const CSS = `
   border-top: .5px solid var(--dsw-alias-border-l2);
 }
 
+.aaBridgeExpandBody > * + * {
+  border-top: .5px solid var(--dsw-alias-border-l2);
+}
+
 .aaBridgeFactRow {
   display: flex;
   align-items: baseline;
@@ -629,7 +650,7 @@ const CSS = `
   min-width: 0;
   border: .5px solid var(--dsw-alias-settings-card-stroke);
   border-radius: var(--dsw-radius-xl);
-  background: transparent;
+  background: var(--dsw-alias-settings-card-fill);
   overflow: hidden;
 }
 
@@ -638,7 +659,7 @@ const CSS = `
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 14px 16px;
+  padding: 16px;
   transition: background-color var(--ds-transition-duration-fast, .14s) ease;
 }
 
@@ -678,7 +699,7 @@ const CSS = `
 }
 
 .aaBridgeSubsetHead {
-  padding: 14px 16px;
+  padding: 16px;
 }
 
 .aaBridgeSubsetHead > .aaBridgeControlRow {
@@ -804,7 +825,7 @@ const CSS = `
 .aaBridgeLogToolbar {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-end;
   gap: 12px;
   flex-wrap: wrap;
 }
@@ -831,6 +852,10 @@ const CSS = `
   flex-wrap: wrap;
   gap: 8px 12px;
   margin: 10px 0;
+}
+
+.aaBridgeLogFiltersEnd {
+  justify-content: flex-end;
 }
 
 .aaBridgeLogLevels {
@@ -1072,6 +1097,167 @@ const CSS = `
 .aaBridgeLogTerminalLine time {
   color: var(--dsw-alias-label-secondary);
   font-variant-numeric: tabular-nums;
+}
+
+.aaBridgeSpin {
+  flex: none;
+  animation: aaBridgeSpin .9s linear infinite;
+}
+
+.aaBridgeLoginStack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+button.aaBridgeLoginPillBtn {
+  width: 100%;
+  height: 40px;
+  padding: 0 16px;
+  border-radius: 9999px;
+  font-size: 14px;
+  font-weight: 500;
+  gap: 8px;
+}
+
+button.aaBridgeLoginOutlineBtn {
+  --dsh-button-outline-color: var(--dsw-alias-border-l2);
+}
+
+button.aaBridgeLoginTextBtn {
+  width: 100%;
+  height: 34px;
+  border-radius: 9999px;
+  font-size: 13px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+@media (hover: hover) {
+  button.aaBridgeLoginTextBtn:hover:not(:disabled) {
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+.aaBridgeLoginDivider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 2px 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+}
+
+.aaBridgeLoginDivider span:first-child,
+.aaBridgeLoginDivider span:last-child {
+  flex: 1;
+  height: 0.5px;
+  background: var(--dsw-alias-border-l2);
+}
+
+.aaBridgeLoginFieldLabel {
+  display: block;
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+}
+
+span.aaBridgeLoginServerInput {
+  width: 100%;
+  box-sizing: border-box;
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 9999px;
+  gap: 8px;
+}
+
+span.aaBridgeLoginServerInput input {
+  font-size: 13px;
+}
+
+.aaBridgeLoginServerBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.aaBridgeLoginServerInfo {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+.aaBridgeLoginServerInfo svg {
+  flex: none;
+}
+
+.aaBridgeLoginServerUrl {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--dsw-font-mono, ui-monospace, monospace);
+}
+
+button.aaBridgeLoginBackBtn {
+  flex: none;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.aaBridgeLoginCodeBox {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--dsw-radius-lg, 14px);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.aaBridgeLoginCodeValue {
+  font-family: var(--dsw-font-mono, ui-monospace, monospace);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-primary);
+}
+
+.aaBridgeLoginWaitingActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.aaBridgeLoginLegal {
+  margin: 4px 0 0;
+  text-align: center;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.aaBridgeLoginLegal a {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.aaBridgeLoginLegal a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 `
 

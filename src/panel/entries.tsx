@@ -55,6 +55,10 @@ function AgentBridgeView({ t, placement }: PropsLocale<'agent-bridge'> & BridgeE
   )
 }
 
+function AgentBridgeSection({ t, placement }: PropsLocale<'agent-bridge'> & BridgeEntryFace) {
+  return <Panel language={t('language')} frame="section" placement={placement} />
+}
+
 export function registerBridgeEntries(
   ctx: Context,
   { label, placement }: { label: () => string; placement: BridgePlacement },
@@ -66,6 +70,7 @@ export function registerBridgeEntries(
       Glyph: AgentBridgeGlyph,
       Page: AgentBridgePage as ComponentType<never>,
       View: AgentBridgeView as ComponentType<never>,
+      Section: AgentBridgeSection as ComponentType<never>,
     },
   })
 }
