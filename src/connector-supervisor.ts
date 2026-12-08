@@ -22,6 +22,25 @@ import {
   type ConnectorSettings, type ConnectorStatusSummary,
 } from './management-contract.js'
 
+/**
+ * Resolve the server URL passed to `aa.v3.LocalAdmin.login_start`.
+ * When the caller explicitly provides an empty `serverUrl` (e.g. Cloud sign-in), it overrides
+ * both previously saved settings and the active/previous status server URL so signing into Cloud
+ * after a self-hosted session never silently falls back to the old self-hosted server.
+ */
+export function resolveLoginServerUrl(input: {
+  readonly requested?: string | undefined
+  readonly hasExplicitServerUrl: boolean
+  readonly savedServerUrl: string
+  readonly statusServerUrl?: string | null | undefined
+  readonly defaultServerUrl: string
+}): string {
+  if (input.hasExplicitServerUrl) {
+    return input.requested || input.defaultServerUrl
+  }
+  return input.savedServerUrl || input.statusServerUrl || input.defaultServerUrl
+}
+
 const LOCAL_ADMIN_SERVICE = 'aa.v3.LocalAdmin'
 const PROBE_TIMEOUT_MS = 1_500
 const READY_TIMEOUT_MS = 20_000
@@ -939,7 +958,13 @@ export class ConnectorSupervisor {
       if (serverUrl !== undefined) {
         this.settings = await writeConnectorSettings(this.bridgeHome, { ...current, serverUrl: requested })
       }
-      const effectiveUrl = requested || this.settings.serverUrl || this.status?.serverUrl || this.defaultServerUrl
+      const effectiveUrl = resolveLoginServerUrl({
+        requested,
+        hasExplicitServerUrl: serverUrl !== undefined,
+        savedServerUrl: this.settings.serverUrl,
+        statusServerUrl: this.status?.serverUrl,
+        defaultServerUrl: this.defaultServerUrl,
+      })
       const started = await mesh.unary<{ server_url?: string; access_level?: 'device' | 'full' }, RawPendingLogin>(
         LOCAL_ADMIN_SERVICE,
         'login_start',

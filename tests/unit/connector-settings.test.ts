@@ -4,11 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import {
-  connectorSettingsPath, normalizeServerUrl, parseConnectorSettings, readConnectorSettings, writeConnectorSettings,
+  connectorSettingsPath, DEFAULT_CONNECTOR_SERVER_URL, normalizeServerUrl, parseConnectorSettings, readConnectorSettings,
+  writeConnectorSettings,
 } from '../../src/connector-settings.js'
 import { DEFAULT_CONNECTOR_SETTINGS } from '../../src/management-contract.js'
 
 test('connector-settings defaults when missing and persists normalized values with 0600 mode', async () => {
+  assert.equal(DEFAULT_CONNECTOR_SERVER_URL, 'https://v3.agents-anywhere.com/api/control')
   const dir = await mkdtemp(join(tmpdir(), 'dsh-bridge-conn-settings-'))
   try {
     assert.deepEqual(await readConnectorSettings(dir), DEFAULT_CONNECTOR_SETTINGS)

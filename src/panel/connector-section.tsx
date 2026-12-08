@@ -92,6 +92,7 @@ export function useConnectorController(
   const [loginUrl, setLoginUrl] = useState<string | null>(null)
   const mounted = useRef(true)
   const inFlight = useRef(false)
+  const lastSyncedServerUrl = useRef<string | undefined>(connector?.settings.serverUrl)
 
   useEffect(() => {
     mounted.current = true
@@ -99,11 +100,14 @@ export function useConnectorController(
   }, [])
 
   useEffect(() => {
-    if (connector?.settings.serverUrl && !serverUrl) {
-      setServerUrl(connector.settings.serverUrl)
+    const saved = connector?.settings.serverUrl
+    if (saved === lastSyncedServerUrl.current) return
+    lastSyncedServerUrl.current = saved
+    if (saved) {
+      setServerUrl(saved)
       setShowServer(true)
     }
-  }, [connector?.settings.serverUrl, serverUrl])
+  }, [connector?.settings.serverUrl])
 
   useEffect(() => {
     if (!connector?.pendingLogin) setLoginUrl(null)
@@ -179,6 +183,10 @@ export function useConnectorController(
     setLoginUrl(null)
     const targetUrl = target === 'cloud' ? '' : serverUrl.trim()
     void runAction(`login:${target}`, { action: 'connectorLoginStart', serverUrl: targetUrl }, (next) => {
+      if (target === 'cloud') {
+        setServerUrl('')
+        setShowServer(false)
+      }
       const pending = next.connector?.pendingLogin
       const url = pending?.verificationUriComplete || pending?.verificationUri
       if (url) {

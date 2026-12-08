@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { DEFAULT_CONNECTOR_SETTINGS, type ConnectorSettings } from './management-contract.js'
 import { writePrivateJson } from './startup-settings.js'
 
-export const DEFAULT_CONNECTOR_SERVER_URL = 'https://web.agents-anywhere.com'
+export const DEFAULT_CONNECTOR_SERVER_URL = 'https://v3.agents-anywhere.com/api/control'
 
 export function connectorSettingsPath(home: string): string {
   return join(home, 'connector.json')

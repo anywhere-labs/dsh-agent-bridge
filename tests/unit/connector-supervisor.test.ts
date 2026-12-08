@@ -9,7 +9,7 @@ import test from 'node:test'
 import { findRouterBinary, LocalRouter, Mesh, query, Router, service, z } from 'meshcall'
 import { generateApiKey } from '../../src/aap/local-router.js'
 import { writeConnectorSettings } from '../../src/connector-settings.js'
-import { ConnectorSupervisor } from '../../src/connector-supervisor.js'
+import { ConnectorSupervisor, resolveLoginServerUrl } from '../../src/connector-supervisor.js'
 import type { DesktopDetection, DesktopLaunchTarget } from '../../src/desktop/detect.js'
 import { V3_DESKTOP_PROTOCOL } from '../../src/desktop/launch.js'
 import { processAlive } from '../../src/endpoint.js'
@@ -452,4 +452,55 @@ test('ConnectorSupervisor stops embedded Connector and surfaces error when Deskt
     await supervisor.close().catch(() => undefined)
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test('resolveLoginServerUrl switches back to default Cloud URL when an empty serverUrl is explicitly passed', () => {
+  const cloud = 'https://v3.agents-anywhere.com/api/control'
+  assert.equal(
+    resolveLoginServerUrl({
+      requested: '',
+      hasExplicitServerUrl: true,
+      savedServerUrl: 'http://127.0.0.1:8080',
+      statusServerUrl: 'http://127.0.0.1:8080',
+      defaultServerUrl: cloud,
+    }),
+    cloud,
+  )
+  assert.equal(
+    resolveLoginServerUrl({
+      requested: 'https://self.example.com',
+      hasExplicitServerUrl: true,
+      savedServerUrl: '',
+      statusServerUrl: cloud,
+      defaultServerUrl: cloud,
+    }),
+    'https://self.example.com',
+  )
+  assert.equal(
+    resolveLoginServerUrl({
+      hasExplicitServerUrl: false,
+      savedServerUrl: 'https://saved.example.com',
+      statusServerUrl: 'http://127.0.0.1:8080',
+      defaultServerUrl: cloud,
+    }),
+    'https://saved.example.com',
+  )
+  assert.equal(
+    resolveLoginServerUrl({
+      hasExplicitServerUrl: false,
+      savedServerUrl: '',
+      statusServerUrl: 'http://127.0.0.1:8080',
+      defaultServerUrl: cloud,
+    }),
+    'http://127.0.0.1:8080',
+  )
+  assert.equal(
+    resolveLoginServerUrl({
+      hasExplicitServerUrl: false,
+      savedServerUrl: '',
+      statusServerUrl: null,
+      defaultServerUrl: cloud,
+    }),
+    cloud,
+  )
 })
