@@ -96,7 +96,7 @@ jobs:
           git -C "$UPSTREAM_DIR" sparse-checkout set connector-v3 vendor/aap
           git -C "$UPSTREAM_DIR" fetch --depth=1 origin "$UPSTREAM_REF"
           git -C "$UPSTREAM_DIR" checkout FETCH_HEAD
-          (cd "$UPSTREAM_DIR/connector-v3" && (corepack yarn install --immutable || corepack yarn install) && corepack yarn build)
+          (cd "$UPSTREAM_DIR/connector-v3" && YARN_ENABLE_IMMUTABLE_INSTALLS=false YARN_NPM_MINIMAL_AGE_GATE=0 corepack yarn install && corepack yarn build)
           pnpm install --frozen-lockfile
           AA_CONNECTOR_SRC="$UPSTREAM_DIR/connector-v3" node scripts/vendor-connector.mjs --update-package
           rm -rf "${RUNNER_TEMP}/upstream"

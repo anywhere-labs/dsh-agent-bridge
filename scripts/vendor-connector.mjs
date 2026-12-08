@@ -24,8 +24,13 @@ async function exists(path) {
   }
 }
 
-function run(cmd, args, cwd) {
-  const result = spawnSync(cmd, args, { cwd, stdio: 'inherit', shell: process.platform === 'win32' })
+function run(cmd, args, cwd, extraEnv) {
+  const result = spawnSync(cmd, args, {
+    cwd,
+    stdio: 'inherit',
+    shell: process.platform === 'win32',
+    ...(extraEnv ? { env: { ...process.env, ...extraEnv } } : {}),
+  })
   if (result.status !== 0) {
     throw new Error(`${cmd} ${args.join(' ')} failed (${result.status ?? result.signal})`)
   }
@@ -47,11 +52,10 @@ const warningsDist = join(sourceDir, 'dist/src/common/warnings.js')
 if (!(await exists(cliRunnerDist)) || !(await exists(warningsDist))) {
   if (!(await exists(join(sourceDir, 'node_modules')))) {
     console.log(`Installing connector-v3 dependencies in ${sourceDir}...`)
-    try {
-      run('corepack', ['yarn', 'install', '--immutable'], sourceDir)
-    } catch {
-      run('corepack', ['yarn', 'install'], sourceDir)
-    }
+    run('corepack', ['yarn', 'install'], sourceDir, {
+      YARN_ENABLE_IMMUTABLE_INSTALLS: 'false',
+      YARN_NPM_MINIMAL_AGE_GATE: '0',
+    })
   }
   console.log(`Building connector-v3 in ${sourceDir}...`)
   run('corepack', ['yarn', 'build'], sourceDir)
