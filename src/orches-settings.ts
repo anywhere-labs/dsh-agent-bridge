@@ -1,20 +1,14 @@
 /** Machine-local Orches multi-agent orchestration preferences (`orches.json`). */
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { createJsonStore } from './json-store.js'
 import {
   DEFAULT_ORCHES_SETTINGS,
   type OrchesAgentModelPolicy,
   type OrchesSettings,
 } from './management-contract.js'
-import { writePrivateJson } from './startup-settings.js'
 
 export const DEFAULT_AGENT_MODEL_POLICY: OrchesAgentModelPolicy = {
   allowModelSelection: false,
   allowedModels: [],
-}
-
-export function orchesSettingsPath(home: string): string {
-  return join(home, 'orches.json')
 }
 
 export function parseOrchesAgentModelPolicy(value: unknown): OrchesAgentModelPolicy {
@@ -108,17 +102,13 @@ export function parseOrchesSettings(value: unknown): OrchesSettings {
   }
 }
 
-export async function readOrchesSettings(home: string): Promise<OrchesSettings> {
-  try {
-    return parseOrchesSettings(JSON.parse(await readFile(orchesSettingsPath(home), 'utf8')))
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ...DEFAULT_ORCHES_SETTINGS }
-    throw new Error('Cannot read Orches settings; save Orches preferences in the panel to repair orches.json', { cause: error })
-  }
-}
+const orchesStore = createJsonStore<OrchesSettings>({
+  filename: 'orches.json',
+  defaults: () => ({ ...DEFAULT_ORCHES_SETTINGS }),
+  parse: parseOrchesSettings,
+  repairHint: 'Cannot read Orches settings; save Orches preferences in the panel to repair orches.json',
+})
 
-export async function writeOrchesSettings(home: string, value: unknown): Promise<OrchesSettings> {
-  const parsed = parseOrchesSettings(value)
-  await writePrivateJson(home, 'orches.json', parsed)
-  return parsed
-}
+export const orchesSettingsPath = orchesStore.path
+export const readOrchesSettings = orchesStore.read
+export const writeOrchesSettings = orchesStore.write

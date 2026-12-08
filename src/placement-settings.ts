@@ -1,8 +1,6 @@
 /** Machine-local UI entry visibility preferences (`placement.json`) for sidebar and conversation views. */
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { createJsonStore } from './json-store.js'
 import { DEFAULT_PLACEMENT_SETTINGS, type PlacementSettings } from './management-contract.js'
-import { writePrivateJson } from './startup-settings.js'
 
 export function parsePlacementSettings(
   value: unknown,
@@ -24,18 +22,15 @@ export function parsePlacementSettings(
   }
 }
 
-export async function readPlacementSettings(home: string): Promise<PlacementSettings> {
-  try {
-    return parsePlacementSettings(JSON.parse(await readFile(join(home, 'placement.json'), 'utf8')))
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ...DEFAULT_PLACEMENT_SETTINGS }
-    throw new Error('Cannot read placement settings; save Display preferences in the panel to repair placement.json', { cause: error })
-  }
-}
+const placementStore = createJsonStore<PlacementSettings>({
+  filename: 'placement.json',
+  defaults: () => ({ ...DEFAULT_PLACEMENT_SETTINGS }),
+  parse: raw => parsePlacementSettings(raw),
+  repairHint: 'Cannot read placement settings; save Display preferences in the panel to repair placement.json',
+})
+
+export const readPlacementSettings = placementStore.read
 
 export async function writePlacementSettings(home: string, patch: unknown): Promise<PlacementSettings> {
-  const current = await readPlacementSettings(home).catch(() => ({ ...DEFAULT_PLACEMENT_SETTINGS }))
-  const next = parsePlacementSettings(patch, current)
-  await writePrivateJson(home, 'placement.json', next)
-  return next
+  return await placementStore.patch(home, patch, parsePlacementSettings)
 }
