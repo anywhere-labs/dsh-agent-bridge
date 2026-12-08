@@ -110,7 +110,7 @@
     "zod": "^4.1.0"
   },
   "devDependencies": {
-    "@anywhere-labs/aa-connector-v3": "file:./vendor/connector/anywhere-labs-aa-connector-v3-3.0.0-alpha.1.tgz",
+    "@anywhere-labs/aa-connector-v3": "file:./vendor/connector/anywhere-labs-aa-connector-v3-3.0.0-beta.1.tgz",
     "@anywhere-labs/aap": "file:./vendor/aap/anywhere-labs-aap-0.1.0.tgz",
     "@deepseek-ai/cordis": "4.2.0-alpha.3",
     "@deepseek-ai/cordis-plugin-group": "1.2.0-alpha.3",

@@ -9,6 +9,7 @@ import test from 'node:test'
 import { findRouterBinary, LocalRouter, Mesh, query, Router, service, z } from 'meshcall'
 import { generateApiKey } from '../../src/aap/local-router.js'
 import { writeConnectorSettings } from '../../src/connector-settings.js'
+import { BUNDLED_CONNECTOR_META } from '../../src/connector-bundled-meta.js'
 import { ConnectorSupervisor, resolveLoginServerUrl } from '../../src/connector-supervisor.js'
 import type { DesktopDetection, DesktopLaunchTarget } from '../../src/desktop/detect.js'
 import { V3_DESKTOP_PROTOCOL } from '../../src/desktop/launch.js'
@@ -212,7 +213,7 @@ test('ConnectorSupervisor spawns real lib/connector.js, exposes token-free statu
     assert.ok(started.status)
     const childPid = started.status.pid
     assert.ok(childPid > 0)
-    assert.equal(started.status.connectorVersion, '3.0.0-alpha.1')
+    assert.equal(started.status.connectorVersion, BUNDLED_CONNECTOR_META.version)
     assert.equal(started.status.loggedIn, false)
     assert.equal(started.status.connection, 'offline')
 

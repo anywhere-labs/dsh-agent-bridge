@@ -1,0 +1,51 @@
+name: Publish Connector Dist
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'vendor/connector/**'
+      - 'src/connector-entry.ts'
+      - 'src/connector-bundled-meta.ts'
+      - 'scripts/generate-connector-manifest.mjs'
+      - 'tsdown.config.ts'
+      - 'package.json'
+  workflow_dispatch:
+
+concurrency:
+  group: publish-connector
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run check
+
+      - name: Generate connector hot-update manifest and bundle
+        env:
+          CONNECTOR_SIGNING_PRIVATE_KEY: ${{ secrets.CONNECTOR_SIGNING_PRIVATE_KEY }}
+        run: node scripts/generate-connector-manifest.mjs --out _connector_dist
+
+      - name: Push connector-dist branch
+        run: |
+          cd _connector_dist
+          git init -b connector-dist
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .
+          git commit -m "chore(connector-dist): publish $(node -e "const m=JSON.parse(require('fs').readFileSync('connector-manifest.json','utf8')); console.log(m.version + ' (' + m.sha256.slice(0,12) + ')')")"
+          git push --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:refs/heads/connector-dist

@@ -192,6 +192,11 @@ export function installManagement(ctx: Context, bridge: AcpBridge, home: string,
               else if (body.action === 'connectorToggle') {
                 if (typeof body.enabled !== 'boolean') throw new Error('Invalid connector enabled flag')
                 await requireConnector().setEnabled(body.enabled)
+              } else if (body.action === 'connectorAutoUpdate') {
+                if (typeof body.enabled !== 'boolean') throw new Error('Invalid connector autoUpdate flag')
+                await requireConnector().setAutoUpdate(body.enabled)
+              } else if (body.action === 'connectorCheckUpdate') {
+                await requireConnector().checkForUpdate()
               } else if (body.action === 'connectorStart') {
                 await requireConnector().start()
               } else if (body.action === 'connectorOpenDesktop') {

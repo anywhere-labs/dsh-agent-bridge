@@ -36,8 +36,15 @@ export function parseConnectorSettings(value: unknown): ConnectorSettings {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid connector settings')
   const record = value as Record<string, unknown>
   if (typeof record.enabled !== 'boolean') throw new Error('Invalid connector settings: enabled must be a boolean')
+  if (record.autoUpdate !== undefined && typeof record.autoUpdate !== 'boolean') {
+    throw new Error('Invalid connector settings: autoUpdate must be a boolean')
+  }
   const serverUrl = record.serverUrl === undefined ? '' : normalizeServerUrl(record.serverUrl)
-  return { enabled: record.enabled, serverUrl }
+  return {
+    enabled: record.enabled,
+    serverUrl,
+    ...(record.autoUpdate !== undefined ? { autoUpdate: record.autoUpdate } : {}),
+  }
 }
 
 export async function readConnectorSettings(home: string): Promise<ConnectorSettings> {

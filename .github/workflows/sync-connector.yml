@@ -1,0 +1,128 @@
+name: Sync Connector
+
+on:
+  schedule:
+    - cron: '0 */2 * * *'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Agents-Anywhere git ref to sync from'
+        default: 'main'
+      force:
+        description: 'Run sync even when upstream commit matches provenance.json'
+        type: boolean
+        default: false
+  repository_dispatch:
+    types: [sync-connector]
+
+concurrency:
+  group: sync-connector
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check upstream Agents-Anywhere connector commit
+        id: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_REF: ${{ inputs.ref || github.event.client_payload.ref || 'main' }}
+          FORCE: ${{ inputs.force || github.event.client_payload.force || false }}
+        run: |
+          CURRENT=$(node -e "console.log(JSON.parse(require('fs').readFileSync('vendor/connector/provenance.json','utf8')).commit || '')")
+          LATEST=$(node -e '
+            const { execFileSync } = require("node:child_process");
+            const ref = encodeURIComponent(process.env.INPUT_REF || "main");
+            const paths = ["connector-v3", "vendor/aap"];
+            const candidates = [];
+            for (const p of paths) {
+              const out = execFileSync("gh", ["api", `repos/anywhere-labs/Agents-Anywhere/commits?path=${p}&sha=${ref}&per_page=1`], { encoding: "utf8" });
+              const arr = JSON.parse(out);
+              if (arr[0]?.sha) {
+                candidates.push({ sha: arr[0].sha, date: Date.parse(arr[0].commit?.committer?.date || 0) || 0 });
+              }
+            }
+            candidates.sort((a, b) => b.date - a.date);
+            console.log(candidates[0]?.sha || "");
+          ')
+          echo "current=$CURRENT"
+          echo "latest=$LATEST"
+          if [ -z "$LATEST" ]; then
+            echo "Could not resolve latest upstream commit" >&2
+            exit 1
+          fi
+          echo "commit=$LATEST" >> "$GITHUB_OUTPUT"
+          echo "ref=$INPUT_REF" >> "$GITHUB_OUTPUT"
+          if [ "$CURRENT" = "$LATEST" ] && [ "$FORCE" != "true" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Already synced with $LATEST"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout Agents-Anywhere connector-v3
+        if: steps.upstream.outputs.changed == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: anywhere-labs/Agents-Anywhere
+          ref: ${{ steps.upstream.outputs.ref }}
+          path: _upstream/Agents-Anywhere
+          sparse-checkout: |
+            connector-v3
+            vendor/aap
+
+      - uses: pnpm/action-setup@v4
+        if: steps.upstream.outputs.changed == 'true'
+
+      - uses: actions/setup-node@v4
+        if: steps.upstream.outputs.changed == 'true'
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Build upstream connector-v3 and re-vendor
+        if: steps.upstream.outputs.changed == 'true'
+        env:
+          AA_CONNECTOR_COMMIT: ${{ steps.upstream.outputs.commit }}
+        run: |
+          corepack enable
+          (cd _upstream/Agents-Anywhere/connector-v3 && (corepack yarn install --immutable || corepack yarn install) && corepack yarn build)
+          pnpm install --frozen-lockfile
+          AA_CONNECTOR_SRC="$PWD/_upstream/Agents-Anywhere/connector-v3" node scripts/vendor-connector.mjs --update-package
+          rm -rf _upstream
+          pnpm install --no-frozen-lockfile
+          pnpm run check
+
+      - name: Create or update PR
+        if: steps.upstream.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_COMMIT: ${{ steps.upstream.outputs.commit }}
+        run: |
+          if git diff --quiet && [ -z "$(git status --porcelain vendor/connector src/connector-bundled-meta.ts)" ]; then
+            echo "No changes after re-vendoring."
+            exit 0
+          fi
+          VERSION=$(node -e "console.log(JSON.parse(require('fs').readFileSync('vendor/connector/provenance.json','utf8')).version)")
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B chore/sync-connector
+          git add vendor/connector src/connector-bundled-meta.ts package.json pnpm-lock.yaml
+          git commit -m "chore(connector): sync @anywhere-labs/aa-connector-v3 ${VERSION} (${UPSTREAM_COMMIT:0:8})"
+          git push --force-with-lease origin HEAD:chore/sync-connector
+          BODY="Automated sync of \`@anywhere-labs/aa-connector-v3\` from \`anywhere-labs/Agents-Anywhere@main\` (\`${UPSTREAM_COMMIT}\`, version \`${VERSION}\`)."
+          EXISTING=$(gh pr list --base main --head chore/sync-connector --state open --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            gh pr edit "$EXISTING" --title "chore(connector): sync ${VERSION} (${UPSTREAM_COMMIT:0:8})" --body "$BODY"
+          else
+            gh pr create --base main --head chore/sync-connector --title "chore(connector): sync ${VERSION} (${UPSTREAM_COMMIT:0:8})" --body "$BODY"
+          fi
