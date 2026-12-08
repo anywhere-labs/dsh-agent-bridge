@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto'
 import { chmod, lstat, mkdir, readdir, rm, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
+import { format } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { DshAapHandler } from './aap/handler.js'
 import { startBridgeLocalRouter, type BridgeLocalRouterHandle } from './aap/local-router.js'
@@ -24,6 +25,8 @@ import { processAlive, readRecords, writeRecord, type EndpointRecord } from './e
 import { DshHost } from './host/dsh-host.js'
 import { InteractionHub } from './host/interactions.js'
 import type { Log } from './host/log.js'
+import type { RuntimeLogStore } from './logs/runtime-logs.js'
+import { errorDetails } from './logs/sanitize.js'
 import { withdrawLauncher, writeLauncher, type LauncherTarget } from './launcher.js'
 import { DEFAULT_ROUTER_SETTINGS, type ConnectionState } from './management-contract.js'
 import { routerAuthDirectory, routerAuthPath } from './paths.js'
@@ -40,16 +43,39 @@ const BRIDGE_VERSION = packageVersion('@agents-anywhere/dsh-agent-bridge/package
 
 /** MeshCall diagnostics through the plugin log; request content is never logged. */
 class BridgeRpcLogger implements RpcLogger {
-  constructor(private readonly sink: Log) {}
-  bind(_context: LogContext): RpcLogger { return this }
-  log(level: LogLevel, message: string): void {
-    if (level === 'error') this.sink.warn(`agent-bridge rpc: ${message}`)
-    else if (level === 'warning') this.sink.info(`agent-bridge rpc: ${message}`)
+  constructor(
+    private readonly sink: Log,
+    private readonly runtimeLogs?: RuntimeLogStore,
+    private readonly fields: Record<string, string | number | boolean> = {},
+  ) {}
+  bind(context: LogContext): RpcLogger {
+    const next: Record<string, string | number | boolean> = { ...this.fields }
+    for (const [key, value] of Object.entries(context)) {
+      if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+        next[key] = value
+      }
+    }
+    return new BridgeRpcLogger(this.sink, this.runtimeLogs, next)
+  }
+  log(level: LogLevel, message: string, ...args: unknown[]): void {
+    const safeArgs = args.map(value => value instanceof Error ? JSON.stringify(errorDetails(value)) : value)
+    const formatted = safeArgs.length > 0 ? format(message, ...safeArgs) : message
+    if (level === 'error') this.sink.warn(`agent-bridge rpc: ${formatted}`)
+    else if (level === 'warning') this.sink.info(`agent-bridge rpc: ${formatted}`)
+    if (this.runtimeLogs && (level === 'error' || level === 'warning')) {
+      this.runtimeLogs.record({
+        source: 'bridge',
+        level: level === 'warning' ? 'warn' : 'error',
+        name: 'dsh-bridge.rpc',
+        message: formatted,
+        ...(Object.keys(this.fields).length > 0 ? { fields: this.fields } : {}),
+      })
+    }
   }
   debug(): void {}
   info(): void {}
-  warning(message: string): void { this.log('warning', message) }
-  error(message: string): void { this.log('error', message) }
+  warning(message: string, ...args: unknown[]): void { this.log('warning', message, ...args) }
+  error(message: string, ...args: unknown[]): void { this.log('error', message, ...args) }
 }
 
 /**
@@ -73,6 +99,10 @@ export interface BridgeOptions {
   routerPort?: number
   /** Optional explicit `meshcall-router` binary path. */
   routerBinaryPath?: string
+  /** Optional unified runtime log store for structured bridge events and token redaction. */
+  runtimeLogs?: RuntimeLogStore
+  /** Raw host logger used by RPC adapter to avoid double-recording into `runtimeLogs`. */
+  rpcSinkLog?: Log
 }
 
 const AAP_BASE_SERVICES = [AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE] as const
@@ -181,6 +211,13 @@ export class AcpBridge implements AcpServer {
     if (this.closed) throw new Error('The agent bridge is closing.')
     const connection = new AcpConnection(this.host, this.hub, this.log, { version: BRIDGE_VERSION }, this.changed)
     this.connections.add(connection)
+    this.options.runtimeLogs?.record({
+      source: 'bridge',
+      level: 'info',
+      name: 'dsh-bridge.acp',
+      message: 'acp.connection.opened',
+      fields: { connections: this.connections.size },
+    })
     this.changed()
     const onAbort = () => { void connection.close().catch(error => this.log.debug('agent-bridge: connection close failed', error)) }
     signal.addEventListener('abort', onAbort, { once: true })
@@ -189,6 +226,13 @@ export class AcpBridge implements AcpServer {
     } finally {
       signal.removeEventListener('abort', onAbort)
       this.connections.delete(connection)
+      this.options.runtimeLogs?.record({
+        source: 'bridge',
+        level: 'info',
+        name: 'dsh-bridge.acp',
+        message: 'acp.connection.closed',
+        fields: { connections: this.connections.size },
+      })
       this.changed()
     }
   }
@@ -211,19 +255,27 @@ export class AcpBridge implements AcpServer {
       serviceNames: ALL_SERVICES,
       port,
       ...(this.options.routerBinaryPath ? { binaryPath: this.options.routerBinaryPath } : {}),
-      logger: new BridgeRpcLogger(this.log),
+      logger: new BridgeRpcLogger(this.options.rpcSinkLog ?? this.log, this.options.runtimeLogs),
     })
     if (this.closed) {
       await router.close().catch(() => undefined)
       return
     }
     this.router = router
+    this.options.runtimeLogs?.addSecret(router.clientToken)
     if (router.portFallbackReason) {
       this.log.warn(
         `agent-bridge: configured port ${router.requestedPort} unavailable (${router.portFallbackReason}); using port ${router.port}`,
       )
     }
     this.log.info(`agent-bridge: local MeshCall Router listening at ${router.url} (HTTP ${router.httpUrl})`)
+    this.options.runtimeLogs?.record({
+      source: 'bridge',
+      level: 'info',
+      name: 'dsh-bridge',
+      message: 'bridge.listening',
+      fields: { port: router.port },
+    })
 
     // DSH Desktop runs its host with ELECTRON_RUN_AS_NODE=1, which proves its binary allows
     // Node mode. Any other Electron host could start a second app instead: use Node from PATH.

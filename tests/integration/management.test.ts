@@ -5,8 +5,10 @@ import test from 'node:test'
 import { methods } from '@agentclientprotocol/sdk'
 import { applicationId, registerApplication, type Application } from '../../src/applications.js'
 import {
-  CONNECTIONS_PATH, DEFAULT_PLACEMENT_SETTINGS, MANAGEMENT_PATH, PLACEMENT_PATH,
-  type ConnectionState, type ManagementState, type PlacementSettings,
+  CONNECTOR_LOGS_PATH, CONNECTIONS_PATH, DEFAULT_PLACEMENT_SETTINGS, MANAGEMENT_PATH, PLACEMENT_PATH,
+  RUNTIME_LOGS_PATH, STARTUP_DIAGNOSTICS_PATH,
+  type ConnectionState, type ConnectorLogPage, type ManagementState, type PlacementSettings,
+  type RuntimeLogPage, type StartupFailureDiagnostic,
 } from '../../src/management-contract.js'
 import { interactionPeer } from '../../src/host/interaction-stream.js'
 import { launcherPath } from '../../src/paths.js'
@@ -268,5 +270,73 @@ test('management reads and persists UI entry placement settings', { timeout: 60_
 
     const invalid = await request({ sidebar: 'nope' })
     assert.equal(invalid.status, 400)
+  } finally { await host.close() }
+})
+
+test('management serves owner-only runtime logs, connector bootstrap logs, and startup diagnostics without leaking secrets', { timeout: 60_000 }, async () => {
+  const host = await startHost({
+    prepare: async acpHome => {
+      await mkdir(join(acpHome, 'connector-v3', 'logs'), { recursive: true })
+      await writeFile(
+        join(acpHome, 'connector-v3', 'logs', 'connector-000001.ndjson'),
+        `${JSON.stringify({ seq: 1, ts: new Date().toISOString(), level: 'info', source: 'connector', message: 'connector.seeded', fields: { api_key: 'seeded-secret' } })}\n`,
+      )
+      await mkdir(join(acpHome, 'logs'), { recursive: true })
+      await writeFile(
+        join(acpHome, 'logs', 'connector-output.json'),
+        JSON.stringify([{ id: 10, time: new Date().toISOString(), text: '[process] seeded bootstrap line' }]),
+      )
+    },
+  })
+  try {
+    const handler = host.ctx.connection.createSharedFetchHandler('/api')
+    const ownerPeer = interactionPeer(host.ctx.connection)
+    const remotePeer = { ...ownerPeer, principal: { kind: 'remote' } } as unknown as typeof ownerPeer
+    const get = (path: string, peer = ownerPeer) => handler.fetch(new Request(`http://localhost${path}`), peer)
+
+    for (const path of [RUNTIME_LOGS_PATH, CONNECTOR_LOGS_PATH, STARTUP_DIAGNOSTICS_PATH]) {
+      const forbidden = await get(path, remotePeer)
+      assert.equal(forbidden.status, 403, `remote peer must be forbidden on ${path}`)
+    }
+
+    const logsRes = await get(RUNTIME_LOGS_PATH)
+    assert.equal(logsRes.status, 200)
+    const logsPage = await logsRes.json() as RuntimeLogPage
+    assert.equal(logsPage.available, true)
+    assert.ok(logsPage.items.some(item => item.source === 'bridge' && item.message === 'bridge.listening'))
+    assert.ok(logsPage.items.some(item => item.source === 'connector' && item.message === 'connector.seeded'))
+
+    const [record] = await readRecords(host.acpHome)
+    assert.ok(record)
+    assert.doesNotMatch(JSON.stringify(logsPage), new RegExp(record.record.token, 'u'))
+    assert.doesNotMatch(JSON.stringify(logsPage), /seeded-secret/u)
+
+    const filteredRes = await get(`${RUNTIME_LOGS_PATH}?source=connector&minLevel=info`)
+    assert.equal(filteredRes.status, 200)
+    const filteredPage = await filteredRes.json() as RuntimeLogPage
+    assert.equal(filteredPage.items.length, 1)
+    assert.equal(filteredPage.items[0]?.source, 'connector')
+
+    const badLogsRes = await get(`${RUNTIME_LOGS_PATH}?source=invalid`)
+    assert.equal(badLogsRes.status, 400)
+
+    const bootRes = await get(CONNECTOR_LOGS_PATH)
+    assert.equal(bootRes.status, 200)
+    const bootPage = await bootRes.json() as ConnectorLogPage
+    assert.equal(bootPage.entries.length, 1)
+    assert.equal(bootPage.entries[0]?.text, '[process] seeded bootstrap line')
+
+    const badBootRes = await get(`${CONNECTOR_LOGS_PATH}?before=1&after=2`)
+    assert.equal(badBootRes.status, 400)
+
+    const diagRes = await get(STARTUP_DIAGNOSTICS_PATH)
+    assert.equal(diagRes.status, 200)
+    const diags = await diagRes.json() as StartupFailureDiagnostic[]
+    assert.deepEqual(diags, [])
+
+    await host.unload()
+    assert.equal((await get(RUNTIME_LOGS_PATH)).status, 404)
+    assert.equal((await get(CONNECTOR_LOGS_PATH)).status, 404)
+    assert.equal((await get(STARTUP_DIAGNOSTICS_PATH)).status, 404)
   } finally { await host.close() }
 })

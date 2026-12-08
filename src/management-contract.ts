@@ -2,6 +2,72 @@
 export const MANAGEMENT_PATH = '/api/agents-anywhere/agent-bridge'
 export const CONNECTIONS_PATH = `${MANAGEMENT_PATH}/connections`
 export const PLACEMENT_PATH = `${MANAGEMENT_PATH}/placement`
+export const RUNTIME_LOGS_PATH = `${MANAGEMENT_PATH}/logs`
+export const CONNECTOR_LOGS_PATH = `${MANAGEMENT_PATH}/connector-logs`
+export const STARTUP_DIAGNOSTICS_PATH = `${MANAGEMENT_PATH}/startup-diagnostics`
+
+export type RuntimeLogSource = 'plugin' | 'bridge' | 'connector'
+export type RuntimeLogLevel = 'debug' | 'info' | 'warn' | 'error'
+export type RuntimeLogOutcome = 'success' | 'failure' | 'pending' | 'info'
+
+export interface RuntimeLogEntry {
+  seq: number
+  time: string
+  source: RuntimeLogSource
+  level: RuntimeLogLevel
+  name: string
+  message: string
+  details?: string | null
+  exception?: string | null
+  method?: string
+  outcome?: RuntimeLogOutcome
+}
+
+export interface RuntimeLogQuery {
+  source?: RuntimeLogSource | null
+  minLevel?: RuntimeLogLevel | null
+  beforeSeq?: number | null
+  afterSeq?: number | null
+  limit?: number
+}
+
+export interface RuntimeLogPage {
+  available: boolean
+  items: RuntimeLogEntry[]
+  firstSeq: number | null
+  lastSeq: number | null
+  total: number
+  hasMoreBefore: boolean
+  hasMoreAfter: boolean
+  logsPath: string | null
+  updatedAt: string
+}
+
+export interface ConnectorLogEntry {
+  id: number
+  time: string
+  text: string
+}
+
+export interface ConnectorLogQuery {
+  before?: number
+  after?: number
+}
+
+export interface ConnectorLogPage {
+  entries: ConnectorLogEntry[]
+  hasMore: boolean
+  oldestId: number | null
+  newestId: number | null
+}
+
+export interface StartupFailureDiagnostic {
+  time: string
+  source: 'plugin' | 'bridge'
+  event: string
+  message: string
+  details: string
+}
 export interface PlacementSettings {
   sidebar: boolean
   conversation: boolean

@@ -442,6 +442,257 @@ const CSS = `
 .aaBridgeDangerFill:hover:not(:disabled) {
   background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 88%, #000);
 }
+
+.aaBridgeLogsWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.aaBridgeLogSources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.aaBridgeLogPanel {
+  min-width: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+}
+
+.aaBridgeLogToolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.aaBridgeLogHeading h3 {
+  margin: 0 0 2px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.aaBridgeLogHeading p,
+.aaBridgeLogPanel .aaBridgeLogStatus {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.aaBridgeLogFilters {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin: 10px 0;
+}
+
+.aaBridgeLogLevels {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.aaBridgeLogEntries {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  max-height: 52dvh;
+  min-height: 180px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  user-select: text;
+}
+
+.aaBridgeLogEntries:focus-visible,
+.aaBridgeLogTerminal:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+
+.aaBridgeLogEntry {
+  border-top: .5px solid var(--dsw-alias-border-l2);
+}
+
+.aaBridgeLogSummary {
+  display: grid;
+  grid-template-columns: 12px 68px 74px 44px minmax(0, 1fr) 48px;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  cursor: pointer;
+  list-style: none;
+  white-space: nowrap;
+}
+
+.aaBridgeLogSummary::-webkit-details-marker {
+  display: none;
+}
+
+.aaBridgeLogSummary::before {
+  content: '›';
+  color: var(--dsw-alias-label-secondary);
+  text-align: center;
+  transition: transform .15s ease;
+}
+
+.aaBridgeLogEntry details[open] > .aaBridgeLogSummary::before {
+  transform: rotate(90deg);
+}
+
+.aaBridgeLogSummary:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: -2px;
+  border-radius: 4px;
+}
+
+.aaBridgeLogSummary time {
+  color: var(--dsw-alias-label-secondary);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+}
+
+.aaBridgeLogSourceBadge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: .5px solid var(--dsw-alias-border-l2);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+  color: var(--dsw-alias-label-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.aaBridgeLogLevelBadge {
+  font: 11px var(--dsw-font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+  color: var(--dsw-alias-label-secondary);
+  text-align: center;
+}
+
+.aaBridgeLogLevelBadge[data-level='warn'] {
+  color: var(--dsw-alias-state-warning-primary, #d97706);
+  font-weight: 500;
+}
+
+.aaBridgeLogLevelBadge[data-level='error'] {
+  color: var(--dsw-alias-state-error-primary);
+  font-weight: 600;
+}
+
+.aaBridgeLogSummary code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: 12px var(--dsw-font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+}
+
+.aaBridgeLogOutcome {
+  text-align: right;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.aaBridgeLogEntry[data-outcome='failure'] .aaBridgeLogOutcome {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.aaBridgeLogEntry[data-outcome='success'] .aaBridgeLogOutcome {
+  color: var(--dsw-alias-label-primary);
+}
+
+.aaBridgeLogDetail {
+  padding: 0 10px 12px 20px;
+}
+
+.aaBridgeLogDetail p {
+  margin: 0;
+  font-size: 11px;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
+
+.aaBridgeLogEntry pre {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-secondary);
+  font: 11px/1.6 var(--dsw-font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+}
+
+.aaBridgeLogException {
+  color: var(--dsw-alias-state-error-primary) !important;
+}
+
+.aaBridgeLogPanel .aaBridgeLogEmpty {
+  padding: 24px 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.aaBridgeLogUnavailable {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 16px 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.aaBridgeLogLoadOlder {
+  padding: 8px 0;
+}
+
+.aaBridgeStartupSection h4 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.aaBridgeStartupFailures {
+  padding: 0;
+  margin: 0 0 14px;
+  list-style: none;
+  user-select: text;
+}
+
+.aaBridgeLogTerminal {
+  height: 52dvh;
+  min-height: 180px;
+  margin-top: 8px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 12px;
+  border: .5px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-2);
+  user-select: text;
+}
+
+.aaBridgeLogTerminalLine {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 12px/1.65 var(--dsw-font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+}
+
+.aaBridgeLogTerminalLine time {
+  color: var(--dsw-alias-label-secondary);
+  font-variant-numeric: tabular-nums;
+}
 `
 
 /** Install official compiled styles + thin Agent Bridge card/frame layout once; safe in headless tests. */

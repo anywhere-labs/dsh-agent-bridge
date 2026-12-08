@@ -13,10 +13,14 @@ import { desktopLaunch } from './autostart.js'
 import { bundledCli, exists, listProfiles, checkProfile } from './cli-launch.js'
 import { processAlive, readRecords } from './endpoint.js'
 import {
-  CONNECTIONS_PATH, DEFAULT_PLACEMENT_SETTINGS, DEFAULT_ROUTER_SETTINGS, DEFAULT_STARTUP, MANAGEMENT_PATH,
-  PLACEMENT_PATH, type ApplicationDetectionSummary, type ManagementState,
+  CONNECTOR_LOGS_PATH, CONNECTIONS_PATH, DEFAULT_PLACEMENT_SETTINGS, DEFAULT_ROUTER_SETTINGS, DEFAULT_STARTUP,
+  MANAGEMENT_PATH, PLACEMENT_PATH, RUNTIME_LOGS_PATH, STARTUP_DIAGNOSTICS_PATH,
+  type ApplicationDetectionSummary, type ConnectorLogQuery, type ManagementState, type RuntimeLogPage,
+  type StartupFailureDiagnostic,
 } from './management-contract.js'
-import { launcherPath } from './paths.js'
+import { readConnectorLogs } from './logs/connector-logs.js'
+import { parseRuntimeLogQueryParams, type RuntimeLogStore } from './logs/runtime-logs.js'
+import { launcherPath, logsDirectory } from './paths.js'
 import { readPlacementSettings, writePlacementSettings } from './placement-settings.js'
 import { readRouterSettings, writeRouterSettings } from './router-settings.js'
 import { parseStartup, readStartup, writeStartup } from './startup-settings.js'
@@ -83,7 +87,44 @@ export async function managementState(
     } : {}),
   }
 }
-export function installManagement(ctx: Context, bridge: AcpBridge, home: string, started: Promise<void>, connector?: ConnectorSupervisor): void {
+export interface ManagementLogsProvider {
+  runtimeLogs: RuntimeLogStore
+  bootstrapLogsDir: string
+  startupDiagnostics: () => StartupFailureDiagnostic[]
+}
+
+function parseConnectorLogQueryParams(searchParams: URLSearchParams): ConnectorLogQuery {
+  for (const key of searchParams.keys()) {
+    if (key !== 'before' && key !== 'after') {
+      throw new Error('Connector 日志分页参数无效。')
+    }
+  }
+  const parseCursor = (raw: string | null): number | undefined => {
+    if (raw === null || raw === '') return undefined
+    if (!/^\d+$/u.test(raw)) throw new Error('Connector 日志分页参数无效。')
+    const parsed = Number(raw)
+    if (!Number.isSafeInteger(parsed) || parsed < 0) throw new Error('Connector 日志分页参数无效。')
+    return parsed
+  }
+  const before = parseCursor(searchParams.get('before'))
+  const after = parseCursor(searchParams.get('after'))
+  if (before !== undefined && after !== undefined) {
+    throw new Error('Connector 日志分页参数无效。')
+  }
+  return {
+    ...(before !== undefined ? { before } : {}),
+    ...(after !== undefined ? { after } : {}),
+  }
+}
+
+export function installManagement(
+  ctx: Context,
+  bridge: AcpBridge,
+  home: string,
+  started: Promise<void>,
+  connector?: ConnectorSupervisor,
+  logs?: ManagementLogsProvider,
+): void {
   let saves: Promise<unknown> = Promise.resolve()
   ctx.inject(['connection'], inner => {
     const streams = new Set<() => void>()
@@ -142,6 +183,48 @@ export function installManagement(ctx: Context, bridge: AcpBridge, home: string,
         } catch (error) {
           return Response.json({ error: error instanceof Error ? error.message : 'Placement settings failed' }, { status: 400, headers })
         }
+      },
+    })
+    inner.connection.fetch.register({ path: RUNTIME_LOGS_PATH, methods: ['GET'], requestBody: 'buffered',
+      fetch: async (request: Request) => {
+        const headers = { 'cache-control': 'no-store' }
+        try {
+          const query = parseRuntimeLogQueryParams(new URL(request.url).searchParams)
+          if (!logs) {
+            const empty: RuntimeLogPage = {
+              available: false,
+              items: [],
+              firstSeq: null,
+              lastSeq: null,
+              total: 0,
+              hasMoreBefore: false,
+              hasMoreAfter: false,
+              logsPath: logsDirectory(home),
+              updatedAt: new Date().toISOString(),
+            }
+            return Response.json(empty, { headers })
+          }
+          return Response.json(await logs.runtimeLogs.read(query), { headers })
+        } catch (error) {
+          return Response.json({ error: error instanceof Error ? error.message : '运行日志查询失败' }, { status: 400, headers })
+        }
+      },
+    })
+    inner.connection.fetch.register({ path: CONNECTOR_LOGS_PATH, methods: ['GET'], requestBody: 'buffered',
+      fetch: async (request: Request) => {
+        const headers = { 'cache-control': 'no-store' }
+        try {
+          const query = parseConnectorLogQueryParams(new URL(request.url).searchParams)
+          return Response.json(await readConnectorLogs(logs?.bootstrapLogsDir ?? logsDirectory(home), query), { headers })
+        } catch (error) {
+          return Response.json({ error: error instanceof Error ? error.message : 'Connector 日志读取失败' }, { status: 400, headers })
+        }
+      },
+    })
+    inner.connection.fetch.register({ path: STARTUP_DIAGNOSTICS_PATH, methods: ['GET'], requestBody: 'buffered',
+      fetch: async () => {
+        const headers = { 'cache-control': 'no-store' }
+        return Response.json(logs ? logs.startupDiagnostics() : [], { headers })
       },
     })
     inner.connection.fetch.register({ path: MANAGEMENT_PATH, methods: ['GET', 'POST'], requestBody: 'buffered',

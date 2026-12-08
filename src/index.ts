@@ -9,13 +9,18 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
 import type {} from '@deepseek-ai/dsh-workspace'
 import z from '@deepseek-ai/schemastery'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AcpBridge } from './bridge.js'
 import { defaultConnectorDataDir } from './connector-settings.js'
 import { ConnectorSupervisor } from './connector-supervisor.js'
 import { fromCordis } from './host/log.js'
+import { ConnectorBootstrapLogs } from './logs/connector-logs.js'
+import { RuntimeLogStore } from './logs/runtime-logs.js'
+import { startupFailureDiagnostic } from './logs/sanitize.js'
 import { installManagement } from './management.js'
-import { defaultHome } from './paths.js'
+import type { StartupFailureDiagnostic } from './management-contract.js'
+import { defaultHome, logsDirectory } from './paths.js'
 
 export const name = 'agents-anywhere-agent-bridge'
 /** Sessions are created, prompted and followed through DSH's own Session Controller. */
@@ -72,25 +77,57 @@ function rootOf(ctx: Context): Context {
 }
 
 export function apply(ctx: Context, config: Config): void {
-  const log = fromCordis(ctx.logger)
   const home = config.home || defaultHome()
+  const bridgeLogsDir = logsDirectory(home)
+  const connectorDataDir = config.connectorDataDir || defaultConnectorDataDir()
+  const bootstrapLogs = new ConnectorBootstrapLogs(bridgeLogsDir)
+  let bridgeStartupFailure: StartupFailureDiagnostic | null = null
+  let connector: ConnectorSupervisor | undefined
+  const runtimeLogs = new RuntimeLogStore({
+    logsDir: bridgeLogsDir,
+    connectorLogsDir: join(connectorDataDir, 'logs'),
+    isConnectorAvailable: () => {
+      const ownership = connector?.snapshot().ownership
+      return ownership === 'managed' || ownership === 'delegated'
+    },
+  })
+  const baseLog = fromCordis(ctx.logger)
+  const pluginLog = runtimeLogs.createLog('plugin', baseLog, 'dsh-plugin')
+  const bridgeLog = runtimeLogs.createLog('bridge', baseLog, 'dsh-bridge')
   const routerPort = envRouterPort() ?? (config.routerPort && config.routerPort > 0 ? config.routerPort : undefined)
-  const bridge = new AcpBridge(ctx, { home, ...(routerPort !== undefined ? { routerPort } : {}) }, log)
-  const connector = new ConnectorSupervisor({
-    dataDir: config.connectorDataDir || defaultConnectorDataDir(),
+  const bridge = new AcpBridge(ctx, {
+    home,
+    ...(routerPort !== undefined ? { routerPort } : {}),
+    runtimeLogs,
+    rpcSinkLog: baseLog,
+  }, bridgeLog)
+  connector = new ConnectorSupervisor({
+    dataDir: connectorDataDir,
     bridgeHome: home,
     entryPath: fileURLToPath(new URL('./connector.js', import.meta.url)),
     autoRecover: config.connectorAutoStart !== false,
-    log,
+    bootstrapLogs,
+    log: pluginLog,
   })
   const active = rootOf(ctx).fiber.state
-  const bridgeStarted = bridge.start().catch(error => log.error('agent-bridge: bridge endpoint failed to start', error))
+  const bridgeStarted = bridge.start()
+    .then(() => { bridgeStartupFailure = null })
+    .catch(error => {
+      bridgeStartupFailure = startupFailureDiagnostic(error, 'bridge', 'bridge.start_failed')
+      bridgeLog.error('agent-bridge: bridge endpoint failed to start', error)
+    })
   const started = bridgeStarted.then(async () => {
     if (config.connectorAutoStart !== false) {
-      await connector.start().catch(error => log.warn('agent-bridge: connector startup failed', error))
+      await connector.start().catch(error => pluginLog.warn('agent-bridge: connector startup failed', error))
     }
   })
-  installManagement(ctx, bridge, home, bridgeStarted, connector)
+  installManagement(ctx, bridge, home, bridgeStarted, connector, {
+    runtimeLogs,
+    bootstrapLogsDir: bridgeLogsDir,
+    startupDiagnostics: () => [bridgeStartupFailure, connector.startupDiagnostic()]
+      .filter((entry): entry is StartupFailureDiagnostic => Boolean(entry))
+      .map(entry => ({ ...entry })),
+  })
   ctx.effect(() => {
     return async () => {
       // Read before anything is awaited: the enclosing scopes are what tells the two apart.
@@ -98,7 +135,8 @@ export function apply(ctx: Context, config: Config): void {
       await started
       await Promise.allSettled([connector.close(), bridge.close()])
       // A DSH that stops keeps the launcher, to be started again by the next editor.
-      if (alone) await bridge.withdrawLauncher().catch(error => log.warn('agent-bridge: could not withdraw the launcher', error))
+      if (alone) await bridge.withdrawLauncher().catch(error => pluginLog.warn('agent-bridge: could not withdraw the launcher', error))
+      await Promise.allSettled([runtimeLogs.flush(), bootstrapLogs.flush()])
     }
   }, 'agents-anywhere-agent-bridge')
 }

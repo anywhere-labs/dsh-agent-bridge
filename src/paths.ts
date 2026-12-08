@@ -33,3 +33,7 @@ export function launcherPath(home: string, platform: NodeJS.Platform = process.p
 export function launchInfoPath(home: string): string {
   return join(home, 'bin', 'dsh-agent-bridge.json')
 }
+
+export function logsDirectory(home: string): string {
+  return join(home, 'logs')
+}

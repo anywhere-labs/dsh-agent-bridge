@@ -17,6 +17,7 @@ import {
   ConnectorHeroCard, ConnectorPairingsCard, ConnectorSettingsRows, ConnectorSignOutRow, useConnectorController,
 } from './connector-section.js'
 import { ControlRow, CopyActionButton, RefreshIconButton, ToggleRow } from './controls.js'
+import { LogsSection } from './logs-section.js'
 import { callManagement, ManagementError, managementErrorText, readManagementWhenReady } from './management-client.js'
 import { cua, detail, field } from './official-styles.js'
 import type { BridgePlacement, PlacementSettings } from './placement.js'
@@ -27,7 +28,7 @@ import {
 
 type Translate = (zh: string, en: string) => string
 type Action = 'check' | 'save' | 'saveRouter' | 'repair' | 'preference' | 'application' | 'detectApplications' | 'removeApplication'
-type BridgeTab = 'connections' | 'autostart' | 'settings' | 'display'
+type BridgeTab = 'connections' | 'autostart' | 'settings' | 'logs' | 'display'
 export type PanelFrame = 'section' | 'page' | 'view'
 
 const applicationIcons = { next: nextIcon, beta: betaIcon, official: officialIcon, other: undefined }
@@ -285,6 +286,7 @@ export function Panel({ language, frame = 'section', placement }: {
     tabItem('connections', t('连接', 'Connections')),
     tabItem('autostart', t('自动启动', 'Auto-start')),
     tabItem('settings', t('设置', 'Settings')),
+    tabItem('logs', t('日志', 'Logs')),
     ...(placement === undefined ? [] : [tabItem('display', t('显示', 'Display'))]),
   ]
   const tab: BridgeTab = tabs.some(item => item.value === selectedTab) ? selectedTab : 'connections'
@@ -593,6 +595,11 @@ export function Panel({ language, frame = 'section', placement }: {
                 label={t('复制诊断', 'Copy')}
                 copiedLabel={t('已复制', 'Copied')}
               />
+              {!healthy && (
+                <Button variant="outline" size="sm" onClick={() => setSelectedTab('logs')}>
+                  {t('查看日志', 'View logs')}
+                </Button>
+              )}
             </ControlRow>
           </div>
 
@@ -638,6 +645,10 @@ export function Panel({ language, frame = 'section', placement }: {
           </DisclosureRow>
 
           {connectorCtrl && <ConnectorSignOutRow ctrl={connectorCtrl} language={language} />}
+        </div>
+
+        <div className="aaBridgeTabPanel" role="tabpanel" id={`${navId}-logs-panel`} aria-labelledby={`${navId}-logs`} hidden={tab !== 'logs'}>
+          <LogsSection language={language} active={tab === 'logs'} />
         </div>
 
         {placement !== undefined && (
