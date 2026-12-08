@@ -6,9 +6,11 @@
  * broken bundles automatically fall back to the plugin's bundled `lib/connector.js`.
  */
 import { createHash, randomUUID, verify } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { BUNDLED_CONNECTOR_META } from './connector-bundled-meta.js'
 import { silentLog, type Log } from './host/log.js'
 import type { ConnectorUpdateState } from './management-contract.js'
@@ -266,22 +268,56 @@ function sha256Hex(data: Buffer): string {
   return createHash('sha256').update(data).digest('hex')
 }
 
-function defaultInstalledDeps(): Record<string, string> {
-  const require = createRequire(import.meta.url)
-  const pkgs = [
-    'meshcall',
-    'zod',
-    'ws',
-    '@xterm/headless',
-    '@xterm/addon-serialize',
-    '@anthropic-ai/claude-agent-sdk',
-  ]
-  const resolved: Record<string, string> = {}
-  for (const name of pkgs) {
+const DEFAULT_EXTERNAL_DEPS = [
+  'meshcall',
+  'zod',
+  'ws',
+  '@xterm/headless',
+  '@xterm/addon-serialize',
+  '@anthropic-ai/claude-agent-sdk',
+] as const
+
+export function resolveInstalledPackageVersion(name: string, fromUrl = import.meta.url): string | undefined {
+  const req = createRequire(fromUrl)
+  try {
+    const manifest = req(`${name}/package.json`) as { version?: unknown }
+    if (typeof manifest.version === 'string') return manifest.version
+  } catch { /* Fall back when exports omits ./package.json (e.g. @anthropic-ai/claude-agent-sdk). */ }
+
+  let entryPath: string | undefined
+  try {
+    entryPath = req.resolve(name)
+  } catch {
+    if (fromUrl === import.meta.url) {
+      try {
+        entryPath = fileURLToPath(import.meta.resolve(name))
+      } catch { /* Package not installed. */ }
+    }
+  }
+  if (!entryPath) return undefined
+
+  let dir = dirname(entryPath)
+  for (;;) {
     try {
-      const manifest = require(`${name}/package.json`) as { version?: unknown }
-      if (typeof manifest.version === 'string') resolved[name] = manifest.version
-    } catch { /* Missing dependency will be caught cleanly by checkExternalDepsCompatible. */ }
+      const parsed = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as {
+        name?: unknown
+        version?: unknown
+      }
+      if (parsed.name === name && typeof parsed.version === 'string') {
+        return parsed.version
+      }
+    } catch { /* Keep walking up until the package root. */ }
+    const parent = dirname(dir)
+    if (parent === dir) return undefined
+    dir = parent
+  }
+}
+
+export function defaultInstalledDeps(names: readonly string[] = []): Record<string, string> {
+  const resolved: Record<string, string> = {}
+  for (const name of new Set([...DEFAULT_EXTERNAL_DEPS, ...names])) {
+    const version = resolveInstalledPackageVersion(name)
+    if (version) resolved[name] = version
   }
   return resolved
 }
@@ -302,7 +338,7 @@ export class ConnectorUpdater {
   readonly fetchImpl: typeof fetch
   readonly log: Log
 
-  private installedDepsCache: Readonly<Record<string, string>> | undefined
+  private installedDepsCache: Record<string, string> | undefined
   private readonly explicitInstalledDeps: Readonly<Record<string, string>> | undefined
   private checking = false
   private lastCheckedAt: string | undefined
@@ -326,9 +362,15 @@ export class ConnectorUpdater {
     }
   }
 
-  private installedDeps(): Readonly<Record<string, string>> {
+  private installedDeps(requiredNames: readonly string[] = []): Readonly<Record<string, string>> {
     if (this.explicitInstalledDeps) return this.explicitInstalledDeps
-    this.installedDepsCache ??= defaultInstalledDeps()
+    this.installedDepsCache ??= defaultInstalledDeps(requiredNames)
+    for (const name of requiredNames) {
+      if (!(name in this.installedDepsCache)) {
+        const version = resolveInstalledPackageVersion(name)
+        if (version) this.installedDepsCache[name] = version
+      }
+    }
     return this.installedDepsCache
   }
 
@@ -535,7 +577,7 @@ export class ConnectorUpdater {
         this.lastMessage = msg
         return { status: 'incompatible', version: manifest.version, commit: manifest.commit, message: msg }
       }
-      const depCheck = checkExternalDepsCompatible(manifest.externalDeps, this.installedDeps())
+      const depCheck = checkExternalDepsCompatible(manifest.externalDeps, this.installedDeps(Object.keys(manifest.externalDeps)))
       if (!depCheck.ok) {
         this.lastResult = 'incompatible'
         this.lastMessage = depCheck.reason

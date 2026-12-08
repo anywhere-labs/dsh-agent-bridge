@@ -9,9 +9,9 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { ConnectorSupervisor } from '../../src/connector-supervisor.js'
 import {
-  canonicalManifestPayload, checkExternalDepsCompatible, ConnectorUpdater, isAllowedBundleUrl, isNewerConnector,
-  LOCAL_ADMIN_PROTOCOL_VERSION, parseConnectorManifest, satisfiesDepRange, verifyManifestSignature,
-  type ConnectorUpdateManifest,
+  canonicalManifestPayload, checkExternalDepsCompatible, ConnectorUpdater, defaultInstalledDeps, isAllowedBundleUrl,
+  isNewerConnector, LOCAL_ADMIN_PROTOCOL_VERSION, parseConnectorManifest, resolveInstalledPackageVersion,
+  satisfiesDepRange, verifyManifestSignature, type ConnectorUpdateManifest,
 } from '../../src/connector-updater.js'
 
 function sha256Hex(buf: Buffer): string {
@@ -252,4 +252,27 @@ test('ConnectorSupervisor boots valid cached override via registerHooks and roll
 
   // Subsequent resolveLaunch keeps failed sha blacklisted and stays on bundled.
   assert.equal((await updater.resolveLaunch()).source, 'bundled')
+})
+
+test('defaultInstalledDeps resolves all external dependencies including exports-restricted packages', async () => {
+  const pkg = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8')) as {
+    dependencies: Record<string, string>
+  }
+  const deps = defaultInstalledDeps()
+  for (const name of [
+    'meshcall',
+    'zod',
+    'ws',
+    '@xterm/headless',
+    '@xterm/addon-serialize',
+    '@anthropic-ai/claude-agent-sdk',
+  ]) {
+    assert.ok(deps[name], `expected installed version for ${name}`)
+    assert.equal(
+      satisfiesDepRange(deps[name]!, pkg.dependencies[name]!),
+      true,
+      `expected ${name}@${deps[name]} to satisfy ${pkg.dependencies[name]}`,
+    )
+  }
+  assert.equal(resolveInstalledPackageVersion('@anthropic-ai/claude-agent-sdk'), deps['@anthropic-ai/claude-agent-sdk'])
 })
