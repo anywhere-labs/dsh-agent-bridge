@@ -12,7 +12,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-subagent'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { randomUUID } from 'node:crypto'
-import { aapPartsToText } from '../aap-acp/convert.js'
+import { clipText, renderAapPartsToText } from '../shared/aap-codecs.js'
 import type {
   ConnectorAgentSummary,
   OrchesAgentCatalogSummary,
@@ -22,11 +22,6 @@ import { CONNECTOR_PROVIDER_ID } from './selections.js'
 import type { ConnectorClientProvider } from './turn-driver.js'
 
 const MAX_READ_TEXT_CHARS = 12_000
-
-function clip(text: string, max = MAX_READ_TEXT_CHARS): string {
-  if (text.length <= max) return text
-  return `${text.slice(0, max)}\n… (truncated ${text.length - max} chars)`
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -291,9 +286,9 @@ export function createConnectorTools(deps: ConnectorToolsDeps): ToolDefinition[]
           lines.push(`--- Turn ${turn.seq} (${turn.status}) ---`)
           for (const item of turn.items) {
             if (item.type === 'user') {
-              lines.push(`User: ${aapPartsToText(item.parts)}`)
+              lines.push(`User: ${renderAapPartsToText(item.parts)}`)
             } else if (item.type === 'message') {
-              lines.push(`Assistant: ${aapPartsToText(item.parts)}`)
+              lines.push(`Assistant: ${renderAapPartsToText(item.parts)}`)
             } else if (item.type === 'tool') {
               lines.push(`Tool [${item.kind}] ${item.title}: ${item.status}`)
             } else if (item.type === 'notice') {
@@ -304,7 +299,7 @@ export function createConnectorTools(deps: ConnectorToolsDeps): ToolDefinition[]
             lines.push(`Error: ${turn.error.message}`)
           }
         }
-        return { transcript: clip(lines.join('\n')) }
+        return { transcript: clipText(lines.join('\n'), MAX_READ_TEXT_CHARS, 'en') }
       } finally {
         await aap.close().catch(() => undefined)
       }

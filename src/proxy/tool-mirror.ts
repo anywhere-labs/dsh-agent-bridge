@@ -15,6 +15,9 @@ import type {
 } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import { extname } from 'node:path'
+import {
+  aapDiffsToStandard, aapLocationsToStandard, clipText as sharedClipText, normalizeAapToolKind,
+} from '../shared/aap-codecs.js'
 
 export const CONNECTOR_TOOL_MIRROR_NAME = 'connector_tool_mirror'
 
@@ -70,8 +73,7 @@ export interface ConnectorToolMirrorValue {
 }
 
 function clipText(text: string, max = MAX_OUTPUT_CHARS): string {
-  if (text.length <= max) return text
-  return `${text.slice(0, max)}\n… (truncated ${text.length - max} chars)`
+  return sharedClipText(text, max, 'en')
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -115,39 +117,8 @@ function pickNumber(obj: Record<string, unknown>, keys: readonly string[]): numb
   return undefined
 }
 
-function mapLocations(item: ToolItem): FileLocation[] | undefined {
-  if (!item.locations || item.locations.length === 0) return undefined
-  return item.locations.map(loc => ({
-    path: loc.path,
-    ...(loc.start_line !== undefined ? { line: loc.start_line } : {}),
-  }))
-}
-
-function mapDiffs(item: ToolItem): FileDiff[] | undefined {
-  if (!item.diffs || item.diffs.length === 0) return undefined
-  return item.diffs.map(diff => ({
-    path: diff.path,
-    oldText: diff.old_text ?? null,
-    newText: diff.new_text,
-  }))
-}
-
 export function mapAapKindToDshKind(kind: AapToolKind): DshToolKind {
-  switch (kind) {
-    case 'read':
-    case 'edit':
-    case 'delete':
-    case 'search':
-    case 'execute':
-    case 'fetch':
-      return kind
-    case 'write':
-      return 'edit'
-    case 'mcp':
-    case 'other':
-    default:
-      return 'other'
-  }
+  return normalizeAapToolKind(kind)
 }
 
 function inferLang(path: string | undefined): string | undefined {
@@ -185,8 +156,8 @@ export function aapToolItemToMirrorArgs(
     : undefined
   const description = input ? pickString(input, ['description']) : undefined
   const cwd = input ? pickString(input, ['cwd', 'workdir', 'directory']) : undefined
-  const locations = mapLocations(item)
-  const diffs = mapDiffs(item)
+  const locations = aapLocationsToStandard(item.locations)
+  const diffs = aapDiffsToStandard(item.diffs)
   const path = (input ? pickString(input, ['path', 'file_path', 'filePath', 'target_file', 'targetFile']) : undefined)
     ?? locations?.[0]?.path
     ?? diffs?.[0]?.path
@@ -235,8 +206,8 @@ export function aapToolItemToMirrorResult(item: ToolItem): ConnectorToolMirrorVa
   const status: 'completed' | 'failed' = item.status === 'failed' ? 'failed' : 'completed'
   const input = isRecord(item.input) ? item.input : undefined
   const output = isRecord(item.output) ? item.output : undefined
-  const locations = mapLocations(item)
-  const diffs = mapDiffs(item)
+  const locations = aapLocationsToStandard(item.locations)
+  const diffs = aapDiffsToStandard(item.diffs)
   const path = (input ? pickString(input, ['path', 'file_path', 'filePath', 'target_file', 'targetFile']) : undefined)
     ?? (output ? pickString(output, ['path', 'file_path', 'filePath']) : undefined)
     ?? locations?.[0]?.path

@@ -18,41 +18,18 @@ import {
 import { randomUUID } from 'node:crypto'
 import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import {
+  aapDiffsToStandard, aapLocationsToStandard, aapUsageToTokenCounts, clipText, displayFileUri, isBase64,
+  MIME_EXTENSIONS, normalizeAapToolKind, renderAapPartsToText, uriLeafName,
+} from '../shared/aap-codecs.js'
 import {
   classifySelectionRole, toAcpPermissionKind, type AcpPermissionOptionKind,
 } from '../shared/aap-semantics.js'
 
 const MAX_TEXT = 200_000
-const BASE64_CHARS = /^[A-Za-z0-9+/]*={0,2}$/u
-
-const MIME_EXTENSIONS: Record<string, string> = {
-  'image/png': '.png',
-  'image/jpeg': '.jpg',
-  'image/webp': '.webp',
-  'image/gif': '.gif',
-  'application/pdf': '.pdf',
-  'text/plain': '.txt',
-}
 
 function clip(text: string, max = MAX_TEXT): string {
-  if (text.length <= max) return text
-  return `${text.slice(0, max)}\n…（已截断 ${text.length - max} 个字符）`
-}
-
-function isBase64(data: string): boolean {
-  return data.length > 0 && data.length % 4 === 0 && BASE64_CHARS.test(data)
-}
-
-function displayUri(uri: string): string {
-  if (!uri.startsWith('file:')) return uri
-  try { return fileURLToPath(uri) } catch { return uri }
-}
-
-function uriLeaf(uri: string): string {
-  const path = uri.split(/[?#]/u)[0] ?? uri
-  const name = path.slice(path.lastIndexOf('/') + 1)
-  try { return decodeURIComponent(name) || '' } catch { return name || '' }
+  return clipText(text, max, 'zh')
 }
 
 function sanitizeLeaf(name: string): string {
@@ -125,7 +102,7 @@ export async function materializeAcpPrompt(
       case 'resource_link': {
         if (block.uri.startsWith('file:')) {
           flushText()
-          const path = displayUri(block.uri)
+          const path = displayFileUri(block.uri)
           const label = block.title || block.name
           parts.push({ type: 'file_ref', path, ...(label ? { label } : {}) })
         } else {
@@ -137,7 +114,7 @@ export async function materializeAcpPrompt(
         const resource = block.resource
         if ('text' in resource && typeof resource.text === 'string') {
           flushText()
-          const sourcePath = resource.uri.startsWith('file:') ? displayUri(resource.uri) : undefined
+          const sourcePath = resource.uri.startsWith('file:') ? displayFileUri(resource.uri) : undefined
           parts.push({
             type: 'snippet',
             text: resource.text,
@@ -146,7 +123,7 @@ export async function materializeAcpPrompt(
         } else if ('blob' in resource && typeof resource.blob === 'string') {
           flushText()
           const mimeType = typeof resource.mimeType === 'string' && resource.mimeType ? resource.mimeType : undefined
-          const name = resource.uri ? uriLeaf(resource.uri) : undefined
+          const name = resource.uri ? uriLeafName(resource.uri) : undefined
           const { path, sizeBytes } = await writeTempAttachment(options.ensureTempDir, resource.blob, mimeType, name || undefined)
           parts.push({
             type: 'attachment',
@@ -163,7 +140,7 @@ export async function materializeAcpPrompt(
       case 'image': {
         flushText()
         const mimeType = typeof block.mimeType === 'string' && block.mimeType ? block.mimeType : undefined
-        const name = block.uri ? uriLeaf(block.uri) : undefined
+        const name = block.uri ? uriLeafName(block.uri) : undefined
         const { path, sizeBytes } = await writeTempAttachment(options.ensureTempDir, block.data, mimeType, name || undefined)
         parts.push({
           type: 'attachment',
@@ -189,37 +166,14 @@ export async function materializeAcpPrompt(
   return parts
 }
 
-function fence(text: string, language = ''): string {
-  const longest = Math.max(2, ...[...text.matchAll(/`+/gu)].map(match => match[0].length))
-  const ticks = '`'.repeat(longest + 1)
-  return `${ticks}${language}\n${text}\n${ticks}`
-}
-
 /** Render AAP `ContentPart[]` into readable text for ACP message/thought/user chunks. */
 export function aapPartsToText(parts: readonly ContentPart[]): string {
-  const segments: string[] = []
-  for (const part of parts) {
-    switch (part.type) {
-      case 'text':
-        if (part.text) segments.push(part.text)
-        break
-      case 'file_ref': {
-        const label = part.label || basename(part.path)
-        const range = part.start_line
-          ? (part.end_line && part.end_line !== part.start_line ? `#L${part.start_line}-L${part.end_line}` : `#L${part.start_line}`)
-          : ''
-        segments.push(`[${label}](${part.path}${range})`)
-        break
-      }
-      case 'snippet':
-        segments.push(fence(part.text, part.language ?? ''))
-        break
-      case 'attachment':
-        segments.push(`[附件 ${part.name || basename(part.path)}]`)
-        break
-    }
-  }
-  return segments.join('\n')
+  return renderAapPartsToText(parts, {
+    joiner: '\n',
+    lineRangeStyle: 'hash',
+    fallbackLabelToBasename: true,
+    snippetStyle: 'safe-fence',
+  })
 }
 
 function selectionCategory(selection: Selection): 'model' | 'thought_level' | 'mode' | undefined {
@@ -359,25 +313,19 @@ export function aapCommandsToAcp(commands: readonly Command[]): AvailableCommand
 }
 
 export function aapToolKindToAcp(kind: AapToolKind): AcpToolKind {
-  switch (kind) {
-    case 'write':
-      return 'edit'
-    case 'mcp':
-      return 'other'
-    default:
-      return kind
-  }
+  return normalizeAapToolKind(kind)
 }
 
 function toolContent(item: ToolItem): ToolCallContent[] | undefined {
   const content: ToolCallContent[] = []
-  if (item.diffs?.length) {
-    for (const diff of item.diffs) {
+  const diffs = aapDiffsToStandard(item.diffs)
+  if (diffs) {
+    for (const diff of diffs) {
       content.push({
         type: 'diff',
         path: diff.path,
-        oldText: diff.old_text ?? null,
-        newText: diff.new_text,
+        oldText: diff.oldText,
+        newText: diff.newText,
       })
     }
   }
@@ -391,11 +339,7 @@ function toolContent(item: ToolItem): ToolCallContent[] | undefined {
 }
 
 function toolLocations(item: ToolItem): ToolCallLocation[] | undefined {
-  if (!item.locations?.length) return undefined
-  return item.locations.map(loc => ({
-    path: loc.path,
-    ...(loc.start_line ? { line: loc.start_line } : {}),
-  }))
+  return aapLocationsToStandard(item.locations)
 }
 
 export function aapToolFingerprint(item: ToolItem): string {
@@ -591,15 +535,7 @@ export function interactionToElicitation(
 }
 
 export function usageSummaryToAcp(usage: UsageSummary | undefined): Usage | undefined {
-  if (!usage) return undefined
-  if (usage.input_tokens === undefined && usage.output_tokens === undefined) return undefined
-  const inputTokens = usage.input_tokens ?? 0
-  const outputTokens = usage.output_tokens ?? 0
-  return {
-    inputTokens,
-    outputTokens,
-    totalTokens: inputTokens + outputTokens,
-  }
+  return aapUsageToTokenCounts(usage)
 }
 
 export type TurnStopResult = { response: PromptResponse } | { error: RequestError }

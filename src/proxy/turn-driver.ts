@@ -19,8 +19,10 @@ import type {} from '@deepseek-ai/dsh-tool-todo'
 import { randomUUID } from 'node:crypto'
 import type { ConnectorLocalConnection } from '../connector-client.js'
 import { ensureAgentReady } from '../connector-client.js'
+import { dshBlocksToAapParts } from '../host/dsh-codecs.js'
 import type { Log } from '../host/log.js'
 import type { OrchesAgentModelPolicy } from '../management-contract.js'
+import { aapUsageToTokenCounts, renderAapPartsToText } from '../shared/aap-codecs.js'
 import type { ApprovalBridge } from './approval-bridge.js'
 import {
   buildAapSelectionPatch, resolveEffectivePermissionPreset, resolvePlanActive,
@@ -160,49 +162,26 @@ function messagePartsToAapParts(
   content: readonly ContentBlock[],
   attachments?: AttachmentStore,
 ): ContentPart[] {
-  const parts: ContentPart[] = []
-  for (const block of content) {
-    if (block.type === 'text') {
-      if (block.text) parts.push({ type: 'text', text: block.text })
-    } else if (block.type === 'image') {
-      let hostPath: string | undefined
+  return dshBlocksToAapParts(content, {
+    coalesceText: false,
+    resolveAttachmentPath: (kind, attachment) => {
       try {
-        hostPath = attachments?.imageHostPath(block.attachment)
+        return kind === 'image'
+          ? attachments?.imageHostPath(attachment as never)
+          : attachments?.fileHostPath(attachment as never)
       } catch {
-        hostPath = undefined
+        return undefined
       }
-      if (hostPath) {
-        parts.push({
-          type: 'attachment',
-          path: hostPath,
-          media_type: block.attachment.mediaType,
-          ...(block.attachment.name ? { name: block.attachment.name } : {}),
-          ...(typeof block.attachment.bytes === 'number' ? { size_bytes: block.attachment.bytes } : {}),
-        })
-      } else {
-        const label = block.attachment.name || block.attachment.attachmentId
-        parts.push({ type: 'text', text: `[Image attachment: ${label}]` })
+    },
+    onMissingPath: (kind, attachment) => {
+      const name = typeof attachment.name === 'string' ? attachment.name : ''
+      const id = typeof attachment.attachmentId === 'string' ? attachment.attachmentId : ''
+      if (kind === 'image') {
+        return { type: 'text', text: `[Image attachment: ${name || id}]` }
       }
-    } else if (block.type === 'file') {
-      let hostPath: string | undefined
-      try {
-        hostPath = attachments?.fileHostPath(block.attachment)
-      } catch {
-        hostPath = undefined
-      }
-      if (hostPath) {
-        parts.push({
-          type: 'attachment',
-          path: hostPath,
-          ...(block.attachment.name ? { name: block.attachment.name } : {}),
-          ...(typeof block.attachment.bytes === 'number' ? { size_bytes: block.attachment.bytes } : {}),
-        })
-      } else {
-        parts.push({ type: 'text', text: `[File attachment: ${block.attachment.name}]` })
-      }
-    }
-  }
-  return parts
+      return { type: 'text', text: `[File attachment: ${name}]` }
+    },
+  })
 }
 
 function userMessageKey(msg: RequestMessage, index: number): string {
@@ -274,33 +253,17 @@ function matchSlashCommand(
 }
 
 function aapTurnText(parts: readonly ContentPart[]): string {
-  const out: string[] = []
-  for (const part of parts) {
-    if (part.type === 'text' && part.text) {
-      out.push(part.text)
-    } else if (part.type === 'file_ref') {
-      out.push(`[${part.label || part.path}](${part.path})`)
-    } else if (part.type === 'snippet') {
-      out.push(`\n\`\`\`${part.language ?? ''}\n${part.text}\n\`\`\`\n`)
-    } else if (part.type === 'attachment') {
-      out.push(`[Attachment: ${part.name || part.path}]`)
-    }
-  }
-  return out.join('')
+  return renderAapPartsToText(parts, {
+    joiner: '',
+    lineRangeStyle: 'none',
+    fallbackLabelToBasename: false,
+    snippetStyle: 'padded-triple-backtick',
+    attachmentLabel: part => `[Attachment: ${part.name || part.path}]`,
+  })
 }
 
 function toTokenUsage(session: Session): TokenUsage | undefined {
-  const u = session.usage
-  if (!u || (u.input_tokens === undefined && u.output_tokens === undefined && u.context_used_tokens === undefined)) {
-    return undefined
-  }
-  const inputTokens = u.input_tokens ?? u.context_used_tokens ?? 0
-  const outputTokens = u.output_tokens ?? 0
-  return {
-    inputTokens,
-    outputTokens,
-    totalTokens: inputTokens + outputTokens,
-  }
+  return aapUsageToTokenCounts(session.usage, { fallbackToContextUsed: true })
 }
 
 export class ConnectorTurnDriver {

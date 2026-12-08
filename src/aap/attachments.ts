@@ -8,30 +8,14 @@
 import { AapError, type CommandInvocation, type ContentPart } from '@anywhere-labs/aap'
 import type { ModelSelection, PromptContentPart } from '@deepseek-ai/dsh-api-session-controller'
 import { readFile, stat } from 'node:fs/promises'
-import { basename, extname, isAbsolute } from 'node:path'
+import { basename, isAbsolute } from 'node:path'
 import { hostMessage, type DshHost } from '../host/dsh-host.js'
 import { imageMediaType } from '../host/types.js'
+import { formatAapFileRef, formatAapSnippet, inferMediaType } from '../shared/aap-codecs.js'
+
+export { inferMediaType }
 
 const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024
-
-const EXT_MEDIA_TYPES: Readonly<Record<string, string>> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-  '.gif': 'image/gif',
-  '.pdf': 'application/pdf',
-  '.txt': 'text/plain',
-  '.md': 'text/markdown',
-  '.json': 'application/json',
-  '.csv': 'text/csv',
-}
-
-export function inferMediaType(path: string, declared?: string): string | undefined {
-  if (declared && declared.trim()) return declared.trim()
-  const ext = extname(path).toLowerCase()
-  return EXT_MEDIA_TYPES[ext]
-}
 
 export interface ConvertPartsOptions {
   host: DshHost
@@ -71,22 +55,13 @@ export async function convertPartsToDsh(
         if (part.text) textChunks.push(part.text)
         break
 
-      case 'file_ref': {
-        const range = part.start_line
-          ? part.end_line && part.end_line !== part.start_line
-            ? `:${part.start_line}-${part.end_line}`
-            : `:${part.start_line}`
-          : ''
-        textChunks.push(`[${part.label ?? part.path}${range}](${part.path})`)
+      case 'file_ref':
+        textChunks.push(formatAapFileRef(part, { lineRangeStyle: 'colon', fallbackLabelToBasename: false }))
         break
-      }
 
-      case 'snippet': {
-        const lang = part.language ?? ''
-        const header = part.source_path ? `<!-- ${part.source_path} -->\n` : ''
-        textChunks.push(`${header}\`\`\`${lang}\n${part.text}\n\`\`\``)
+      case 'snippet':
+        textChunks.push(formatAapSnippet(part, { snippetStyle: 'triple-backtick', includeSnippetSourcePath: true }))
         break
-      }
 
       case 'attachment': {
         flushText()
