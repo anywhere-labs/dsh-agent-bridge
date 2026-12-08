@@ -4,11 +4,13 @@
  */
 import { useEffect, useId, useRef, useState } from 'react'
 import {
-  Button, DisclosureRow, IconChevronDownOutlineRegular, IconDownloadOutlineRegular,
-  IconGlobeOutlineRegular, IconLinkOutlineRegular, IconRightUpOutlineRegular,
-  IconUserOutlineRegular, Input, Modal, StateDot, Tag, type StateDotState,
+  Button, IconDownloadOutlineRegular, IconGlobeOutlineRegular, IconLinkOutlineRegular,
+  IconRightUpOutlineRegular, IconUserOutlineRegular, Input, Modal, StateDot, Tag, type StateDotState,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import { ControlRow, CopyActionButton, ExternalLink, RefreshIconButton, ToggleRow } from './controls.js'
+import {
+  ControlRow, CopyActionButton, ExpandableRow, ExternalLink, FactRow, RefreshIconButton,
+  SettingsGroup, ToggleRow,
+} from './controls.js'
 import { callManagement, managementErrorText } from './management-client.js'
 import { detail } from './official-styles.js'
 import type {
@@ -53,10 +55,29 @@ function openExternal(url: string): void {
   window.open(url, '_blank', 'noopener,noreferrer')
 }
 
+export type ConnectorStateMode = 'action' | 'poll'
+
+function isLifecycleAction(label: string): boolean {
+  return label === 'toggle'
+    || label === 'start'
+    || label === 'poll'
+    || label === 'cancelLogin'
+    || label === 'offline'
+    || label === 'logout'
+    || label.startsWith('login:')
+    || label.startsWith('online')
+}
+
 export interface ConnectorController {
   readonly connector: ConnectorManagementState
-  readonly busy: boolean
-  readonly busyAction: string | null
+  readonly busyActions: ReadonlySet<string>
+  readonly connectionBusy: boolean
+  readonly refreshing: boolean
+  readonly openingDesktop: boolean
+  readonly checkingUpdate: boolean
+  readonly autoUpdateBusy: boolean
+  readonly enabledChecked: boolean
+  readonly autoUpdateChecked: boolean
   readonly error: string
   readonly dotState: StateDotState
   readonly connectionText: string
@@ -72,6 +93,7 @@ export interface ConnectorController {
   readonly verifyUrl: string | null
   readonly loginTarget: 'cloud' | 'server'
   readonly clearError: () => void
+  isActionBusy: (key: string) => boolean
   runAction: (label: string, body?: object, onSuccess?: (next: ManagementState) => void) => Promise<void>
   startLogin: (target: 'cloud' | 'server') => void
 }
@@ -79,19 +101,21 @@ export interface ConnectorController {
 export function useConnectorController(
   connector: ConnectorManagementState | undefined,
   language: string,
-  disabled: boolean,
-  onState: (next: ManagementState) => void,
+  onApplyState: (next: ManagementState, mode: ConnectorStateMode) => void,
 ): ConnectorController | undefined {
   const zh = language.startsWith('zh')
   const t = (chinese: string, english: string) => zh ? chinese : english
-  const [busyAction, setBusyAction] = useState<string | null>(null)
+  const [busyActions, setBusyActions] = useState<ReadonlySet<string>>(() => new Set())
+  const [pendingEnabled, setPendingEnabled] = useState<boolean | undefined>(undefined)
+  const [pendingAutoUpdate, setPendingAutoUpdate] = useState<boolean | undefined>(undefined)
   const [error, setError] = useState('')
   const [serverUrl, setServerUrl] = useState(connector?.settings.serverUrl ?? '')
   const [showServer, setShowServer] = useState(Boolean(connector?.settings.serverUrl))
   const [loginTarget, setLoginTarget] = useState<'cloud' | 'server'>('cloud')
   const [loginUrl, setLoginUrl] = useState<string | null>(null)
   const mounted = useRef(true)
-  const inFlight = useRef(false)
+  const inFlight = useRef(new Set<string>())
+  const actionEpoch = useRef(0)
   const lastSyncedServerUrl = useRef<string | undefined>(connector?.settings.serverUrl)
 
   useEffect(() => {
@@ -113,15 +137,22 @@ export function useConnectorController(
     if (!connector?.pendingLogin) setLoginUrl(null)
   }, [connector?.pendingLogin])
 
+  const ownership = connector?.ownership
+  const pendingUserCode = connector?.pendingLogin?.userCode
+  const pendingExpiresAt = connector?.pendingLogin?.expiresAt
+
   useEffect(() => {
-    const pending = connector?.pendingLogin
-    if (!connector || connector.ownership !== 'managed' || !pending) return
+    if (ownership !== 'managed' || !pendingUserCode || !pendingExpiresAt) return
     let cancelled = false
     const poll = async () => {
-      if (cancelled || inFlight.current || Date.now() >= Date.parse(pending.expiresAt)) return
+      if (cancelled || Date.now() >= Date.parse(pendingExpiresAt)) return
+      if ([...inFlight.current].some(isLifecycleAction)) return
+      const epoch = actionEpoch.current
       try {
         const next = await callManagement({ action: 'connectorLoginPoll' })
-        if (!cancelled && mounted.current) onState(next)
+        if (!cancelled && mounted.current && epoch === actionEpoch.current) {
+          onApplyState(next, 'poll')
+        }
       } catch { /* Silent poll; manual refresh/check reports errors. */ }
     }
     const timer = setInterval(() => { void poll() }, LOGIN_POLL_INTERVAL_MS)
@@ -129,17 +160,24 @@ export function useConnectorController(
       cancelled = true
       clearInterval(timer)
     }
-  }, [connector, onState])
+  }, [ownership, pendingUserCode, pendingExpiresAt, onApplyState])
+
+  const hasConnector = Boolean(connector)
+  const hasPendingLogin = Boolean(connector?.pendingLogin)
 
   useEffect(() => {
-    if (!connector) return
+    if (!hasConnector) return
     let cancelled = false
     const syncState = async () => {
-      if (cancelled || inFlight.current || disabled || Boolean(connector.pendingLogin)) return
+      if (cancelled || hasPendingLogin) return
+      if (inFlight.current.has('refresh') || [...inFlight.current].some(isLifecycleAction)) return
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      const epoch = actionEpoch.current
       try {
         const next = await callManagement()
-        if (!cancelled && mounted.current) onState(next)
+        if (!cancelled && mounted.current && epoch === actionEpoch.current) {
+          onApplyState(next, 'poll')
+        }
       } catch { /* Silent background sync; manual actions surface errors. */ }
     }
     const timer = setInterval(() => { void syncState() }, CONNECTOR_POLL_INTERVAL_MS)
@@ -156,25 +194,43 @@ export function useConnectorController(
       if (typeof window !== 'undefined') window.removeEventListener('focus', onFocusOrVisible)
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onFocusOrVisible)
     }
-  }, [Boolean(connector), Boolean(connector?.pendingLogin), disabled, onState])
+  }, [hasConnector, hasPendingLogin, onApplyState])
 
   if (!connector) return undefined
 
   async function runAction(label: string, body?: object, onSuccess?: (next: ManagementState) => void) {
-    if (inFlight.current || disabled) return
-    inFlight.current = true
-    setBusyAction(label)
+    if (inFlight.current.has(label)) return
+    if (isLifecycleAction(label) && [...inFlight.current].some(isLifecycleAction)) return
+
+    inFlight.current.add(label)
+    actionEpoch.current++
+    setBusyActions(new Set(inFlight.current))
     setError('')
+
+    const optimisticEnabled = body && 'enabled' in body && typeof (body as { enabled?: unknown }).enabled === 'boolean'
+      ? (body as { enabled: boolean }).enabled
+      : undefined
+    if (label === 'toggle' && optimisticEnabled !== undefined) {
+      setPendingEnabled(optimisticEnabled)
+    }
+    if (label === 'autoUpdate' && optimisticEnabled !== undefined) {
+      setPendingAutoUpdate(optimisticEnabled)
+    }
+
     try {
       const next = await callManagement(body)
       if (!mounted.current) return
-      onState(next)
+      onApplyState(next, 'action')
       onSuccess?.(next)
     } catch (cause) {
       if (mounted.current) setError(managementErrorText(cause, language))
     } finally {
-      inFlight.current = false
-      if (mounted.current) setBusyAction(null)
+      inFlight.current.delete(label)
+      if (mounted.current) {
+        if (label === 'toggle') setPendingEnabled(undefined)
+        if (label === 'autoUpdate') setPendingAutoUpdate(undefined)
+        setBusyActions(new Set(inFlight.current))
+      }
     }
   }
 
@@ -196,14 +252,26 @@ export function useConnectorController(
     })
   }
 
-  const busy = disabled || busyAction !== null
+  const connectionBusy = [...busyActions].some(isLifecycleAction)
+  const refreshing = busyActions.has('refresh')
+  const openingDesktop = busyActions.has('openDesktop')
+  const checkingUpdate = busyActions.has('checkUpdate') || Boolean(connector.update?.checking)
+  const autoUpdateBusy = busyActions.has('autoUpdate')
+  const transitioning = [...busyActions].some(action =>
+    action === 'start'
+    || action === 'offline'
+    || action === 'logout'
+    || action === 'toggle'
+    || action.startsWith('login:')
+    || action.startsWith('online'),
+  )
   const status = connector.status
   const pending = connector.pendingLogin
   const verifyUrl = pending ? (pending.verificationUriComplete || pending.verificationUri) : loginUrl
 
   const dotState: StateDotState = connector.ownership === 'error' || connector.ownership === 'conflict' || status?.connection === 'error'
     ? 'error'
-    : connector.ownership === 'starting' || Boolean(pending) || status?.connection === 'connecting' || busyAction !== null
+    : connector.ownership === 'starting' || Boolean(pending) || status?.connection === 'connecting' || transitioning
       ? 'ongoing'
       : status?.online || (connector.ownership === 'delegated' && connector.delegatedKind === 'desktop' && !status)
         ? 'done'
@@ -251,8 +319,14 @@ export function useConnectorController(
 
   return {
     connector,
-    busy,
-    busyAction,
+    busyActions,
+    connectionBusy,
+    refreshing,
+    openingDesktop,
+    checkingUpdate,
+    autoUpdateBusy,
+    enabledChecked: pendingEnabled ?? connector.settings.enabled,
+    autoUpdateChecked: pendingAutoUpdate ?? Boolean(connector.update?.autoUpdate),
     error,
     dotState,
     connectionText,
@@ -268,6 +342,7 @@ export function useConnectorController(
     verifyUrl,
     loginTarget,
     clearError: () => setError(''),
+    isActionBusy: (key: string) => busyActions.has(key),
     runAction,
     startLogin,
   }
@@ -277,7 +352,10 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
   const zh = language.startsWith('zh')
   const t = (chinese: string, english: string) => zh ? chinese : english
   const formId = useId()
-  const { connector, busy, busyAction, error, dotState, connectionText, modeText, userText, webAppUrl, sameDefaultServer } = ctrl
+  const {
+    connector, connectionBusy, refreshing, openingDesktop, isActionBusy,
+    error, dotState, connectionText, modeText, userText, webAppUrl, sameDefaultServer,
+  } = ctrl
   const status = connector.status
   const pending = connector.pendingLogin
   const failure = error || connector.lastError || status?.lastError
@@ -318,17 +396,17 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
               <span className="aaBridgeStatusInline"><StateDot state={dotState} /><span>{connectionText}</span></span>
               <RefreshIconButton
                 label={t('刷新状态', 'Refresh status')}
-                spinning={busyAction === 'refresh'}
-                disabled={busy}
+                spinning={refreshing}
+                disabled={refreshing || connectionBusy}
                 onClick={() => { void ctrl.runAction('refresh') }}
               />
               {connector.delegatedKind === 'desktop' && connector.desktop?.canOpen ? (
-                <Button variant="primary" size="sm" disabled={busy}
+                <Button variant="primary" size="sm" disabled={openingDesktop}
                   onClick={() => { void ctrl.runAction('openDesktop', { action: 'connectorOpenDesktop' }) }}>
-                  {busyAction === 'openDesktop' ? t('正在打开…', 'Opening…') : t('打开 Agents Anywhere', 'Open Agents Anywhere')}
+                  {openingDesktop ? t('正在打开…', 'Opening…') : t('打开 Agents Anywhere', 'Open Agents Anywhere')}
                 </Button>
               ) : status?.loggedIn && (
-                <Button variant="primary" size="sm" icon={<IconGlobeOutlineRegular size={14} />} disabled={busy}
+                <Button variant="primary" size="sm" icon={<IconGlobeOutlineRegular size={14} />}
                   onClick={() => openExternal(webAppUrl)}>
                   {t('打开 Web', 'Open Web')}
                 </Button>
@@ -358,11 +436,11 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
               </Button>
             )}
             <CopyActionButton text={pending.userCode} label={t('复制授权码', 'Copy code')} copiedLabel={t('已复制', 'Copied')} />
-            <Button variant="outline" size="sm" disabled={busy}
+            <Button variant="outline" size="sm" disabled={connectionBusy}
               onClick={() => { void ctrl.runAction('poll', { action: 'connectorLoginPoll' }) }}>
-              {busyAction === 'poll' ? t('检查中…', 'Checking…') : t('立即检查', 'Check status')}
+              {isActionBusy('poll') ? t('检查中…', 'Checking…') : t('立即检查', 'Check status')}
             </Button>
-            <Button variant="outline" size="sm" disabled={busy}
+            <Button variant="outline" size="sm" disabled={connectionBusy}
               onClick={() => { void ctrl.runAction('cancelLogin', { action: 'connectorLoginCancel' }) }}>
               {t('取消', 'Cancel')}
             </Button>
@@ -385,11 +463,11 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
             {t('在手机或 Web 端访问这台电脑上的 DSH 与其他 Agent、会话和工作空间。', 'Access DSH and your local agents, sessions, and workspaces from any device.')}
           </div>
           <div className="aaBridgeActions">
-            <Button variant="primary" size="sm" disabled={busy} onClick={() => ctrl.startLogin('cloud')}>
-              {busyAction === 'login:cloud' ? t('正在连接…', 'Connecting…') : t('登录 Agents Anywhere Cloud', 'Sign in to Cloud')}
+            <Button variant="primary" size="sm" disabled={connectionBusy} onClick={() => ctrl.startLogin('cloud')}>
+              {isActionBusy('login:cloud') ? t('正在连接…', 'Connecting…') : t('登录 Agents Anywhere Cloud', 'Sign in to Cloud')}
             </Button>
             {!ctrl.showServer && (
-              <Button variant="outline" size="sm" disabled={busy} onClick={() => ctrl.setShowServer(true)}>
+              <Button variant="outline" size="sm" disabled={connectionBusy} onClick={() => ctrl.setShowServer(true)}>
                 {t('连接自建服务器', 'Self-hosted server')}
               </Button>
             )}
@@ -400,7 +478,7 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
               className="aaBridgeServerForm"
               onSubmit={(event) => {
                 event.preventDefault()
-                if (validServerUrl(ctrl.serverUrl) && !busy) ctrl.startLogin('server')
+                if (validServerUrl(ctrl.serverUrl) && !connectionBusy) ctrl.startLogin('server')
               }}
             >
               <Input
@@ -414,14 +492,14 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
                 autoCorrect="off"
                 spellCheck={false}
                 required
-                disabled={busy}
+                disabled={connectionBusy}
                 value={ctrl.serverUrl}
                 onChange={(event) => ctrl.setServerUrl(event.target.value)}
                 placeholder={t('例如 http://127.0.0.1:8080', 'e.g. https://your-server.com')}
                 aria-invalid={ctrl.serverInvalid || Boolean(error && ctrl.loginTarget === 'server')}
               />
-              <Button variant="primary" size="sm" type="submit" disabled={busy || !validServerUrl(ctrl.serverUrl)}>
-                {busyAction === 'login:server' ? t('正在连接…', 'Connecting…') : t('连接服务器', 'Connect')}
+              <Button variant="primary" size="sm" type="submit" disabled={connectionBusy || !validServerUrl(ctrl.serverUrl)}>
+                {isActionBusy('login:server') ? t('正在连接…', 'Connecting…') : t('连接服务器', 'Connect')}
               </Button>
             </form>
           )}
@@ -463,17 +541,17 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
               <span className="aaBridgeStatusInline"><StateDot state={dotState} /><span>{connectionText}</span></span>
               <RefreshIconButton
                 label={t('刷新状态', 'Refresh status')}
-                spinning={busyAction === 'refresh'}
-                disabled={busy}
+                spinning={refreshing}
+                disabled={refreshing || connectionBusy}
                 onClick={() => { void ctrl.runAction('refresh') }}
               />
               {status.needsEnrollmentChoice ? (
                 <>
-                  <Button variant="primary" size="sm" disabled={busy}
+                  <Button variant="primary" size="sm" disabled={connectionBusy}
                     onClick={() => { void ctrl.runAction('online:encrypted', { action: 'connectorOnline', mode: 'encrypted' }) }}>
                     {t('加密模式上线（推荐）', 'Encrypted mode')}
                   </Button>
-                  <Button variant="outline" size="sm" disabled={busy}
+                  <Button variant="outline" size="sm" disabled={connectionBusy}
                     onClick={() => { void ctrl.runAction('online:normal', { action: 'connectorOnline', mode: 'normal' }) }}>
                     {t('普通模式上线', 'Normal mode')}
                   </Button>
@@ -481,12 +559,12 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
               ) : (
                 <>
                   {!status.online ? (
-                    <Button variant="primary" size="sm" disabled={busy}
+                    <Button variant="primary" size="sm" disabled={connectionBusy}
                       onClick={() => { void ctrl.runAction('online', { action: 'connectorOnline' }) }}>
                       {t('上线', 'Go online')}
                     </Button>
                   ) : (
-                    <Button variant="outline" size="sm" disabled={busy}
+                    <Button variant="outline" size="sm" disabled={connectionBusy}
                       onClick={() => { void ctrl.runAction('offline', { action: 'connectorOffline' }) }}>
                       {t('离线', 'Go offline')}
                     </Button>
@@ -527,25 +605,25 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
             <span className="aaBridgeStatusInline"><StateDot state={dotState} /><span>{connectionText}</span></span>
             <RefreshIconButton
               label={t('刷新状态', 'Refresh status')}
-              spinning={busyAction === 'refresh'}
-              disabled={busy}
+              spinning={refreshing}
+              disabled={refreshing || connectionBusy}
               onClick={() => { void ctrl.runAction('refresh') }}
             />
             {connector.desktop?.status === 'error' ? (
-              <Button variant="outline" size="sm" disabled={busy}
+              <Button variant="outline" size="sm" disabled={refreshing}
                 onClick={() => { void ctrl.runAction('refresh') }}>
-                {busyAction === 'refresh' ? t('检查中…', 'Checking…') : t('重新检查', 'Check again')}
+                {refreshing ? t('检查中…', 'Checking…') : t('重新检查', 'Check again')}
               </Button>
             ) : connector.ownership === 'disabled' && !connector.settings.enabled && (
-              <Button variant="primary" size="sm" disabled={busy}
+              <Button variant="primary" size="sm" disabled={connectionBusy}
                 onClick={() => { void ctrl.runAction('toggle', { action: 'connectorToggle', enabled: true }) }}>
                 {t('开启远程接入', 'Enable')}
               </Button>
             )}
             {connector.desktop?.status !== 'error' && connector.ownership !== 'conflict' && connector.settings.enabled && (
-              <Button variant="primary" size="sm" disabled={busy}
+              <Button variant="primary" size="sm" disabled={connectionBusy}
                 onClick={() => { void ctrl.runAction('start', { action: 'connectorStart' }) }}>
-                {busyAction === 'start' ? t('启动中…', 'Starting…') : t('启动 Connector', 'Start')}
+                {isActionBusy('start') ? t('启动中…', 'Starting…') : t('启动 Connector', 'Start')}
               </Button>
             )}
           </span>
@@ -559,48 +637,52 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
 export function ConnectorPairingsCard({ ctrl, language }: { ctrl: ConnectorController; language: string }) {
   const zh = language.startsWith('zh')
   const t = (chinese: string, english: string) => zh ? chinese : english
-  const { connector, busy } = ctrl
+  const { connector, isActionBusy } = ctrl
   if (connector.pairings.length === 0) return null
   return (
     <div className="aaBridgeHeroCard">
-      {connector.pairings.map((pairing: ConnectorPairingSummary, index) => (
-        <div key={pairing.pairingId}>
-          {index > 0 && <div className="aaBridgeDivider" />}
-          <div className="aaBridgeRow">
-            <span className="aaBridgeRowCopy">
-              <span>{pairing.clientLabel}{pairing.platform ? ` (${pairing.platform})` : ''}</span>
-              {pairing.sasCode && <span className="aaBridgeSecondary">{t('配对码：', 'SAS: ')}<code>{pairing.sasCode}</code></span>}
-            </span>
-            <span className="aaBridgeActions">
-              {pairing.status === 'awaiting_allow' && (
-                <Button variant="primary" size="sm" disabled={busy}
-                  onClick={() => { void ctrl.runAction('pairing', { action: 'connectorResolvePairing', pairingId: pairing.pairingId, decision: 'allow' }) }}>
-                  {t('允许配对', 'Allow')}
+      {connector.pairings.map((pairing: ConnectorPairingSummary, index) => {
+        const pairingAction = `pairing:${pairing.pairingId}`
+        const pairingBusy = isActionBusy(pairingAction)
+        return (
+          <div key={pairing.pairingId}>
+            {index > 0 && <div className="aaBridgeDivider" />}
+            <div className="aaBridgeRow">
+              <span className="aaBridgeRowCopy">
+                <span>{pairing.clientLabel}{pairing.platform ? ` (${pairing.platform})` : ''}</span>
+                {pairing.sasCode && <span className="aaBridgeSecondary">{t('配对码：', 'SAS: ')}<code>{pairing.sasCode}</code></span>}
+              </span>
+              <span className="aaBridgeActions">
+                {pairing.status === 'awaiting_allow' && (
+                  <Button variant="primary" size="sm" disabled={pairingBusy}
+                    onClick={() => { void ctrl.runAction(pairingAction, { action: 'connectorResolvePairing', pairingId: pairing.pairingId, decision: 'allow' }) }}>
+                    {t('允许配对', 'Allow')}
+                  </Button>
+                )}
+                {pairing.status === 'awaiting_approval' && (
+                  <Button variant="primary" size="sm" disabled={pairingBusy}
+                    onClick={() => { void ctrl.runAction(pairingAction, { action: 'connectorResolvePairing', pairingId: pairing.pairingId, decision: 'approve' }) }}>
+                    {t('确认配对', 'Approve')}
+                  </Button>
+                )}
+                <Button variant="outline" size="sm" disabled={pairingBusy}
+                  onClick={() => { void ctrl.runAction(pairingAction, { action: 'connectorResolvePairing', pairingId: pairing.pairingId, decision: 'reject' }) }}>
+                  {t('拒绝', 'Reject')}
                 </Button>
-              )}
-              {pairing.status === 'awaiting_approval' && (
-                <Button variant="primary" size="sm" disabled={busy}
-                  onClick={() => { void ctrl.runAction('pairing', { action: 'connectorResolvePairing', pairingId: pairing.pairingId, decision: 'approve' }) }}>
-                  {t('确认配对', 'Approve')}
-                </Button>
-              )}
-              <Button variant="outline" size="sm" disabled={busy}
-                onClick={() => { void ctrl.runAction('pairing', { action: 'connectorResolvePairing', pairingId: pairing.pairingId, decision: 'reject' }) }}>
-                {t('拒绝', 'Reject')}
-              </Button>
-            </span>
+              </span>
+            </div>
           </div>
-        </div>
-      ))}
+        )
+      })}
     </div>
   )
 }
 
-export function ConnectorSettingsRows({ ctrl, language }: { ctrl: ConnectorController; language: string }) {
+export function ConnectorSettingsGroup({ ctrl, language }: { ctrl: ConnectorController; language: string }) {
   const zh = language.startsWith('zh')
   const t = (chinese: string, english: string) => zh ? chinese : english
   const [detailsOpen, setDetailsOpen] = useState(false)
-  const { connector, busy, busyAction } = ctrl
+  const { connector, connectionBusy, checkingUpdate, autoUpdateBusy, enabledChecked, autoUpdateChecked } = ctrl
   const status = connector.status
   const update = connector.update
   const summary = status
@@ -608,7 +690,7 @@ export function ConnectorSettingsRows({ ctrl, language }: { ctrl: ConnectorContr
     : (connector.settings.enabled ? t('自动启动已开启', 'Auto-start on') : t('已关闭', 'Disabled'))
 
   return (
-    <>
+    <SettingsGroup title="Connector">
       {connector.ownership !== 'delegated' && (
         <ToggleRow
           label={t('自动启动本机 Connector', 'Automatically start Connector')}
@@ -616,8 +698,8 @@ export function ConnectorSettingsRows({ ctrl, language }: { ctrl: ConnectorContr
             '在插件内运行 Agents Anywhere Connector，使手机或 Web 端可连接 DSH 与本机其他 Agent；检测到桌面端运行时自动让渡。',
             'Runs Agents Anywhere Connector to expose DSH and other local agents; automatically yields when Desktop runs.',
           )}
-          checked={connector.settings.enabled}
-          disabled={busy}
+          checked={enabledChecked}
+          disabled={connectionBusy}
           onChange={enabled => { void ctrl.runAction('toggle', { action: 'connectorToggle', enabled }) }}
         />
       )}
@@ -630,8 +712,8 @@ export function ConnectorSettingsRows({ ctrl, language }: { ctrl: ConnectorContr
               '在兼容当前插件协议的前提下，自动拉取 Agents Anywhere 最新 Connector 修复，无需升级整个插件。',
               'Automatically fetches compatible Connector updates from Agents Anywhere without upgrading the whole plugin.',
             )}
-            checked={update.autoUpdate}
-            disabled={busy}
+            checked={autoUpdateChecked}
+            disabled={autoUpdateBusy}
             onChange={enabled => { void ctrl.runAction('autoUpdate', { action: 'connectorAutoUpdate', enabled }) }}
           />
           <ControlRow
@@ -646,41 +728,44 @@ export function ConnectorSettingsRows({ ctrl, language }: { ctrl: ConnectorContr
             <Button
               variant="outline"
               size="sm"
-              disabled={busy || update.checking}
+              disabled={checkingUpdate}
               onClick={() => { void ctrl.runAction('checkUpdate', { action: 'connectorCheckUpdate' }) }}
             >
-              {busyAction === 'checkUpdate' || update.checking ? t('检查中…', 'Checking…') : t('检查更新', 'Check for updates')}
+              {checkingUpdate ? t('检查中…', 'Checking…') : t('检查更新', 'Check for updates')}
             </Button>
           </ControlRow>
         </>
       )}
 
-      <DisclosureRow
-        title={t('Connector 运行信息', 'Connector runtime')}
-        icon={<IconChevronDownOutlineRegular />}
-        previewChevron={false}
+      <ExpandableRow
+        label={t('Connector 运行信息', 'Connector runtime')}
+        description={t('查看当前进程、设备标识与本地数据目录', 'Inspect active process, device identity, and local data directory')}
+        summary={summary}
         open={detailsOpen}
-        expandable
-        expandOnRowClick
-        collapsedContent={<span className="aaBridgeDisclosureSummary">{summary}</span>}
         onToggle={() => setDetailsOpen(current => !current)}
+        expandLabel={t('展开 Connector 运行信息', 'Expand Connector runtime info')}
+        collapseLabel={t('收起 Connector 运行信息', 'Collapse Connector runtime info')}
       >
-        <div className="aaBridgeDisclosureBody">
-          <dl className={detail.facts}>
-            {update && (
-              <div>
-                <dt>{t('Connector 来源', 'Connector source')}</dt>
-                <dd><code>{`${update.source === 'cached' ? t('热更新缓存', 'Hot-updated cache') : t('插件内置', 'Bundled')} · ${update.version}${update.commit ? ` (${update.commit.slice(0, 8)})` : ''}`}</code></dd>
-              </div>
-            )}
-            {status?.deviceId && <div><dt>{t('设备 ID', 'Device ID')}</dt><dd><code>{status.deviceId}</code></dd></div>}
-            {status?.serverUrl && <div><dt>{t('服务地址', 'Server URL')}</dt><dd><code>{status.serverUrl}</code></dd></div>}
-            {status && <div><dt>{t('运行进程', 'Process')}</dt><dd><code>{`PID ${status.pid} · v${status.connectorVersion}`}</code></dd></div>}
-            <div><dt>{t('数据目录', 'Data directory')}</dt><dd><code>{status?.dataDir || connector.dataDir}</code></dd></div>
-          </dl>
-        </div>
-      </DisclosureRow>
+        {update && (
+          <FactRow
+            label={t('Connector 来源', 'Connector source')}
+            value={`${update.source === 'cached' ? t('热更新缓存', 'Hot-updated cache') : t('插件内置', 'Bundled')} · ${update.version}${update.commit ? ` (${update.commit.slice(0, 8)})` : ''}`}
+          />
+        )}
+        {status?.deviceId && <FactRow label={t('设备 ID', 'Device ID')} value={status.deviceId} />}
+        {status?.serverUrl && <FactRow label={t('服务地址', 'Server URL')} value={status.serverUrl} />}
+        {status && <FactRow label={t('运行进程', 'Process')} value={`PID ${status.pid} · v${status.connectorVersion}`} />}
+        <FactRow label={t('数据目录', 'Data directory')} value={status?.dataDir || connector.dataDir} />
+      </ExpandableRow>
+    </SettingsGroup>
+  )
+}
 
+export function ConnectorResourcesGroup({ language }: { language: string }) {
+  const zh = language.startsWith('zh')
+  const t = (chinese: string, english: string) => zh ? chinese : english
+  return (
+    <SettingsGroup title={t('关于', 'About')}>
       <ControlRow label={t('相关链接', 'Resources')}>
         {HOME_LINKS.map(({ zh: zhLabel, en: enLabel, url, icon }) => (
           <Button
@@ -694,46 +779,51 @@ export function ConnectorSettingsRows({ ctrl, language }: { ctrl: ConnectorContr
           </Button>
         ))}
       </ControlRow>
-    </>
+    </SettingsGroup>
   )
 }
 
-export function ConnectorSignOutRow({ ctrl, language }: { ctrl: ConnectorController; language: string }) {
+export function ConnectorSignOutGroup({ ctrl, language }: { ctrl: ConnectorController; language: string }) {
   const zh = language.startsWith('zh')
   const t = (chinese: string, english: string) => zh ? chinese : english
   const [confirmLogout, setConfirmLogout] = useState(false)
-  const { connector, busy, busyAction, error } = ctrl
+  const { connector, connectionBusy, isActionBusy, error } = ctrl
   const status = connector.status
   if (connector.ownership !== 'managed' || !status?.loggedIn) return null
   return (
-    <div className="aaBridgeDivider">
-      <ControlRow label={t('退出登录', 'Sign out')}>
-        <Button variant="primary" size="sm" className="aaBridgeDangerFill" disabled={busy} aria-haspopup="dialog"
-          onClick={() => { ctrl.clearError(); setConfirmLogout(true) }}>
-          {t('退出', 'Sign out')}
-        </Button>
-      </ControlRow>
+    <>
+      <SettingsGroup title={t('账号', 'Account')}>
+        <ControlRow
+          label={t('退出登录', 'Sign out')}
+          description={t('退出登录后，本机 Agents Anywhere 远程连接将停止。', 'Remote connection on this device will stop after signing out.')}
+        >
+          <Button variant="primary" size="sm" className="aaBridgeDangerFill" disabled={connectionBusy} aria-haspopup="dialog"
+            onClick={() => { ctrl.clearError(); setConfirmLogout(true) }}>
+            {t('退出', 'Sign out')}
+          </Button>
+        </ControlRow>
+      </SettingsGroup>
       <Modal
         open={confirmLogout}
         title={t('退出登录', 'Sign out')}
         closeLabel={t('关闭退出登录确认', 'Close sign-out confirmation')}
         description={t('退出登录后，本机 Agents Anywhere 远程连接将停止。确定要退出登录吗？', 'Remote connection on this device will stop after signing out. Continue?')}
-        onClose={() => { if (!busy) setConfirmLogout(false) }}
+        onClose={() => { if (!connectionBusy) setConfirmLogout(false) }}
         footer={
           <>
-            <Button variant="outline" data-modal-autofocus disabled={busy} onClick={() => setConfirmLogout(false)}>
+            <Button variant="outline" data-modal-autofocus disabled={connectionBusy} onClick={() => setConfirmLogout(false)}>
               {t('取消', 'Cancel')}
             </Button>
-            <Button variant="primary" className="aaBridgeDangerFill" disabled={busy} onClick={() => {
+            <Button variant="primary" className="aaBridgeDangerFill" disabled={connectionBusy} onClick={() => {
               void ctrl.runAction('logout', { action: 'connectorLogout', unbind: false }, () => setConfirmLogout(false))
             }}>
-              {busyAction === 'logout' ? t('正在退出…', 'Signing out…') : t('确认退出', 'Confirm sign out')}
+              {isActionBusy('logout') ? t('正在退出…', 'Signing out…') : t('确认退出', 'Confirm sign out')}
             </Button>
           </>
         }
       >
         {error ? <p className={detail.reason} role="alert">{error}</p> : null}
       </Modal>
-    </div>
+    </>
   )
 }

@@ -3,8 +3,8 @@
  * modeled after `Agents-Anywhere/dsh-bridge-next`'s BridgeLogsPanel & ConnectorLogsPanel
  * using `@deepseek-ai/dsh-client-ui-primitives` and DSH `--dsw-*` design tokens.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Button, SegmentedTabs, type SegmentedTab } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {
   ConnectorLogEntry, RuntimeLogEntry, RuntimeLogLevel, RuntimeLogPage, RuntimeLogSource,
   StartupFailureDiagnostic,
@@ -12,7 +12,7 @@ import type {
 import { CopyActionButton } from './controls.js'
 import { readConnectorLogs, readRuntimeLogs, readStartupDiagnostics } from './logs-client.js'
 
-type LogViewMode = 'all' | RuntimeLogSource | 'bootstrap'
+export type LogViewMode = 'all' | RuntimeLogSource | 'bootstrap'
 type RuntimeSourceFilter = 'all' | RuntimeLogSource
 type FilterKey = `${RuntimeSourceFilter}:${RuntimeLogLevel}`
 type RuntimePageMeta = Pick<RuntimeLogPage, 'available' | 'updatedAt' | 'logsPath'>
@@ -121,42 +121,69 @@ function previewFromCache(
   return undefined
 }
 
-export function LogsSection({ language, active }: { language: string; active: boolean }) {
+export function LogSourceTabs({
+  language,
+  view,
+  onChange,
+}: {
+  language: string
+  view: LogViewMode
+  onChange: (next: LogViewMode) => void
+}) {
   const zh = language.startsWith('zh')
   const t = useCallback((chinese: string, english: string) => zh ? chinese : english, [zh])
-  const [view, setView] = useState<LogViewMode>('all')
-  const [runtimeSource, setRuntimeSource] = useState<RuntimeSourceFilter>('all')
+  const tabsId = useId()
+  const tabItem = (value: LogViewMode, label: string): SegmentedTab<LogViewMode> => ({
+    value,
+    label,
+    id: `${tabsId}-${value}`,
+    panelId: `${tabsId}-${value}-panel`,
+  })
+  const items: [SegmentedTab<LogViewMode>, ...SegmentedTab<LogViewMode>[]] = [
+    tabItem('all', t('全部', 'All')),
+    tabItem('plugin', t('插件', 'Plugin')),
+    tabItem('bridge', 'Bridge'),
+    tabItem('connector', 'Connector'),
+    tabItem('bootstrap', t('启动前诊断', 'Bootstrap')),
+  ]
 
-  const selectSource = (next: RuntimeSourceFilter) => {
-    setRuntimeSource(next)
-    setView(next)
+  return (
+    <SegmentedTabs
+      className="aaBridgeLogTabs"
+      label={t('日志来源', 'Log source')}
+      value={view}
+      items={items}
+      onChange={onChange}
+    />
+  )
+}
+
+export function LogsSection({
+  language,
+  active,
+  view,
+  onViewChange,
+}: {
+  language: string
+  active: boolean
+  view: LogViewMode
+  onViewChange: (next: LogViewMode) => void
+}) {
+  const zh = language.startsWith('zh')
+  const lastRuntimeSourceRef = useRef<RuntimeSourceFilter>('all')
+  if (view !== 'bootstrap') {
+    lastRuntimeSourceRef.current = view
   }
+  const runtimeSource = view === 'bootstrap' ? lastRuntimeSourceRef.current : view
 
   return (
     <div className="aaBridgeLogsWrap">
-      <div className="aaBridgeLogSources" role="group" aria-label={t('日志来源', 'Log source')}>
-        <Button size="sm" variant={view === 'all' ? 'primary' : 'outline'} aria-pressed={view === 'all'} onClick={() => selectSource('all')}>
-          {t('全部', 'All')}
-        </Button>
-        <Button size="sm" variant={view === 'plugin' ? 'primary' : 'outline'} aria-pressed={view === 'plugin'} onClick={() => selectSource('plugin')}>
-          {t('插件', 'Plugin')}
-        </Button>
-        <Button size="sm" variant={view === 'bridge' ? 'primary' : 'outline'} aria-pressed={view === 'bridge'} onClick={() => selectSource('bridge')}>
-          Bridge
-        </Button>
-        <Button size="sm" variant={view === 'connector' ? 'primary' : 'outline'} aria-pressed={view === 'connector'} onClick={() => selectSource('connector')}>
-          Connector
-        </Button>
-        <Button size="sm" variant={view === 'bootstrap' ? 'primary' : 'outline'} aria-pressed={view === 'bootstrap'} onClick={() => setView('bootstrap')}>
-          {t('启动前诊断', 'Pre-startup diagnostics')}
-        </Button>
-      </div>
       <div hidden={view === 'bootstrap'}>
         <UnifiedRuntimeLogView
           zh={zh}
           active={active && view !== 'bootstrap'}
           source={runtimeSource}
-          onOpenBootstrap={() => setView('bootstrap')}
+          onOpenBootstrap={() => onViewChange('bootstrap')}
         />
       </div>
       <div hidden={view !== 'bootstrap'}>

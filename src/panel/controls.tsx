@@ -2,9 +2,10 @@
  * Thin row helpers built directly on official DSH primitives (`Button`, `Switch`, `Tag`)
  * and official compiled field layout classes (`official-styles.ts`).
  */
-import type { ReactNode } from 'react'
+import { useId, type ReactNode } from 'react'
 import {
-  Button, IconCheckOutlineRegular, IconCopyOutlineRegular, IconRefreshOutlineRegular, Switch, Tag, useClipboardCopy,
+  Button, IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconCopyOutlineRegular,
+  IconRefreshOutlineRegular, Switch, Tag, useClipboardCopy,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { field } from './official-styles.js'
 
@@ -32,15 +33,17 @@ export function ToggleRow({
   onChange: (checked: boolean) => void
 }) {
   return (
-    <div className={field.field}>
-      <div className={field.head}>
-        <span className={field.labelGroup}>
+    <div className="aaBridgeControlRow">
+      <div className="aaBridgeControlCopy">
+        <span className="aaBridgeControlTitleRow">
           <span className={field.label}>{label}</span>
           {badge !== undefined && <Tag tone="neutral" className="aaBridgeStatusTag">{badge}</Tag>}
         </span>
+        {description !== undefined && <p className={field.hint}>{description}</p>}
+      </div>
+      <div className="aaBridgeControlEnd">
         <Switch label={label} checked={checked} disabled={Boolean(disabled)} onChange={onChange} />
       </div>
-      {description !== undefined && <p className={field.hint}>{description}</p>}
     </div>
   )
 }
@@ -57,15 +60,238 @@ export function ControlRow({
   children?: ReactNode
 }) {
   return (
-    <div className={field.field}>
-      <div className={field.head}>
-        <span className={field.labelGroup}>
+    <div className="aaBridgeControlRow">
+      <div className="aaBridgeControlCopy">
+        <span className="aaBridgeControlTitleRow">
           <span className={field.label}>{label}</span>
           {badge !== undefined && <Tag tone="neutral" className="aaBridgeStatusTag">{badge}</Tag>}
         </span>
-        {children !== undefined && <div className="aaBridgeActions">{children}</div>}
+        {description !== undefined && <p className={field.hint}>{description}</p>}
       </div>
-      {description !== undefined && <p className={field.hint}>{description}</p>}
+      {children !== undefined && <div className="aaBridgeActions aaBridgeControlEnd">{children}</div>}
+    </div>
+  )
+}
+
+export function SettingsGroup({
+  title,
+  badge,
+  action,
+  dimmed,
+  flush,
+  bare,
+  footer,
+  children,
+}: {
+  title?: ReactNode
+  badge?: ReactNode
+  action?: ReactNode
+  dimmed?: boolean | undefined
+  flush?: boolean | undefined
+  bare?: boolean | undefined
+  footer?: ReactNode
+  children: ReactNode
+}) {
+  const headingId = useId()
+  const hasHeader = title !== undefined || badge !== undefined || action !== undefined
+  return (
+    <section
+      className={dimmed ? 'aaBridgeGroup aaBridgeDimmed' : 'aaBridgeGroup'}
+      aria-labelledby={title !== undefined ? headingId : undefined}
+    >
+      {hasHeader && (
+        <div className="aaBridgeGroupHead">
+          <div className="aaBridgeGroupHeadLeft">
+            {title !== undefined && <h3 id={headingId} className="aaBridgeGroupTitle">{title}</h3>}
+            {badge !== undefined && <Tag tone="neutral" className="aaBridgeStatusTag">{badge}</Tag>}
+          </div>
+          {action !== undefined && <div className="aaBridgeGroupHeadActions">{action}</div>}
+        </div>
+      )}
+      {bare ? children : (
+        <div className={flush ? 'aaBridgeGroupCard aaBridgeGroupCardFlush' : 'aaBridgeGroupCard'}>
+          {children}
+        </div>
+      )}
+      {footer !== undefined && footer !== null && footer !== false && (
+        <div className="aaBridgeGroupFeedback">{footer}</div>
+      )}
+    </section>
+  )
+}
+
+function ExpandableHeader({
+  regionId,
+  headerClassName,
+  label,
+  badge,
+  description,
+  summary,
+  actions,
+  open,
+  onToggle,
+  expandLabel,
+  collapseLabel,
+}: {
+  regionId: string
+  headerClassName: string
+  label: ReactNode
+  badge?: ReactNode
+  description?: ReactNode
+  summary?: ReactNode
+  actions?: ReactNode
+  open: boolean
+  onToggle: () => void
+  expandLabel: string
+  collapseLabel: string
+}) {
+  return (
+    <div className={headerClassName}>
+      <button
+        type="button"
+        className="aaBridgeExpandTrigger"
+        aria-expanded={open}
+        aria-controls={regionId}
+        onClick={onToggle}
+      >
+        <span className="aaBridgeExpandTitleRow">
+          <span className={field.label}>{label}</span>
+          {badge !== undefined && <Tag tone="neutral" className="aaBridgeStatusTag">{badge}</Tag>}
+        </span>
+        {description !== undefined && <span className={field.hint}>{description}</span>}
+      </button>
+      <div className="aaBridgeExpandRight">
+        {!open && summary !== undefined && <span className="aaBridgeExpandSummary">{summary}</span>}
+        {actions !== undefined && <div className="aaBridgeActions">{actions}</div>}
+        <button
+          type="button"
+          className="aaBridgeExpanderBtn"
+          aria-label={open ? collapseLabel : expandLabel}
+          title={open ? collapseLabel : expandLabel}
+          aria-expanded={open}
+          aria-controls={regionId}
+          onClick={onToggle}
+        >
+          <IconChevronDownOutlineRegular size={12} />
+        </button>
+      </div>
+    </div>
+  )
+}
+
+export function ExpandableRow({
+  label,
+  badge,
+  description,
+  summary,
+  actions,
+  open,
+  onToggle,
+  expandLabel,
+  collapseLabel,
+  children,
+}: {
+  label: ReactNode
+  badge?: ReactNode
+  description?: ReactNode
+  summary?: ReactNode
+  actions?: ReactNode
+  open: boolean
+  onToggle: () => void
+  expandLabel: string
+  collapseLabel: string
+  children: ReactNode
+}) {
+  const regionId = useId()
+  return (
+    <div className="aaBridgeExpandRow" data-open={open ? '' : undefined}>
+      <ExpandableHeader
+        regionId={regionId}
+        headerClassName="aaBridgeExpandHead"
+        label={label}
+        badge={badge}
+        description={description}
+        summary={summary}
+        actions={actions}
+        open={open}
+        onToggle={onToggle}
+        expandLabel={expandLabel}
+        collapseLabel={collapseLabel}
+      />
+      {open && (
+        <div id={regionId} className="aaBridgeExpandBody">
+          {children}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function ExpandableCard({
+  id,
+  label,
+  badge,
+  description,
+  summary,
+  actions,
+  open,
+  onToggle,
+  expandLabel,
+  collapseLabel,
+  children,
+}: {
+  id?: string | undefined
+  label: ReactNode
+  badge?: ReactNode
+  description?: ReactNode
+  summary?: ReactNode
+  actions?: ReactNode
+  open: boolean
+  onToggle: () => void
+  expandLabel: string
+  collapseLabel: string
+  children: ReactNode
+}) {
+  const regionId = useId()
+  return (
+    <div id={id} className="aaBridgeExpandCard" data-open={open ? '' : undefined}>
+      <ExpandableHeader
+        regionId={regionId}
+        headerClassName="aaBridgeExpandCardHeader"
+        label={label}
+        badge={badge}
+        description={description}
+        summary={summary}
+        actions={actions}
+        open={open}
+        onToggle={onToggle}
+        expandLabel={expandLabel}
+        collapseLabel={collapseLabel}
+      />
+      {open && (
+        <div id={regionId} className="aaBridgeExpandCardBody">
+          {children}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function FactRow({
+  label,
+  value,
+  stacked,
+  children,
+}: {
+  label: ReactNode
+  value?: ReactNode
+  stacked?: boolean | undefined
+  children?: ReactNode
+}) {
+  return (
+    <div className="aaBridgeFactRow" data-stacked={stacked ? '' : undefined}>
+      <span className="aaBridgeFactLabel">{label}</span>
+      {children !== undefined ? children : <code className="aaBridgeFactValue">{value}</code>}
     </div>
   )
 }

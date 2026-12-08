@@ -151,6 +151,7 @@ const CSS = `
   width: 32px;
   height: 32px;
   border-radius: 50%;
+  corner-shape: round;
   color: var(--dsw-alias-label-tertiary);
   background: var(--dsw-alias-bg-skeleton);
 }
@@ -265,7 +266,8 @@ const CSS = `
 .aaBridgeError {
   margin: 0;
   padding: 10px 12px;
-  border-radius: 8px;
+  border: .5px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 22%, transparent);
+  border-radius: var(--dsw-radius-md, 12px);
   font-size: 12px;
   line-height: 1.55;
   color: var(--dsw-alias-state-error-primary);
@@ -279,7 +281,7 @@ const CSS = `
   justify-content: space-between;
   gap: 12px;
   padding: 10px 14px;
-  border-radius: var(--dsw-radius-lg, 10px);
+  border-radius: var(--dsw-radius-lg, 16px);
   border: .5px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 28%, transparent);
   background: color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, transparent);
   color: var(--dsw-alias-label-primary);
@@ -292,25 +294,149 @@ const CSS = `
   flex: 1;
 }
 
+.aaBridgeTabsBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-top: 8px;
+}
+
 .aaBridgeTabs {
   width: fit-content;
   min-width: 240px;
-  margin-top: 8px;
 }
 
 .aaBridgeTabPanel {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 20px;
 }
 
 .aaBridgeTabPanel[hidden] {
   display: none;
 }
 
-.aaBridgeRows {
+.aaBridgeGroup {
   display: flex;
   flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.aaBridgeGroupHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.aaBridgeGroupHeadLeft {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.aaBridgeGroupTitle {
+  margin: 0;
+  font-size: 13px;
+  line-height: 22px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.aaBridgeGroupHeadActions {
+  display: inline-flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.aaBridgeGroupCard {
+  min-width: 0;
+  padding: 0 16px;
+  border: .5px solid var(--dsw-alias-settings-card-stroke);
+  border-radius: var(--dsw-radius-xl);
+  background: transparent;
+}
+
+.aaBridgeGroupCardFlush {
+  padding: 0;
+  overflow: hidden;
+}
+
+.aaBridgeGroupCard > * + * {
+  border-top: .5px solid var(--dsw-alias-border-l2);
+}
+
+.aaBridgeGroupCard > :first-child {
+  border-top: none;
+}
+
+.aaBridgeGroupCardFlush > * + * {
+  border-top: none;
+}
+
+.aaBridgeControlRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+  padding: 14px 0;
+  min-width: 0;
+}
+
+.aaBridgeControlCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+
+.aaBridgeControlTitleRow {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.aaBridgeControlTitleRow > * {
+  flex: 0 1 auto;
+}
+
+.aaBridgeControlEnd {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+.aaBridgeCommandCode {
+  color: var(--dsw-alias-label-primary);
+}
+
+.aaBridgeFormCardBody {
+  padding: 2px 0 14px;
+}
+
+.aaBridgeCardEmpty {
+  padding: 14px 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.aaBridgeGroupFeedback {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
 }
 
 .aaBridgeIconBtn {
@@ -336,17 +462,248 @@ const CSS = `
   white-space: nowrap;
 }
 
-.aaBridgeDisclosureSummary {
-  margin-left: 8px;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 12px;
+.aaBridgeExpandRow {
+  min-width: 0;
 }
 
-.aaBridgeDisclosureBody {
+.aaBridgeExpandHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 0;
+}
+
+.aaBridgeExpandTrigger {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.aaBridgeExpandTrigger:focus-visible,
+.aaBridgeExpanderBtn:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+  border-radius: var(--dsw-radius-xs, 4px);
+}
+
+.aaBridgeExpandTitleRow {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.aaBridgeExpandTitleRow > * {
+  flex: 0 1 auto;
+}
+
+.aaBridgeExpandRight {
+  display: inline-flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.aaBridgeExpandSummary {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.aaBridgeExpanderBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-xs, 4px);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .aaBridgeExpanderBtn:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+.aaBridgeExpanderBtn svg {
+  transition: transform var(--ds-transition-duration-fast, .14s) var(--ds-ease-in-out, ease);
+}
+
+.aaBridgeExpanderBtn[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
+.aaBridgeExpandBody {
+  border-top: .5px solid var(--dsw-alias-border-l2);
+}
+
+.aaBridgeFactRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 11px 0;
+}
+
+.aaBridgeFactRow + .aaBridgeFactRow {
+  border-top: .5px solid var(--dsw-alias-border-l2);
+}
+
+.aaBridgeFactRow[data-stacked] {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.aaBridgeFactLabel {
+  flex: none;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.aaBridgeFactValue {
+  min-width: 0;
+  text-align: right;
+  font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-primary);
+  overflow-wrap: anywhere;
+}
+
+.aaBridgeFactCommandRow {
+  align-items: center;
+}
+
+.aaBridgeFactCommandCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+
+@media (max-width: 560px) {
+  .aaBridgeControlRow {
+    flex-wrap: wrap;
+  }
+
+  .aaBridgeControlCopy {
+    flex: 1 1 220px;
+  }
+
+  .aaBridgeFactRow {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+
+  .aaBridgeFactValue {
+    text-align: left;
+  }
+}
+
+.aaBridgeExpandCard {
+  min-width: 0;
+  border: .5px solid var(--dsw-alias-settings-card-stroke);
+  border-radius: var(--dsw-radius-xl);
+  background: transparent;
+  overflow: hidden;
+}
+
+.aaBridgeExpandCardHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 12px;
-  padding-top: 10px;
+  padding: 14px 16px;
+  transition: background-color var(--ds-transition-duration-fast, .14s) ease;
+}
+
+@media (hover: hover) {
+  .aaBridgeExpandCardHeader:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.aaBridgeExpandCardBody {
+  border-top: .5px solid var(--dsw-alias-border-l2);
+}
+
+.aaBridgeExpandCardRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 16px 12px 24px;
+}
+
+.aaBridgeExpandCardRow + .aaBridgeExpandCardRow {
+  border-top: .5px solid var(--dsw-alias-border-l2);
+}
+
+.aaBridgeExpandCardRowCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.aaBridgeExpandCardFooter {
+  padding: 10px 16px 12px 24px;
+  border-top: .5px solid var(--dsw-alias-border-l2);
+}
+
+.aaBridgeSubsetHead {
+  padding: 14px 16px;
+}
+
+.aaBridgeSubsetHead > .aaBridgeControlRow {
+  padding: 0;
+}
+
+.aaBridgeSubsetSubHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px 12px 24px;
+}
+
+.aaBridgeSubsetAppGrid .aaBridgeAppRow {
+  padding: 12px 16px 12px 24px;
+}
+
+.aaBridgeSubsetFormRow {
+  padding: 4px 16px 14px 24px;
+  border-top: .5px solid var(--dsw-alias-border-l2);
+}
+
+.aaBridgeSubsetFormRow:first-child {
+  border-top: none;
 }
 
 .aaBridgeDimmed {
@@ -358,23 +715,6 @@ const CSS = `
   font-family: var(--dsw-font-mono, ui-monospace, monospace);
   font-size: 12px;
   overflow-wrap: anywhere;
-}
-
-.aaBridgeCommandRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-width: 0;
-}
-
-.aaBridgeCommandRow > code {
-  flex: 1;
-  min-width: 0;
-}
-
-.aaBridgeCommandRow > button {
-  flex: none;
 }
 
 .aaBridgeAppGrid {
@@ -399,14 +739,6 @@ const CSS = `
 
 .aaBridgeAppRow > button:not([role="switch"]) {
   width: 100%;
-}
-
-.aaBridgeAppHeaderCheck {
-  grid-column: -3 / -2;
-}
-
-.aaBridgeAppHeaderManage {
-  grid-column: -2 / -1;
 }
 
 .aaBridgeAppDefault {
@@ -450,10 +782,17 @@ const CSS = `
   min-width: 0;
 }
 
-.aaBridgeLogSources {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+.aaBridgeLogTabs {
+  width: fit-content;
+  max-width: 100%;
+  margin-left: auto;
+}
+
+.aaBridgePage [role="tablist"] [role="tab"],
+.aaBridgePage [role="tablist"] [role="tab"][aria-selected='true'],
+.aaBridgeLogLevels button {
+  font-weight: 500;
+  white-space: nowrap;
 }
 
 .aaBridgeLogPanel {
@@ -499,7 +838,7 @@ const CSS = `
   align-items: center;
   gap: 2px;
   padding: 2px;
-  border-radius: 8px;
+  border-radius: var(--dsw-radius-sm, 8px);
   background: var(--dsw-alias-bg-layer-2);
 }
 
@@ -646,7 +985,7 @@ const CSS = `
 .aaBridgeLogDetailBox {
   margin-top: 8px;
   padding: 10px 12px;
-  border-radius: 8px;
+  border-radius: var(--dsw-radius-sm, 8px);
   border: .5px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-base);
 }
@@ -738,12 +1077,18 @@ const CSS = `
 
 /** Install official compiled styles + thin Agent Bridge card/frame layout once; safe in headless tests. */
 export function installBridgePanelStyles(): () => void {
-  if (typeof document === 'undefined' || document.getElementById(STYLE_ID) !== null) return () => {}
+  if (typeof document === 'undefined') return () => {}
+  const content = `${officialStyles}\n${CSS}`
+  const existing = document.getElementById(STYLE_ID)
+  if (existing !== null) {
+    existing.textContent = content
+    return () => {}
+  }
   const style = document.createElement('style')
   style.id = STYLE_ID
   style.dataset.plugin = '@agents-anywhere/dsh-agent-bridge'
   style.dataset.pluginCss = '@agents-anywhere/dsh-agent-bridge/panel'
-  style.textContent = `${officialStyles}\n${CSS}`
+  style.textContent = content
   document.head.append(style)
   return () => { style.remove() }
 }

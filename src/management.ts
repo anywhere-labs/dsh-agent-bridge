@@ -30,6 +30,7 @@ export async function managementState(
   home: string,
   connector?: ConnectorSupervisor,
   applicationDetection?: ApplicationDetectionSummary,
+  options?: { refreshConnector?: boolean },
 ): Promise<ManagementState> {
   const info = bridge.info()
   const desktop = desktopLaunch(process.execPath, process.platform, Boolean(process.versions.electron))
@@ -54,7 +55,11 @@ export async function managementState(
   catch (error) {
     checks.push({ label: 'Connector settings', ok: false, detail: error instanceof Error ? error.message : String(error) })
   }
-  const connectorState = connector ? await connector.refresh().catch(() => connector.snapshot()) : undefined
+  const connectorState = connector
+    ? (options?.refreshConnector === false
+      ? connector.snapshot()
+      : await connector.refresh().catch(() => connector.snapshot()))
+    : undefined
   let lastStart: ManagementState['lastStart']
   try {
     const value = JSON.parse(await readFile(join(home, 'last-start.json'), 'utf8')) as Record<string, unknown>
@@ -234,6 +239,7 @@ export function installManagement(
           // The first diagnostics request can arrive while the launcher is still being written.
           await started
           let applicationDetection: ApplicationDetectionSummary | undefined
+          let refreshConnector = true
           if (request.method === 'POST') {
             const body = await request.json() as {
               action?: unknown
@@ -253,8 +259,11 @@ export function installManagement(
               return connector
             }
             const operation = saves.then(async () => {
-              if (body.action === 'repair') await bridge.repairLauncher()
-              else if (body.action === 'detectApplications') {
+              if (body.action === 'repair') {
+                refreshConnector = false
+                await bridge.repairLauncher()
+              } else if (body.action === 'detectApplications') {
+                refreshConnector = false
                 await bridge.ensureApplicationRegistered()
                 const liveRecords = (await readRecords(home)).map(s => s.record).filter(r => processAlive(r.pid))
                 const detected = await detectApplications(home, {
@@ -264,6 +273,7 @@ export function installManagement(
                 })
                 applicationDetection = detected.detection
               } else if (body.action === 'removeApplication') {
+                refreshConnector = false
                 if (typeof body.applicationId !== 'string' || !/^[a-f0-9]{24}$/u.test(body.applicationId)) {
                   throw new Error('Invalid application ID')
                 }
@@ -271,11 +281,14 @@ export function installManagement(
                   throw new Error('Cannot remove the currently running application')
                 }
                 await removeApplication(home, body.applicationId)
-              } else if (body.action === 'saveRouter') await writeRouterSettings(home, body.routerSettings)
-              else if (body.action === 'connectorToggle') {
+              } else if (body.action === 'saveRouter') {
+                refreshConnector = false
+                await writeRouterSettings(home, body.routerSettings)
+              } else if (body.action === 'connectorToggle') {
                 if (typeof body.enabled !== 'boolean') throw new Error('Invalid connector enabled flag')
                 await requireConnector().setEnabled(body.enabled)
               } else if (body.action === 'connectorAutoUpdate') {
+                refreshConnector = false
                 if (typeof body.enabled !== 'boolean') throw new Error('Invalid connector autoUpdate flag')
                 await requireConnector().setAutoUpdate(body.enabled)
               } else if (body.action === 'connectorCheckUpdate') {
@@ -307,6 +320,7 @@ export function installManagement(
                 if (body.sasCode !== undefined && typeof body.sasCode !== 'string') throw new Error('Invalid SAS code')
                 await requireConnector().resolvePairing(body.pairingId, body.decision, body.sasCode)
               } else if (body.action === 'save') {
+                refreshConnector = false
                 const settings = parseStartup(body.settings)
                 const state = await managementState(bridge, home)
                 if (settings.defaultApp && !state.applications?.some(app => app.id === settings.defaultApp)) {
@@ -338,7 +352,10 @@ export function installManagement(
             saves = operation.catch(() => {})
             await operation
           }
-          return Response.json(await managementState(bridge, home, connector, applicationDetection), { headers })
+          return Response.json(
+            await managementState(bridge, home, connector, applicationDetection, { refreshConnector }),
+            { headers },
+          )
         } catch (error) {
           return Response.json({ error: error instanceof Error ? error.message : 'ACP management failed' }, { status: 400, headers })
         }
