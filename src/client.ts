@@ -21,6 +21,7 @@ import {
   type ConnectorAgentSummary, type ConnectorConnectOptions, type ConnectorConnectionErrorCode,
   type ConnectorLocalConnection, type EnsureAgentReadyOptions,
 } from './connector-client.js'
+import { orderedInstances, type Application } from './application-record.js'
 import { CONTRACT_VERSION, parseInfo, PROTOCOL, RPC_SERVICE, type AapEndpointInfo, type BridgeInfo } from './contract.js'
 import { processAlive, readRecords, type EndpointRecord } from './endpoint.js'
 import { defaultHome } from './paths.js'
@@ -82,7 +83,7 @@ export interface ConnectOptions extends FindOptions {
   /** An instance ID or a prefix of it. Without it, the newest instance that answers and matches is used. */
   instance?: string
   /** Restrict a background launch to the selected Profile directory. */
-  application?: import('./applications.js').Application
+  application?: Application
   strictApplication?: boolean
   profileDirectory?: string
   /** How long `info` may take per instance, in milliseconds; 5000 by default. */
@@ -183,7 +184,6 @@ function requireInfo(record: EndpointRecord, value: unknown): BridgeInfo {
  * then older ones when it does not answer or its identity does not match its record.
  */
 export async function connectDsh(options: ConnectOptions = {}): Promise<DshConnection> {
-  const { orderedInstances } = await import('./applications.js')
   const candidates = await listInstances(options)
   const records = (options.application ? orderedInstances(candidates, options.application, options.strictApplication) : candidates)
     .filter(record => options.instance === undefined || record.instance_id.startsWith(options.instance))

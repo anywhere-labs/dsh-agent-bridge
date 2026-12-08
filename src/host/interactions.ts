@@ -76,6 +76,8 @@ export class InteractionHub {
   private readonly targets = new Set<InteractionTarget>()
   private readonly observers = new Set<InteractionObserver>()
   private readonly pending = new Map<string, PendingEntry>()
+  /** Waiting events this hub already replied `next` to, so only those need stream reconnect on redelivery. */
+  private readonly passed = new Map<string, string>()
   private reconnecting = false
   /** One stream for both kinds: DSH delivers every waterfall to every stream, and each delivery needs exactly one reply. */
   private readonly stream: InteractionStream
@@ -131,16 +133,21 @@ export class InteractionHub {
         }
       }
     }
-    if (this.reconnecting || !this.stream.waiting(agentId, Object.keys(KINDS))) return deliveredLocally
-    // Only reconnect when DSH has a waiting request not already tracked in `this.pending`;
-    // reconnecting while we are the sole stream holding an entry would abort it on DSH Gateway.
+    // Only reconnect when DSH has a waiting request this hub previously passed (`next`) on;
+    // an event freshly reported by `waiting()` while the initial waterfall is still in flight
+    // must not abort the stream before `receive()` handles it.
     const hasTracked = [...this.pending.values()].some(entry => !entry.settled && entry.agentId === agentId)
     if (hasTracked) return true
-    this.reconnecting = true
-    queueMicrotask(() => {
-      this.reconnecting = false
-      this.stream.reconnect()
-    })
+    if (!this.stream.waiting(agentId, Object.keys(KINDS))) return deliveredLocally
+    const hasPassed = [...this.passed.values()].includes(agentId)
+    if (!this.reconnecting && hasPassed) {
+      this.reconnecting = true
+      queueMicrotask(() => {
+        this.reconnecting = false
+        this.passed.clear()
+        this.stream.reconnect()
+      })
+    }
     return true
   }
 
@@ -154,6 +161,7 @@ export class InteractionHub {
     const eventId = frame.eventId
     if (typeof eventId !== 'string') return
     if (frame.type === 'cancel') {
+      this.passed.delete(eventId)
       const entry = this.pending.get(eventId)
       if (entry && !entry.settled) {
         entry.settled = true
@@ -187,6 +195,7 @@ export class InteractionHub {
     const targets = kind && agentId ? [...this.targets].filter(target => target.dshId === agentId) : []
     const observers = kind && agentId ? [...this.observers].filter(observer => observer.accepts(agentId)) : []
     if (!kind || !agentId || (!targets.length && !observers.length)) {
+      if (kind && agentId) this.passed.set(eventId, agentId)
       await this.reply(eventId, { kind: 'next' })
       return
     }
@@ -273,6 +282,7 @@ export class InteractionHub {
       if (entry.observers.size > 0) return
       entry.settled = true
       this.pending.delete(entry.eventId)
+      this.passed.set(entry.eventId, entry.agentId)
       await this.reply(entry.eventId, { kind: 'next' })
       return
     }
@@ -299,6 +309,7 @@ export class InteractionHub {
       }
     }
     this.pending.clear()
+    this.passed.clear()
     await this.stream.close()
   }
 }

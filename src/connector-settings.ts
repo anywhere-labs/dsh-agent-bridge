@@ -1,15 +1,11 @@
 /** Machine-local Agents Anywhere Connector preferences (`connector.json`) and shared data directory resolution. */
-import { homedir } from 'node:os'
-import { join } from 'node:path'
 import { createJsonStore } from './json-store.js'
 import { DEFAULT_CONNECTOR_SETTINGS, type ConnectorSettings } from './management-contract.js'
+import { defaultConnectorDataDir } from './paths.js'
+
+export { defaultConnectorDataDir }
 
 export const DEFAULT_CONNECTOR_SERVER_URL = 'https://v3.agents-anywhere.com/api/control'
-
-export function defaultConnectorDataDir(): string {
-  const configured = process.env.AA_CONNECTOR_DATA_DIR?.trim()
-  return configured || join(homedir(), '.agents-anywhere', 'connector-v3')
-}
 
 export function normalizeServerUrl(raw: unknown): string {
   if (typeof raw !== 'string') throw new Error('Invalid server URL')

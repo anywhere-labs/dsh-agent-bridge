@@ -15,8 +15,8 @@ import {
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { defaultConnectorDataDir } from './connector-settings.js'
 import type { ConnectorAgentSummary } from './management-contract.js'
+import { defaultConnectorDataDir } from './paths.js'
 
 export type { ConnectorAgentSummary }
 
