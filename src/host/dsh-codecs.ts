@@ -209,3 +209,22 @@ export function dshBlocksToAapParts(
   if (coalesceText) flush()
   return parts
 }
+
+export const PLAN_REVIEW_TITLE = '批准这个计划并退出计划模式？'
+/** DSH's plan review declines with this label; a review that names another keeps it. */
+export const KEEP_PLANNING = 'Keep planning'
+
+export function localizedText(text: unknown): string | undefined {
+  const value = record(text)
+  for (const key of ['zh-CN', 'zh', 'en']) {
+    if (typeof value[key] === 'string' && value[key]) return value[key] as string
+  }
+  return undefined
+}
+
+export function formatSearchResultView(view: Extract<ToolResultView, { card: 'search' }>): string {
+  const lines = view.shape === 'paths'
+    ? view.paths
+    : view.files.flatMap(file => file.matches.map(match => `${file.path}:${match.lineNumber}: ${match.line}`))
+  return `${lines.join('\n')}${view.truncated ? `\n…（共 ${view.total} 项，只列出一部分）` : ''}`
+}

@@ -65,7 +65,7 @@ function buildPermissionPlan(agentId: string, interaction: Interaction): Interac
   const title = `[${agentId}] ${interaction.title || 'Permission request'}`
 
   if (buttons.length >= 2 && buttons.length <= 3) {
-    const { approve: approveBtn, always: alwaysBtn, reject: rejectBtn } = partitionPermissionButtons(buttons)
+    const { approve: approveBtn, always: alwaysBtn, reject: rejectBtn } = partitionPermissionButtons(buttons, interaction.ext)
 
     const mapped = [approveBtn, rejectBtn, ...(alwaysBtn ? [alwaysBtn] : [])].filter(
       (b): b is ButtonAction => b !== undefined,

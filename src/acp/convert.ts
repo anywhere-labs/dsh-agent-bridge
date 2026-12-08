@@ -8,7 +8,10 @@ import type {
 } from '@agentclientprotocol/sdk'
 import type { PromptContentPart } from '@deepseek-ai/dsh-api-session-controller'
 import type { ToolCallView, ToolResultView } from '@deepseek-ai/dsh-tools'
-import { blockText, expandStreamRecords, parseArguments, planEntries } from '../host/dsh-codecs.js'
+import {
+  blockText, expandStreamRecords, formatSearchResultView, KEEP_PLANNING, localizedText, parseArguments,
+  PLAN_REVIEW_TITLE, planEntries,
+} from '../host/dsh-codecs.js'
 import { imageMediaType, record, type Fields, type ImageMediaType, type Json, type QuestionAnswer } from '../host/types.js'
 import { clipText, displayFileUri, isBase64, safeCodeFence, uriLeafName } from '../shared/aap-codecs.js'
 
@@ -215,13 +218,6 @@ export function toolCallUpdate(callId: string, name: string, args: unknown, view
   }
 }
 
-function searchText(view: Extract<ToolResultView, { card: 'search' }>): string {
-  const lines = view.shape === 'paths'
-    ? view.paths
-    : view.files.flatMap(file => file.matches.map(match => `${file.path}:${match.lineNumber}: ${match.line}`))
-  return `${lines.join('\n')}${view.truncated ? `\n…（共 ${view.total} 项，只列出一部分）` : ''}`
-}
-
 function fence(text: string, language = ''): string {
   return safeCodeFence(text, language)
 }
@@ -246,7 +242,7 @@ export function toolResultUpdate(callId: string, failed: boolean, resultContent:
         rawOutput: { output: clip(output, MAX_RAW), ...(view.exitCode !== undefined ? { exitCode: view.exitCode } : {}), ...(view.signal ? { signal: view.signal } : {}) } }
     }
     case 'search':
-      return { ...base, content: [textContent(searchText(view))] }
+      return { ...base, content: [textContent(formatSearchResultView(view))] }
     case 'read': {
       const body = view.lines.map(line => line.text).join('\n')
       return { ...base, content: [textContent(fence(clip(body), view.lang ?? '')), ...images],
@@ -289,16 +285,6 @@ export interface ChoiceQuestion {
   options: { optionId: string, name: string, kind: ChoiceKind, label: string }[]
 }
 
-const PLAN_REVIEW_TITLE = '批准这个计划并退出计划模式？'
-/** DSH's plan review declines with this label; a review that names another keeps it. */
-const KEEP_PLANNING = 'Keep planning'
-
-function localized(text: unknown): string | undefined {
-  const value = record(text)
-  for (const key of ['zh-CN', 'zh', 'en']) if (typeof value[key] === 'string' && value[key]) return value[key] as string
-  return undefined
-}
-
 /**
  * DSH `ask_user_question` questions as permission-request options, which every
  * ACP client shows, for clients without form elicitation. Undefined when any
@@ -318,7 +304,7 @@ export function questionChoices(raw: unknown): ChoiceQuestion[] | undefined {
     const review = intent.kind === 'plan-review', approval = intent.kind === 'approval'
     const header = typeof value.header === 'string' && value.header ? value.header : undefined
     const title = review ? PLAN_REVIEW_TITLE
-      : (approval ? localized(record(intent.display).question) : undefined) ?? (header ? `${header}：${value.question}` : value.question)
+      : (approval ? localizedText(record(intent.display).question) : undefined) ?? (header ? `${header}：${value.question}` : value.question)
     const detail = typeof value.detail === 'string' && value.detail ? value.detail : undefined
     questions.push({
       id: value.id, title, ...(detail ? { detail } : {}),

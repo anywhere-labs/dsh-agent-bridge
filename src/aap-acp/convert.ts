@@ -394,8 +394,11 @@ export function aapChecklistToAcpPlan(entries: readonly ChecklistEntry[]): PlanE
 
 export type PermissionOptionKind = AcpPermissionOptionKind
 
-export function inferPermissionKind(action: Extract<InteractionAction, { kind: 'button' }>): PermissionOptionKind {
-  return toAcpPermissionKind(action)
+export function inferPermissionKind(
+  action: Extract<InteractionAction, { kind: 'button' }>,
+  interactionExt?: Record<string, unknown>,
+): PermissionOptionKind {
+  return toAcpPermissionKind(action, interactionExt)
 }
 
 export function interactionToPermissionParams(
@@ -431,7 +434,7 @@ export function interactionToPermissionParams(
     options: buttons.map(action => ({
       optionId: action.id,
       name: action.label,
-      kind: inferPermissionKind(action),
+      kind: inferPermissionKind(action, interaction.ext),
     })),
   }
 }

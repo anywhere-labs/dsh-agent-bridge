@@ -2,7 +2,7 @@
  * React context providing the active `ctx.locale`-bound translator (`t`) and resolved `language`
  * across all Agent Bridge panel components, plus the authoritative `LocaleNamespaceMap` augmentation.
  */
-import { createContext, useContext, type ReactNode } from 'react'
+import { createContext, useContext, useMemo, type ReactNode } from 'react'
 import { createPanelTranslator, type PanelLocaleKey, type PanelTranslate } from './i18n.js'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -28,8 +28,9 @@ export function PanelI18nProvider({
   language: string
   children: ReactNode
 }) {
+  const value = useMemo(() => ({ t, language }), [t, language])
   return (
-    <PanelI18nContext.Provider value={{ t, language }}>
+    <PanelI18nContext.Provider value={value}>
       {children}
     </PanelI18nContext.Provider>
   )

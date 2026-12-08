@@ -152,3 +152,60 @@ test('classifyInteractionButton, partitionPermissionButtons, toAcpPermissionKind
   assert.equal(pickAutoApproveButton(perm)?.id, 'persist')
   assert.equal(pickAutoApproveButton({ ...perm, role: 'plan_review' }), undefined)
 })
+
+test('explicit AAP ext semantics take precedence over role/text heuristics', () => {
+  assert.equal(classifySelectionRole({
+    id: 'custom_x',
+    kind: 'single',
+    role: 'custom',
+    label: 'Arbitrary',
+    value: 'a',
+    options: [{ value: 'a', label: 'A' }],
+    ext: { 'aap/role': 'reasoning_effort' },
+  }), 'reasoning_effort')
+
+  assert.equal(permissionToneForId('never'), 'danger')
+  assert.equal(permissionToneForId('yolo'), 'danger')
+
+  const extMatched = matchPermissionOption(
+    [
+      { value: 'opt1', label: 'Mode 1' },
+      { value: 'opt2', label: 'Mode 2' },
+    ],
+    'never',
+    false,
+    { 'aap/option_semantics': { opt2: 'full_access' } },
+  )
+  assert.equal(extMatched?.value, 'opt2')
+
+  const permExt = {
+    'aap/action_semantics': {
+      btn_a: 'reject',
+      btn_b: 'approve_always',
+    },
+  }
+  assert.equal(classifyInteractionButton({ id: 'btn_a', kind: 'button', label: 'Proceed' }, permExt), 'reject')
+  assert.equal(toAcpPermissionKind({ id: 'btn_b', kind: 'button', label: 'Proceed' }, permExt), 'allow_always')
+  const parts = partitionPermissionButtons([
+    { id: 'btn_a', kind: 'button', label: 'Proceed' },
+    { id: 'btn_b', kind: 'button', label: 'Proceed 2' },
+    { id: 'btn_c', kind: 'button', label: 'Allow' },
+  ], permExt)
+  assert.equal(parts.reject?.id, 'btn_a')
+  assert.equal(parts.always?.id, 'btn_b')
+  assert.equal(parts.approve?.id, 'btn_c')
+  assert.equal(pickAutoApproveButton({
+    ...{
+      id: 'i2',
+      role: 'permission' as const,
+      blocking: true,
+      title: 'Confirm',
+      created_at: new Date().toISOString(),
+      actions: [
+        { id: 'btn_a', kind: 'button', label: 'Allow' },
+        { id: 'btn_b', kind: 'button', label: 'Okay' },
+      ],
+      ext: permExt,
+    },
+  })?.id, 'btn_b')
+})

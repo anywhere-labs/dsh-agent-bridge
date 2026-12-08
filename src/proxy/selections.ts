@@ -168,7 +168,7 @@ export function buildAapPermissionPatch(
   if (desired.dshPermissionPreset !== undefined || desired.planActive !== undefined) {
     const permSel = findPermissionSelection(selections)
     if (permSel?.options?.length) {
-      const matched = matchPermissionOption(permSel.options, desired.dshPermissionPreset, desired.planActive)
+      const matched = matchPermissionOption(permSel.options, desired.dshPermissionPreset, desired.planActive, permSel.ext)
       if (matched && matched.value !== permSel.value) {
         patch[permSel.id] = matched.value
       }

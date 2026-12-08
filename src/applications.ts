@@ -16,10 +16,11 @@ import {
 import { appBundle, desktopLaunch, type DesktopLaunch } from './autostart.js'
 import { isChromiumHelperArgs, isCrashpadArgs, parseTasklistCsv, queryWindowsProcesses, windowsProcessRows, type ProcessRow, type RunPowerShell, type RunTasklist } from './windows-process.js'
 import { bundledCli, checkProfile, exists } from './cli-launch.js'
+import { writePrivateJson } from './json-store.js'
 import type { LauncherTarget } from './launcher.js'
 import type { EndpointRecord } from './endpoint.js'
 import type { ApplicationCheck, ApplicationDetectionSummary, ApplicationIssue } from './management-contract.js'
-import { readStartup, writePrivateJson, writeStartup } from './startup-settings.js'
+import { readStartup, writeStartup } from './startup-settings.js'
 import { withStartupLock } from './startup-lock.js'
 const exec = promisify(execFile)
 export {

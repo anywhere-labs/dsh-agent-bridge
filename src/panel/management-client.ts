@@ -1,6 +1,6 @@
 /** Management reads may precede Host route registration during first activation. */
 import { MANAGEMENT_PATH, type ManagementState } from '../management-contract.js'
-import { createPanelTranslator } from './i18n.js'
+import { resolvePanelTranslator, type PanelTranslate } from './i18n.js'
 
 export class ManagementError extends Error {
   constructor(readonly kind: 'unavailable' | 'http' | 'invalid', readonly status: number) {
@@ -8,9 +8,9 @@ export class ManagementError extends Error {
   }
 }
 
-export function managementErrorText(cause: unknown, language: string): string {
+export function managementErrorText(cause: unknown, languageOrT: string | PanelTranslate): string {
   if (!(cause instanceof ManagementError)) return cause instanceof Error ? cause.message : String(cause)
-  const t = createPanelTranslator(language)
+  const t = resolvePanelTranslator(languageOrT)
   if (cause.kind === 'unavailable') return t('error.unavailable')
   if (cause.kind === 'invalid') return t('error.invalid')
   return t('error.http', { status: cause.status })

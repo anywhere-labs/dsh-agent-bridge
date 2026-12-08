@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
-  CHECK_LABEL_KEYS, createPanelTranslator, formatTemplate, PANEL_LOCALE_DICTS, tCount,
+  CHECK_LABEL_KEYS, createPanelTranslator, formatTemplate, PANEL_LOCALE_DICTS, resolvePanelTranslator, tCount,
   type PanelLocaleKey,
 } from '../../src/panel/i18n.js'
 
@@ -63,6 +63,11 @@ test('createPanelTranslator, formatTemplate, and tCount resolve languages and pa
   assert.equal(tCount(tEn, 1, 'count.sessions.one', 'count.sessions.other'), '1 session')
   assert.equal(tCount(tEn, 2, 'count.sessions.one', 'count.sessions.other'), '2 sessions')
   assert.equal(tCount(tZh, 2, 'count.sessions.one', 'count.sessions.other'), '2 个会话')
+
+  const fromLang = resolvePanelTranslator('zh-CN')
+  assert.equal(fromLang('title'), 'Agent Bridge')
+  const custom = resolvePanelTranslator(key => `custom:${key}`)
+  assert.equal(custom('common.retry'), 'custom:common.retry')
 })
 
 test('panel source files avoid ad-hoc language.startsWith("zh") outside src/panel/i18n.ts', () => {

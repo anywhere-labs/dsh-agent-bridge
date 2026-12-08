@@ -11,7 +11,7 @@ import type { SessionAssistantStreamFrame, SessionHistoryRecord, SessionWireEven
 import type { ToolCallView, ToolResultView } from '@deepseek-ai/dsh-tools'
 import {
   blockText, dshBlocksToAapParts as convertDshBlocksToAapParts, dshToolDiffsToAap, dshToolLocationsToAap,
-  expandStreamRecords, mapDshToolKindToAap, parseArguments, planEntries,
+  expandStreamRecords, formatSearchResultView, mapDshToolKindToAap, parseArguments, planEntries,
 } from '../host/dsh-codecs.js'
 import { record, type Fields } from '../host/types.js'
 import { clipText } from '../shared/aap-codecs.js'
@@ -112,13 +112,8 @@ function formatToolResultView(view: ToolResultView | undefined): string | undefi
   switch (view.card) {
     case 'terminal':
       return typeof view.output === 'string' && view.output ? view.output : undefined
-    case 'search': {
-      const lines = view.shape === 'paths'
-        ? view.paths
-        : view.files.flatMap(file => file.matches.map(match => `${file.path}:${match.lineNumber}: ${match.line}`))
-      if (lines.length === 0 && !view.truncated) return undefined
-      return `${lines.join('\n')}${view.truncated ? `\n…（共 ${view.total} 项，只列出一部分）` : ''}`
-    }
+    case 'search':
+      return formatSearchResultView(view) || undefined
     case 'generic':
     case 'read':
       if (Array.isArray(view.content)) {

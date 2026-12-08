@@ -25,6 +25,16 @@ const REASONING_ROLE_SET = new Set(['reasoning', 'reasoning_effort', 'thought_le
 const PERMISSION_ROLE_SET = new Set(['permission', 'permissions'])
 
 export function classifySelectionRole(selection: Selection): SelectionSemanticRole | undefined {
+  const extRoleRaw = selection.ext?.['aap/role']
+  const extRole = typeof extRoleRaw === 'string' ? extRoleRaw.trim().toLowerCase() : ''
+  if (extRole) {
+    if (extRole === 'model') return 'model'
+    if (REASONING_ROLE_SET.has(extRole)) return 'reasoning_effort'
+    if (PERMISSION_ROLE_SET.has(extRole)) return 'permission'
+    if (extRole === 'plan' || extRole === 'plan_toggle') return 'plan_toggle'
+    if (extRole === 'mode') return 'mode'
+  }
+
   const role = selection.role.trim().toLowerCase()
 
   if (selection.kind === 'toggle' && (role === 'plan' || selection.id === 'plan_mode')) {
@@ -92,7 +102,9 @@ export function normalizePermissionTier(preset: string | undefined): PermissionT
 
 export function permissionToneForId(id: string): Tone | undefined {
   const lower = id.toLowerCase()
-  if (lower.includes('bypass') || lower.includes('yolo') || lower.includes('full')) return 'danger'
+  if (isFullAccessPermissionPreset(id) || lower.includes('bypass') || lower.includes('yolo') || lower.includes('full')) {
+    return 'danger'
+  }
   if (lower.includes('auto')) return 'warning'
   return undefined
 }
@@ -128,18 +140,33 @@ const PERMISSION_OPTION_RULES: Readonly<Record<PermissionTier | 'plan', Permissi
   },
 }
 
-function explicitOptionSemantic(option: SelectionOption): string | undefined {
-  const raw = (option as { semantic?: unknown }).semantic
-  return typeof raw === 'string' && raw.trim() ? raw.trim().toLowerCase() : undefined
+const EXPLICIT_OPTION_SEMANTICS: Readonly<Record<string, PermissionTier | 'plan'>> = {
+  full_access: 'full_access',
+  auto: 'auto',
+  read_only: 'read_only',
+  default: 'default',
+  plan: 'plan',
+}
+
+function explicitOptionSemantic(option: SelectionOption, selectionExt?: Record<string, unknown>): PermissionTier | 'plan' | undefined {
+  const optExt = (option as { ext?: Record<string, unknown> }).ext
+  const map = selectionExt?.['aap/option_semantics']
+  const mappedRaw = map && typeof map === 'object' && !Array.isArray(map)
+    ? (map as Record<string, unknown>)[option.value]
+    : undefined
+  const raw = (option as { semantic?: unknown }).semantic ?? optExt?.['aap/semantic'] ?? mappedRaw
+  if (typeof raw !== 'string') return undefined
+  return EXPLICIT_OPTION_SEMANTICS[raw.trim().toLowerCase()]
 }
 
 export function matchPermissionOption(
   options: readonly SelectionOption[],
   dshPermissionPreset: string | undefined,
   planActive: boolean | undefined,
+  selectionExt?: Record<string, unknown>,
 ): SelectionOption | undefined {
   if (planActive) {
-    const explicit = options.find(o => explicitOptionSemantic(o) === 'plan')
+    const explicit = options.find(o => explicitOptionSemantic(o, selectionExt) === 'plan')
     if (explicit) return explicit
     const rule = PERMISSION_OPTION_RULES.plan
     const planOpt = options.find(o => rule.exactValueRe?.test(o.value))
@@ -150,7 +177,7 @@ export function matchPermissionOption(
   const tier = normalizePermissionTier(dshPermissionPreset)
   if (!tier) return undefined
 
-  const explicit = options.find(o => explicitOptionSemantic(o) === tier)
+  const explicit = options.find(o => explicitOptionSemantic(o, selectionExt) === tier)
   if (explicit) return explicit
 
   const rule = PERMISSION_OPTION_RULES[tier]
@@ -206,8 +233,16 @@ const EXPLICIT_BUTTON_SEMANTICS: Readonly<Record<string, Exclude<InteractionButt
   reject_once: 'reject',
 }
 
-export function classifyInteractionButton(action: ButtonAction): InteractionButtonIntent {
-  const explicit = (action as { semantic?: unknown }).semantic
+export function classifyInteractionButton(
+  action: ButtonAction,
+  interactionExt?: Record<string, unknown>,
+): InteractionButtonIntent {
+  const actionExt = (action as { ext?: Record<string, unknown> }).ext
+  const map = interactionExt?.['aap/action_semantics']
+  const mappedRaw = map && typeof map === 'object' && !Array.isArray(map)
+    ? (map as Record<string, unknown>)[action.id]
+    : undefined
+  const explicit = (action as { semantic?: unknown }).semantic ?? actionExt?.['aap/semantic'] ?? mappedRaw
   if (typeof explicit === 'string') {
     const mapped = EXPLICIT_BUTTON_SEMANTICS[explicit.trim().toLowerCase()]
     if (mapped) return mapped
@@ -221,8 +256,11 @@ export function classifyInteractionButton(action: ButtonAction): InteractionButt
   return 'unknown'
 }
 
-export function toAcpPermissionKind(action: ButtonAction): AcpPermissionOptionKind {
-  switch (classifyInteractionButton(action)) {
+export function toAcpPermissionKind(
+  action: ButtonAction,
+  interactionExt?: Record<string, unknown>,
+): AcpPermissionOptionKind {
+  switch (classifyInteractionButton(action, interactionExt)) {
     case 'reject':
       return 'reject_once'
     case 'approve_always':
@@ -233,14 +271,17 @@ export function toAcpPermissionKind(action: ButtonAction): AcpPermissionOptionKi
   }
 }
 
-export function partitionPermissionButtons(buttons: readonly ButtonAction[]): {
+export function partitionPermissionButtons(
+  buttons: readonly ButtonAction[],
+  interactionExt?: Record<string, unknown>,
+): {
   approve?: ButtonAction
   always?: ButtonAction
   reject?: ButtonAction
 } {
-  let rejectBtn = buttons.find(b => classifyInteractionButton(b) === 'reject')
-  let alwaysBtn = buttons.find(b => b !== rejectBtn && classifyInteractionButton(b) === 'approve_always')
-  let approveBtn = buttons.find(b => b !== rejectBtn && b !== alwaysBtn && classifyInteractionButton(b) === 'approve_once')
+  let rejectBtn = buttons.find(b => classifyInteractionButton(b, interactionExt) === 'reject')
+  let alwaysBtn = buttons.find(b => b !== rejectBtn && classifyInteractionButton(b, interactionExt) === 'approve_always')
+  let approveBtn = buttons.find(b => b !== rejectBtn && b !== alwaysBtn && classifyInteractionButton(b, interactionExt) === 'approve_once')
 
   if (!approveBtn) {
     approveBtn = buttons.find(b => b !== rejectBtn && b !== alwaysBtn)
@@ -267,9 +308,9 @@ export function partitionPermissionButtons(buttons: readonly ButtonAction[]): {
 export function pickAutoApproveButton(interaction: Interaction): ButtonAction | undefined {
   if (interaction.role !== 'permission') return undefined
   const buttons = interaction.actions.filter(
-    (a): a is ButtonAction => a.kind === 'button' && classifyInteractionButton(a) !== 'reject',
+    (a): a is ButtonAction => a.kind === 'button' && classifyInteractionButton(a, interaction.ext) !== 'reject',
   )
   if (buttons.length === 0) return undefined
-  return buttons.find(b => classifyInteractionButton(b) === 'approve_always')
-    ?? buttons.find(b => classifyInteractionButton(b) === 'approve_once')
+  return buttons.find(b => classifyInteractionButton(b, interaction.ext) === 'approve_always')
+    ?? buttons.find(b => classifyInteractionButton(b, interaction.ext) === 'approve_once')
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { dshBlocksToAapParts, mapDshToolKindToAap } from '../../src/host/dsh-codecs.js'
+import { dshBlocksToAapParts, formatSearchResultView, localizedText, mapDshToolKindToAap } from '../../src/host/dsh-codecs.js'
 import {
   aapDiffsToStandard,
   aapLocationsToStandard,
@@ -125,4 +125,28 @@ test('dshBlocksToAapParts and mapDshToolKindToAap support both timeline and prox
   assert.equal(mapDshToolKindToAap('mcp__git__status', undefined), 'mcp')
   assert.equal(mapDshToolKindToAap('bash', { card: 'terminal', title: 'bash' }), 'execute')
   assert.equal(mapDshToolKindToAap('write_file', undefined), 'write')
+})
+
+test('formatSearchResultView and localizedText format DSH search cards and localized strings consistently', () => {
+  assert.equal(formatSearchResultView({
+    card: 'search',
+    shape: 'paths',
+    paths: ['src/a.ts', 'src/b.ts'],
+    total: 5,
+    truncated: true,
+    query: 'foo',
+  } as never), 'src/a.ts\nsrc/b.ts\n…（共 5 项，只列出一部分）')
+
+  assert.equal(formatSearchResultView({
+    card: 'search',
+    shape: 'paths',
+    paths: [],
+    total: 0,
+    truncated: false,
+    query: 'foo',
+  } as never), '')
+
+  assert.equal(localizedText({ 'zh-CN': '允许？', en: 'Allow?' }), '允许？')
+  assert.equal(localizedText({ en: 'Allow?' }), 'Allow?')
+  assert.equal(localizedText(null), undefined)
 })

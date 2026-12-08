@@ -771,6 +771,10 @@ export function createPanelTranslator(language: string): PanelTranslate {
   return (key, params) => formatTemplate(dict[key], params)
 }
 
+export function resolvePanelTranslator(languageOrT: string | PanelTranslate): PanelTranslate {
+  return typeof languageOrT === 'function' ? languageOrT : createPanelTranslator(languageOrT)
+}
+
 export function tCount(
   t: PanelTranslate,
   count: number,

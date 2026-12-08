@@ -327,7 +327,7 @@ export function OrchesTab({
   disabled: boolean
   onState: (state: ManagementState) => void
 }) {
-  const { t, language } = usePanelI18n()
+  const { t } = usePanelI18n()
   const [busyAction, setBusyAction] = useState<'toggle' | 'clear' | string | null>(null)
   const [error, setError] = useState('')
   const [expandedAgents, setExpandedAgents] = useState<Record<string, boolean>>({})
@@ -341,7 +341,7 @@ export function OrchesTab({
       const next = await callManagement(body)
       onState(next)
     } catch (caught) {
-      setError(managementErrorText(caught, language))
+      setError(managementErrorText(caught, t))
     } finally {
       setBusyAction(null)
     }

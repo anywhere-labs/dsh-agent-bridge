@@ -317,7 +317,7 @@ function PanelContent({ frame, placement }: {
       }
     } catch (cause) {
       if (!mounted.current) return
-      setActionError(managementErrorText(cause, language))
+      setActionError(managementErrorText(cause, t))
     } finally {
       running.current.delete(action)
       for (const lock of locks) runningLocks.current.delete(lock)
@@ -353,7 +353,7 @@ function PanelContent({ frame, placement }: {
         <div className="aaBridgeSection">
           {Boolean(error) ? (
             <>
-              <p className="aaBridgeError" role="alert">{managementErrorText(error, language)}</p>
+              <p className="aaBridgeError" role="alert">{managementErrorText(error, t)}</p>
               <div className="aaBridgeActions">
                 <Button variant="primary" size="sm" disabled={busy.has('check')} onClick={() => { void act('check') }}>
                   {t('common.retry')}
@@ -389,7 +389,7 @@ function PanelContent({ frame, placement }: {
   const selectedApp = applications.find(app => app.id === state.settings.defaultApp) ?? applications.find(app => app.id === state.defaultApp)
   const activeDefaultAppId = pendingDefaultApp ?? selectedApp?.id
   const detectionById = new Map(detection?.results.map(result => [result.id, result]) ?? [])
-  const detectionSummary = detection ? formatDetectionSummary(detection, language) : undefined
+  const detectionSummary = detection ? formatDetectionSummary(detection, t) : undefined
   const launchable = Boolean(selectedApp) || (draft.mode === 'desktop' ? state.desktopAvailable : state.cliAvailable && selected?.valid === true)
   const dirty = state.checks.some(check => check.label === 'Startup settings' && !check.ok)
     || JSON.stringify(state.settings) !== JSON.stringify(draft)
@@ -554,7 +554,7 @@ function PanelContent({ frame, placement }: {
 
         <div className="aaBridgeTabPanel" role="tabpanel" id={`${navId}-autostart-panel`} aria-labelledby={`${navId}-autostart`} hidden={tab !== 'autostart'}>
           <SettingsGroup
-            title={t('autostart.enableLabel').includes('DSH') ? t('tabs.autostart') : t('tabs.autostart')}
+            title={t('tabs.autostart')}
             bare
             footer={preferenceError ? <p className={detail.reason} role="alert">{preferenceError}</p> : undefined}
           >
@@ -612,7 +612,7 @@ function PanelContent({ frame, placement }: {
                           const check = detectionById.get(app.id)
                           return (
                             <div key={app.id} className="aaBridgeAppRow">
-                              <span className={cua.application} style={{ minWidth: 0 }} title={applicationTooltip(app, language)}>
+                              <span className={cua.application} style={{ minWidth: 0 }} title={applicationTooltip(app, t)}>
                                 {icon ? <img src={icon} width={32} height={32} alt="" draggable={false} /> : <span className={cua.iconPlaceholder} aria-hidden />}
                                 <span className="aaBridgeAppCopy">
                                   <span className="aaBridgeAppTitleRow">
@@ -624,7 +624,7 @@ function PanelContent({ frame, placement }: {
                                   </span>
                                   {display.disambiguator && <span className={detail.subjectSpec}>{display.disambiguator}</span>}
                                   {check && !check.ok && check.issues.length > 0 && (
-                                    <span className={detail.reason}>{check.issues.map(issue => formatApplicationIssue(issue, language)).join(t('autostart.issueJoiner'))}</span>
+                                    <span className={detail.reason}>{check.issues.map(issue => formatApplicationIssue(issue, t)).join(t('autostart.issueJoiner'))}</span>
                                   )}
                                 </span>
                               </span>
@@ -720,7 +720,7 @@ function PanelContent({ frame, placement }: {
         </div>
 
         <div className="aaBridgeTabPanel" role="tabpanel" id={`${navId}-settings-panel`} aria-labelledby={`${navId}-settings`} hidden={tab !== 'settings'}>
-          {Boolean(error) && <p className="aaBridgeError" role="alert">{managementErrorText(error, language)}</p>}
+          {Boolean(error) && <p className="aaBridgeError" role="alert">{managementErrorText(error, t)}</p>}
 
           {placement !== undefined && <PlacementSection placement={placement} />}
 

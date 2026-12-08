@@ -1,7 +1,7 @@
 /** Pure browser-safe display and formatting helpers for registered startup applications. */
 import type { Application } from '../applications.js'
 import type { ApplicationDetectionSummary, ApplicationIssue } from '../management-contract.js'
-import { createPanelTranslator } from './i18n.js'
+import { resolvePanelTranslator, type PanelTranslate } from './i18n.js'
 
 export function applicationInstallPath(runtime: string): string {
   const match = /^(.*\.app)[/\\]Contents[/\\]MacOS[/\\][^/\\]+$/u.exec(runtime)
@@ -28,8 +28,8 @@ export function applicationDisplay(app: Application, all: readonly Application[]
   return { title, disambiguator: `${app.profileDirectory} (${app.id.slice(0, 8)})` }
 }
 
-export function applicationTooltip(app: Application, language: string): string {
-  const t = createPanelTranslator(language)
+export function applicationTooltip(app: Application, languageOrT: string | PanelTranslate): string {
+  const t = resolvePanelTranslator(languageOrT)
   return t('app.tooltip', {
     id: app.id,
     runtime: app.launcher.runtime,
@@ -38,8 +38,8 @@ export function applicationTooltip(app: Application, language: string): string {
   })
 }
 
-export function formatApplicationIssue(issue: ApplicationIssue, language: string): string {
-  const t = createPanelTranslator(language)
+export function formatApplicationIssue(issue: ApplicationIssue, languageOrT: string | PanelTranslate): string {
+  const t = resolvePanelTranslator(languageOrT)
   switch (issue.code) {
     case 'missing-profile':
       return t('app.issue.missingProfile', { path: issue.path })
@@ -50,8 +50,8 @@ export function formatApplicationIssue(issue: ApplicationIssue, language: string
   }
 }
 
-export function formatDetectionSummary(summary: ApplicationDetectionSummary, language: string): { ok: boolean; text: string } {
-  const t = createPanelTranslator(language)
+export function formatDetectionSummary(summary: ApplicationDetectionSummary, languageOrT: string | PanelTranslate): { ok: boolean; text: string } {
+  const t = resolvePanelTranslator(languageOrT)
   const total = summary.results.length
   const okCount = summary.results.filter(result => result.ok).length
   const issueCount = total - okCount
