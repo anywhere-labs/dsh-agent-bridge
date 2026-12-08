@@ -23,6 +23,7 @@ import {
 } from './controls.js'
 import { LogSourceTabs, LogsSection, type LogViewMode } from './logs-section.js'
 import { callManagement, ManagementError, managementErrorText, readManagementWhenReady } from './management-client.js'
+import { OrchesTab } from './orches-tab.js'
 import { cua, detail, field } from './official-styles.js'
 import type { BridgePlacement, PlacementSettings } from './placement.js'
 import {
@@ -32,7 +33,7 @@ import {
 
 type Translate = (zh: string, en: string) => string
 type Action = 'check' | 'save' | 'saveRouter' | 'repair' | 'preference' | 'application' | 'detectApplications' | 'removeApplication'
-type BridgeTab = 'connections' | 'autostart' | 'settings' | 'logs'
+type BridgeTab = 'connections' | 'autostart' | 'settings' | 'logs' | 'orches'
 export type PanelFrame = 'section' | 'page' | 'view'
 
 const applicationIcons = { next: nextIcon, beta: betaIcon, official: officialIcon, other: undefined }
@@ -415,6 +416,7 @@ export function Panel({ language, frame = 'section', placement }: {
     tabItem('autostart', t('自启', 'Auto-start')),
     tabItem('settings', t('设置', 'Settings')),
     tabItem('logs', t('日志', 'Logs')),
+    tabItem('orches', 'Orches'),
   ]
   const tab: BridgeTab = tabs.some(item => item.value === selectedTab) ? selectedTab : 'connections'
 
@@ -806,6 +808,18 @@ export function Panel({ language, frame = 'section', placement }: {
 
         <div className="aaBridgeTabPanel" role="tabpanel" id={`${navId}-logs-panel`} aria-labelledby={`${navId}-logs`} hidden={tab !== 'logs'}>
           <LogsSection language={language} active={tab === 'logs'} view={logView} onViewChange={setLogView} />
+        </div>
+
+        <div className="aaBridgeTabPanel" role="tabpanel" id={`${navId}-orches-panel`} aria-labelledby={`${navId}-orches`} hidden={tab !== 'orches'}>
+          <OrchesTab
+            orches={state.orches}
+            connector={state.connector}
+            connectorCtrl={connectorCtrl}
+            launcher={state.launcher}
+            language={language}
+            disabled={busy.size > 0}
+            onState={next => { setState(next) }}
+          />
         </div>
       </div>
     </div>

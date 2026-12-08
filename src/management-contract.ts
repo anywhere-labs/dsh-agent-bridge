@@ -176,6 +176,69 @@ export interface ConnectorPairingSummary {
   sasCode: string | null
   expiresAt: string
 }
+export interface ConnectorAgentSummary {
+  agentId: string
+  name: string
+  kind: 'builtin' | 'custom'
+  protocol: 'acp' | 'aap'
+  enabled: boolean
+  status: 'disabled' | 'starting' | 'running' | 'error'
+  sleeping: boolean
+  installed: boolean
+  program: string | null
+  version: string | null
+  lastError: string | null
+  sessionCount: number
+}
+export interface OrchesAgentModelPolicy {
+  defaultModel?: string
+  defaultReasoningEffort?: string
+  allowModelSelection: boolean
+  allowedModels: string[]
+}
+export interface OrchesAgentModelOption {
+  id: string
+  label: string
+  description?: string
+}
+export interface OrchesAgentEffortOption {
+  value: string
+  label: string
+  description?: string
+}
+export interface OrchesAgentCatalogSummary {
+  agentId: string
+  fetchedAt: string
+  models: OrchesAgentModelOption[]
+  efforts: OrchesAgentEffortOption[]
+  currentModel?: string
+  currentEffort?: string
+  error?: string
+}
+export interface OrchesSettings {
+  enabled: boolean
+  agentPolicies?: Record<string, OrchesAgentModelPolicy>
+}
+export const DEFAULT_ORCHES_SETTINGS: OrchesSettings = { enabled: true }
+export interface OrchesSessionBindingSummary {
+  dshSessionId: string
+  agentId: string
+  connectorSessionId: string
+  cwd: string
+  updatedAt: string
+  modelId?: string
+  reasoningEffort?: string
+}
+export interface OrchesManagementState {
+  enabled: boolean
+  active: boolean
+  providerId: string
+  tools: string[]
+  bindings: OrchesSessionBindingSummary[]
+  agentPolicies?: Record<string, OrchesAgentModelPolicy>
+  agentCatalogs?: Record<string, OrchesAgentCatalogSummary>
+  lastError?: string
+}
 export interface ConnectorManagementState {
   ownership: ConnectorOwnership
   delegatedKind?: ConnectorDelegatedKind
@@ -186,6 +249,7 @@ export interface ConnectorManagementState {
   status?: ConnectorStatusSummary
   pendingLogin?: ConnectorPendingLogin
   pairings: ConnectorPairingSummary[]
+  agents?: ConnectorAgentSummary[]
   lastError?: string
   update?: ConnectorUpdateState
 }
@@ -241,4 +305,5 @@ export interface ManagementState {
   lastStart?: { at: string; ok: boolean; message: string }
   aap?: AapManagementInfo
   connector?: ConnectorManagementState
+  orches?: OrchesManagementState
 }

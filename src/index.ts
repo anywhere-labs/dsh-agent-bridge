@@ -21,6 +21,7 @@ import { startupFailureDiagnostic } from './logs/sanitize.js'
 import { installManagement } from './management.js'
 import type { StartupFailureDiagnostic } from './management-contract.js'
 import { defaultHome, logsDirectory } from './paths.js'
+import { installConnectorProxy } from './proxy/index.js'
 
 export const name = 'agents-anywhere-agent-bridge'
 /** Sessions are created, prompted and followed through DSH's own Session Controller. */
@@ -121,13 +122,14 @@ export function apply(ctx: Context, config: Config): void {
       await connector.start().catch(error => pluginLog.warn('agent-bridge: connector startup failed', error))
     }
   })
+  const proxy = installConnectorProxy(ctx, { home, connector, connectorDataDir, log: pluginLog })
   installManagement(ctx, bridge, home, bridgeStarted, connector, {
     runtimeLogs,
     bootstrapLogsDir: bridgeLogsDir,
     startupDiagnostics: () => [bridgeStartupFailure, connector.startupDiagnostic()]
       .filter((entry): entry is StartupFailureDiagnostic => Boolean(entry))
       .map(entry => ({ ...entry })),
-  })
+  }, proxy)
   ctx.effect(() => {
     return async () => {
       // Read before anything is awaited: the enclosing scopes are what tells the two apart.

@@ -13,25 +13,57 @@ import { desktopLaunch } from './autostart.js'
 import { bundledCli, exists, listProfiles, checkProfile } from './cli-launch.js'
 import { processAlive, readRecords } from './endpoint.js'
 import {
-  CONNECTOR_LOGS_PATH, CONNECTIONS_PATH, DEFAULT_PLACEMENT_SETTINGS, DEFAULT_ROUTER_SETTINGS, DEFAULT_STARTUP,
-  MANAGEMENT_PATH, OPEN_LOGS_DIR_PATH, PLACEMENT_PATH, RUNTIME_LOGS_PATH, STARTUP_DIAGNOSTICS_PATH,
+  CONNECTOR_LOGS_PATH, CONNECTIONS_PATH, DEFAULT_ORCHES_SETTINGS, DEFAULT_PLACEMENT_SETTINGS, DEFAULT_ROUTER_SETTINGS,
+  DEFAULT_STARTUP, MANAGEMENT_PATH, OPEN_LOGS_DIR_PATH, PLACEMENT_PATH, RUNTIME_LOGS_PATH, STARTUP_DIAGNOSTICS_PATH,
   type ApplicationDetectionSummary, type ConnectorLogQuery, type LogDirectoryTarget, type ManagementState,
-  type OpenLogsDirResult, type RuntimeLogPage, type StartupFailureDiagnostic,
+  type OpenLogsDirResult, type OrchesManagementState, type RuntimeLogPage, type StartupFailureDiagnostic,
 } from './management-contract.js'
 import { readConnectorLogs } from './logs/connector-logs.js'
 import { parseRuntimeLogQueryParams, type RuntimeLogStore } from './logs/runtime-logs.js'
 import { openFolder } from './open-folder.js'
+import { parseOrchesAgentModelPolicy, readOrchesSettings, writeOrchesSettings } from './orches-settings.js'
 import { launcherPath, logsDirectory } from './paths.js'
 import { readPlacementSettings, writePlacementSettings } from './placement-settings.js'
+import type { ConnectorProxyController } from './proxy/index.js'
+import { ConnectorProxyStore } from './proxy/store.js'
 import { readRouterSettings, writeRouterSettings } from './router-settings.js'
 import { parseStartup, readStartup, writeStartup } from './startup-settings.js'
+
+async function buildOrchesState(home: string, proxy?: ConnectorProxyController): Promise<OrchesManagementState> {
+  const settings = await readOrchesSettings(home).catch(() => ({ ...DEFAULT_ORCHES_SETTINGS }))
+  const agentPolicies = proxy ? proxy.getAgentPolicies() : settings.agentPolicies
+  const agentCatalogs = proxy?.cachedAgentCatalogs()
+  if (proxy) {
+    const bindings = await proxy.listBindings().catch(() => [])
+    const err = proxy.lastError()
+    return {
+      enabled: proxy.isEnabled(),
+      active: proxy.isActive(),
+      providerId: 'connector',
+      tools: proxy.registeredTools(),
+      bindings,
+      ...(agentPolicies && Object.keys(agentPolicies).length > 0 ? { agentPolicies } : {}),
+      ...(agentCatalogs && Object.keys(agentCatalogs).length > 0 ? { agentCatalogs } : {}),
+      ...(err ? { lastError: err } : {}),
+    }
+  }
+  const bindings = await new ConnectorProxyStore(home).list().catch(() => [])
+  return {
+    enabled: settings.enabled,
+    active: false,
+    providerId: 'connector',
+    tools: [],
+    bindings,
+    ...(agentPolicies && Object.keys(agentPolicies).length > 0 ? { agentPolicies } : {}),
+  }
+}
 
 export async function managementState(
   bridge: AcpBridge,
   home: string,
   connector?: ConnectorSupervisor,
   applicationDetection?: ApplicationDetectionSummary,
-  options?: { refreshConnector?: boolean },
+  options?: { refreshConnector?: boolean; proxy?: ConnectorProxyController },
 ): Promise<ManagementState> {
   const info = bridge.info()
   const desktop = desktopLaunch(process.execPath, process.platform, Boolean(process.versions.electron))
@@ -70,6 +102,7 @@ export async function managementState(
   const selectedApp = defaultApplication(apps, settings.defaultApp)
   const live = bridge.connectionState()
   const aapEndpoint = bridge.aapEndpointInfo()
+  const orches = await buildOrchesState(home, options?.proxy)
   return { applications: apps, ...(selectedApp ? { defaultApp: selectedApp.id } : {}),
     ...(bridge.currentApplicationId ? { currentApp: bridge.currentApplicationId } : {}),
     ...(applicationDetection ? { applicationDetection } : {}),
@@ -79,6 +112,7 @@ export async function managementState(
     cliAvailable: Boolean(process.versions.electron && cli && await exists(cli)), profiles: await listProfiles(resolveDshHome()), checks,
     ...(lastStart ? { lastStart } : {}),
     ...(connectorState ? { connector: connectorState } : {}),
+    orches,
     ...(aapEndpoint ? {
       aap: {
         protocolVersion: aapEndpoint.protocolVersion,
@@ -152,6 +186,7 @@ export function installManagement(
   started: Promise<void>,
   connector?: ConnectorSupervisor,
   logs?: ManagementLogsProvider,
+  proxy?: ConnectorProxyController,
 ): void {
   let saves: Promise<unknown> = Promise.resolve()
   ctx.inject(['connection'], inner => {
@@ -297,6 +332,10 @@ export function installManagement(
               pairingId?: unknown
               decision?: unknown
               sasCode?: unknown
+              agentId?: unknown
+              dshSessionId?: unknown
+              policy?: unknown
+              refresh?: unknown
             }
             const requireConnector = () => {
               if (!connector) throw new Error('Connector supervisor is not available')
@@ -366,6 +405,53 @@ export function installManagement(
                 }
                 if (body.sasCode !== undefined && typeof body.sasCode !== 'string') throw new Error('Invalid SAS code')
                 await requireConnector().resolvePairing(body.pairingId, body.decision, body.sasCode)
+              } else if (body.action === 'connectorRefreshAgents') {
+                await requireConnector().refreshAgents()
+              } else if (body.action === 'connectorToggleAgent') {
+                if (typeof body.agentId !== 'string' || !body.agentId) throw new Error('Invalid agent ID')
+                if (typeof body.enabled !== 'boolean') throw new Error('Invalid agent enabled flag')
+                await requireConnector().setAgentEnabled(body.agentId, body.enabled)
+              } else if (body.action === 'orchesToggle') {
+                refreshConnector = false
+                if (typeof body.enabled !== 'boolean') throw new Error('Invalid Orches enabled flag')
+                const existing = await readOrchesSettings(home).catch(() => ({ ...DEFAULT_ORCHES_SETTINGS }))
+                const saved = await writeOrchesSettings(home, { ...existing, enabled: body.enabled })
+                await proxy?.setEnabled(saved.enabled)
+              } else if (body.action === 'orchesSaveAgentPolicy') {
+                refreshConnector = false
+                if (typeof body.agentId !== 'string' || !body.agentId.trim() || body.agentId.trim() === 'dsh') {
+                  throw new Error('Invalid agent ID')
+                }
+                const agentId = body.agentId.trim()
+                const policy = parseOrchesAgentModelPolicy(body.policy)
+                const existing = await readOrchesSettings(home).catch(() => ({ ...DEFAULT_ORCHES_SETTINGS }))
+                const saved = await writeOrchesSettings(home, {
+                  ...existing,
+                  agentPolicies: {
+                    ...(existing.agentPolicies ?? {}),
+                    [agentId]: policy,
+                  },
+                })
+                proxy?.setAgentPolicies(saved.agentPolicies)
+              } else if (body.action === 'orchesInspectAgentCatalog') {
+                refreshConnector = false
+                if (typeof body.agentId !== 'string' || !body.agentId.trim() || body.agentId.trim() === 'dsh') {
+                  throw new Error('Invalid agent ID')
+                }
+                if (!proxy) throw new Error('Orches proxy controller is unavailable')
+                await proxy.inspectAgentCatalog(body.agentId.trim(), body.refresh !== false)
+              } else if (body.action === 'orchesRemoveBinding') {
+                refreshConnector = false
+                if (typeof body.dshSessionId !== 'string' || !body.dshSessionId) throw new Error('Invalid DSH session ID')
+                if (proxy) await proxy.removeBinding(body.dshSessionId)
+                else await new ConnectorProxyStore(home).delete(body.dshSessionId)
+              } else if (body.action === 'orchesClearBindings') {
+                refreshConnector = false
+                if (proxy) await proxy.clearBindings()
+                else {
+                  const store = new ConnectorProxyStore(home)
+                  for (const item of await store.list()) await store.delete(item.dshSessionId)
+                }
               } else if (body.action === 'save') {
                 refreshConnector = false
                 const settings = parseStartup(body.settings)
@@ -400,7 +486,7 @@ export function installManagement(
             await operation
           }
           return Response.json(
-            await managementState(bridge, home, connector, applicationDetection, { refreshConnector }),
+            await managementState(bridge, home, connector, applicationDetection, { refreshConnector, ...(proxy ? { proxy } : {}) }),
             { headers },
           )
         } catch (error) {

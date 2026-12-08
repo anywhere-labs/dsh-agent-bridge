@@ -73,6 +73,14 @@ Alongside 100% ACP v1 compatibility, the plugin implements AAP v0.1 natively dir
 
 - **Agents Anywhere Connector**: reads `~/.agents-anywhere/dsh-agent-bridge/endpoints/<instance_id>.json` and connects directly via `Mesh.connect(new Router(record.router_url), { token: record.token })` + `connectMeshCall(mesh, { instance: record.instance_id })`.
 - **ACP and AAP stdio clients**: set the full launcher path from the table above as the client's Agent command (it auto-detects ACP vs AAP v0.1 from the first frame by default); pass `["--protocol", "aap"]` or `["--protocol", "acp"]` to lock a specific protocol explicitly.
+- **Connecting to other local agents (such as `pi`, `claude`, `codex`) in external ACP clients via the embedded Connector**: the plugin embeds Agents Anywhere Connector (automatically yielding when AA Desktop is running) and exposes its AAP v0.1 agents back over ACP v1:
+  - List agents discovered by Connector: `dsh-agent-bridge --list-agents`
+  - In any ACP client, add a custom ACP agent using the same launcher command with args `["--agent", "pi"]` (or copy the exact command from the **Orches** tab in the plugin panel).
+  - Optional flags: `--no-enable` (do not auto-enable a disabled agent), `--connector-data-dir <dir>` (override Connector data directory). If Connector is not running yet, the launcher auto-starts DSH and waits for the embedded Connector unless `--no-start` is set.
+- **Orchestrating other local Connector agents inside DSH as native subagents**: the plugin registers the `connector` LLM provider (`connector/pi`, `connector/claude`, `connector/codex`, ...) along with `connector_subagent`, `list_connector_agents`, `list_connector_sessions`, and `read_connector_session` tools:
+  - Delegations from a DSH main session spawn native continuable DSH child subagent sessions that users can click into, inspect live, and follow up with directly (backed persistently by the same external Connector session);
+  - External agent tool calls are translated into native DSH tool cards (`terminal`, `diff`, `read`, `search`, `web`, `generic`);
+  - Blocking mid-turn permissions and forms from the external subagent bubble directly into the main DSH conversation as native approval/question cards.
 
 ## Management panel
 
