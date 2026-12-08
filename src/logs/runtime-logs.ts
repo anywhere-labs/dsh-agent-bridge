@@ -686,6 +686,7 @@ export class RuntimeLogStore {
       originRank: number
       rawSeq: number
       entry: Omit<RuntimeLogEntry, 'seq'>
+      pending?: PendingLocalEntry
     }> = []
 
     // 1. Load & prune persisted bridge segments
@@ -760,18 +761,11 @@ export class RuntimeLogStore {
       }
     }
 
-    combined.sort((a, b) => a.timeMs - b.timeMs || a.originRank - b.originRank || a.rawSeq - b.rawSeq)
-    const boundedHistory = combined.slice(-this.maxEntries)
-    for (const item of boundedHistory) {
-      this.entries.push({ seq: ++this.nextSeq, ...item.entry })
-    }
-
-    this.initialized = true
     const queued = this.pendingInitialLocal.splice(0)
     if (this.droppedWrites > 0) {
       const dropped = this.droppedWrites
       this.droppedWrites = 0
-      this.appendInitializedLocal({
+      queued.unshift({
         time: new Date().toISOString(),
         source: 'plugin',
         level: 'warn',
@@ -784,9 +778,39 @@ export class RuntimeLogStore {
         fields: { droppedLogEntries: dropped },
       })
     }
-    for (const entry of queued) {
-      this.appendInitializedLocal(entry)
+    for (let i = 0; i < queued.length; i += 1) {
+      const entry = queued[i]!
+      combined.push({
+        timeMs: Date.parse(entry.time) || 0,
+        originRank: 2,
+        rawSeq: i,
+        entry: {
+          time: entry.time,
+          source: entry.source,
+          level: entry.level,
+          name: entry.name,
+          message: entry.message,
+          details: entry.details,
+          exception: entry.exception,
+          ...(entry.method ? { method: entry.method } : {}),
+          outcome: entry.outcome,
+        },
+        pending: entry,
+      })
     }
+
+    combined.sort((a, b) => a.timeMs - b.timeMs || a.originRank - b.originRank || a.rawSeq - b.rawSeq)
+    const boundedHistory = combined.slice(-this.maxEntries)
+    this.initialized = true
+
+    for (const item of boundedHistory) {
+      if (item.pending) {
+        this.appendInitializedLocal(item.pending)
+      } else {
+        this.entries.push({ seq: ++this.nextSeq, ...item.entry })
+      }
+    }
+    this.trimEntries()
   }
 
   private async syncConnectorLogs(): Promise<void> {

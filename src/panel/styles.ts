@@ -503,25 +503,38 @@ const CSS = `
   background: var(--dsw-alias-bg-layer-2);
 }
 
-.aaBridgeLogEntries {
-  padding: 0;
-  margin: 0;
-  list-style: none;
-  max-height: 52dvh;
-  min-height: 180px;
+.aaBridgeLogBox {
+  border: .5px solid var(--dsw-alias-settings-card-stroke);
+  border-radius: var(--dsw-radius-xl);
+  background: var(--dsw-alias-settings-card-fill);
+  overflow: hidden;
+}
+
+.aaBridgeLogViewport {
+  height: clamp(260px, 48dvh, 520px);
   overflow: auto;
   overscroll-behavior: contain;
+}
+
+.aaBridgeLogEntries {
+  padding: 0 12px;
+  margin: 0;
+  list-style: none;
   user-select: text;
 }
 
-.aaBridgeLogEntries:focus-visible,
+.aaBridgeLogViewport:focus-visible,
 .aaBridgeLogTerminal:focus-visible {
   outline: 2px solid var(--dsw-alias-brand-primary);
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 
 .aaBridgeLogEntry {
   border-top: .5px solid var(--dsw-alias-border-l2);
+}
+
+.aaBridgeLogEntry:first-child {
+  border-top: none;
 }
 
 .aaBridgeLogSummary {
@@ -635,7 +648,7 @@ const CSS = `
 }
 
 .aaBridgeLogPanel .aaBridgeLogEmpty {
-  padding: 24px 0;
+  padding: 20px 16px;
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
   line-height: 1.7;
@@ -646,14 +659,21 @@ const CSS = `
   flex-direction: column;
   align-items: flex-start;
   gap: 10px;
-  padding: 16px 0;
+  padding: 20px 16px;
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
   line-height: 1.7;
 }
 
 .aaBridgeLogLoadOlder {
-  padding: 8px 0;
+  display: flex;
+  justify-content: center;
+  padding: 8px 12px;
+  border-top: .5px solid var(--dsw-alias-border-l2);
+}
+
+.aaBridgeStartupSection {
+  margin-bottom: 14px;
 }
 
 .aaBridgeStartupSection h4 {
@@ -664,22 +684,21 @@ const CSS = `
 }
 
 .aaBridgeStartupFailures {
-  padding: 0;
-  margin: 0 0 14px;
+  padding: 0 12px;
+  margin: 0;
   list-style: none;
   user-select: text;
 }
 
 .aaBridgeLogTerminal {
-  height: 52dvh;
-  min-height: 180px;
+  height: clamp(260px, 48dvh, 520px);
   margin-top: 8px;
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 12px;
-  border: .5px solid var(--dsw-alias-border-l2);
-  border-radius: 8px;
-  background: var(--dsw-alias-bg-layer-2);
+  padding: 12px 14px;
+  border: .5px solid var(--dsw-alias-settings-card-stroke);
+  border-radius: var(--dsw-radius-xl);
+  background: var(--dsw-alias-settings-card-fill);
   user-select: text;
 }
 

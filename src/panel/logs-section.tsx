@@ -13,8 +13,33 @@ import { CopyActionButton } from './controls.js'
 import { readConnectorLogs, readRuntimeLogs, readStartupDiagnostics } from './logs-client.js'
 
 type LogViewMode = 'all' | RuntimeLogSource | 'bootstrap'
+type RuntimeSourceFilter = 'all' | RuntimeLogSource
+type FilterKey = `${RuntimeSourceFilter}:${RuntimeLogLevel}`
+type RuntimePageMeta = Pick<RuntimeLogPage, 'available' | 'updatedAt' | 'logsPath'>
+
+interface ViewCache {
+  entries: RuntimeLogEntry[]
+  older: boolean
+  lastSeq: number
+  pageMeta: RuntimePageMeta
+  initialized: boolean
+}
+
+interface UnifiedViewState {
+  entries: RuntimeLogEntry[]
+  older: boolean
+  pageMeta: RuntimePageMeta | null
+  error: string | null
+  loadingInitial: boolean
+}
 
 const LEVELS: readonly RuntimeLogLevel[] = ['debug', 'info', 'warn', 'error']
+const LEVEL_RANK: Record<RuntimeLogLevel, number> = {
+  debug: 10,
+  info: 20,
+  warn: 30,
+  error: 40,
+}
 const MAX_UI_ENTRIES = 10_000
 const PAGE_LIMIT = 200
 const POLL_INTERVAL_MS = 2_000
@@ -59,33 +84,84 @@ function formatEntriesForCopy(entries: readonly RuntimeLogEntry[]): string {
   }).join('\n')
 }
 
+function filterKeyOf(source: RuntimeSourceFilter, minLevel: RuntimeLogLevel): FilterKey {
+  return `${source}:${minLevel}`
+}
+
+/** Synchronously preview matching rows from a broader cached slice while fetching the authoritative page. */
+function previewFromCache(
+  cache: ReadonlyMap<FilterKey, ViewCache>,
+  source: RuntimeSourceFilter,
+  minLevel: RuntimeLogLevel,
+): ViewCache | undefined {
+  const exact = cache.get(filterKeyOf(source, minLevel))
+  if (exact) return exact
+  const minRank = LEVEL_RANK[minLevel]
+  const candidates: FilterKey[] = [
+    filterKeyOf(source, 'debug'),
+    filterKeyOf('all', minLevel),
+    filterKeyOf('all', 'debug'),
+  ]
+  for (const key of candidates) {
+    const base = cache.get(key)
+    if (!base) continue
+    const items = base.entries.filter(entry =>
+      (source === 'all' || entry.source === source)
+      && LEVEL_RANK[entry.level] >= minRank)
+    // Only use a broader cache as an optimistic preview when it has matching rows or covers an empty source.
+    if (items.length === 0 && source === 'connector' && !base.pageMeta.available) continue
+    return {
+      entries: items,
+      older: false,
+      lastSeq: items.at(-1)?.seq ?? 0,
+      pageMeta: { ...base.pageMeta },
+      initialized: false,
+    }
+  }
+  return undefined
+}
+
 export function LogsSection({ language, active }: { language: string; active: boolean }) {
   const zh = language.startsWith('zh')
   const t = useCallback((chinese: string, english: string) => zh ? chinese : english, [zh])
   const [view, setView] = useState<LogViewMode>('all')
+  const [runtimeSource, setRuntimeSource] = useState<RuntimeSourceFilter>('all')
+
+  const selectSource = (next: RuntimeSourceFilter) => {
+    setRuntimeSource(next)
+    setView(next)
+  }
 
   return (
     <div className="aaBridgeLogsWrap">
       <div className="aaBridgeLogSources" role="group" aria-label={t('日志来源', 'Log source')}>
-        <Button size="sm" variant={view === 'all' ? 'primary' : 'outline'} aria-pressed={view === 'all'} onClick={() => setView('all')}>
+        <Button size="sm" variant={view === 'all' ? 'primary' : 'outline'} aria-pressed={view === 'all'} onClick={() => selectSource('all')}>
           {t('全部', 'All')}
         </Button>
-        <Button size="sm" variant={view === 'plugin' ? 'primary' : 'outline'} aria-pressed={view === 'plugin'} onClick={() => setView('plugin')}>
+        <Button size="sm" variant={view === 'plugin' ? 'primary' : 'outline'} aria-pressed={view === 'plugin'} onClick={() => selectSource('plugin')}>
           {t('插件', 'Plugin')}
         </Button>
-        <Button size="sm" variant={view === 'bridge' ? 'primary' : 'outline'} aria-pressed={view === 'bridge'} onClick={() => setView('bridge')}>
+        <Button size="sm" variant={view === 'bridge' ? 'primary' : 'outline'} aria-pressed={view === 'bridge'} onClick={() => selectSource('bridge')}>
           Bridge
         </Button>
-        <Button size="sm" variant={view === 'connector' ? 'primary' : 'outline'} aria-pressed={view === 'connector'} onClick={() => setView('connector')}>
+        <Button size="sm" variant={view === 'connector' ? 'primary' : 'outline'} aria-pressed={view === 'connector'} onClick={() => selectSource('connector')}>
           Connector
         </Button>
         <Button size="sm" variant={view === 'bootstrap' ? 'primary' : 'outline'} aria-pressed={view === 'bootstrap'} onClick={() => setView('bootstrap')}>
           {t('启动前诊断', 'Pre-startup diagnostics')}
         </Button>
       </div>
-      {view === 'bootstrap'
-        ? <PreStartupDiagnosticsView zh={zh} active={active} />
-        : <UnifiedRuntimeLogView zh={zh} active={active} source={view} onOpenBootstrap={() => setView('bootstrap')} />}
+      <div hidden={view === 'bootstrap'}>
+        <UnifiedRuntimeLogView
+          zh={zh}
+          active={active && view !== 'bootstrap'}
+          source={runtimeSource}
+          onOpenBootstrap={() => setView('bootstrap')}
+        />
+      </div>
+      <div hidden={view !== 'bootstrap'}>
+        <PreStartupDiagnosticsView zh={zh} active={active && view === 'bootstrap'} />
+      </div>
     </div>
   )
 }
@@ -98,68 +174,110 @@ function UnifiedRuntimeLogView({
 }: {
   zh: boolean
   active: boolean
-  source: 'all' | RuntimeLogSource
+  source: RuntimeSourceFilter
   onOpenBootstrap: () => void
 }) {
   const t = useCallback((chinese: string, english: string) => zh ? chinese : english, [zh])
   const [minLevel, setMinLevel] = useState<RuntimeLogLevel>('debug')
-  const [entries, setEntries] = useState<RuntimeLogEntry[]>([])
-  const [pageMeta, setPageMeta] = useState<Pick<RuntimeLogPage, 'available' | 'updatedAt' | 'logsPath'> | null>(null)
-  const [older, setOlder] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const [paused, setPaused] = useState(false)
-  const [busy, setBusy] = useState(false)
+  const [manualBusy, setManualBusy] = useState(false)
+  const [viewState, setViewState] = useState<UnifiedViewState>({
+    entries: [],
+    older: false,
+    pageMeta: null,
+    error: null,
+    loadingInitial: false,
+  })
 
-  const current = useRef<RuntimeLogEntry[]>([])
-  const olderRef = useRef(false)
-  const lastSeqRef = useRef(0)
-  const initialized = useRef(false)
-  const loading = useRef(false)
-  const generation = useRef(0)
+  const cacheRef = useRef(new Map<FilterKey, ViewCache>())
+  const abortRef = useRef<AbortController | undefined>(undefined)
+  const requestIdRef = useRef(0)
+  const pollInFlightRef = useRef(false)
+  const activeKeyRef = useRef<FilterKey>(filterKeyOf(source, minLevel))
 
-  const filterSource: RuntimeLogSource | null = source === 'all' ? null : source
-  const filterMinLevel: RuntimeLogLevel | null = minLevel === 'debug' ? null : minLevel
+  const activeKey = filterKeyOf(source, minLevel)
+  activeKeyRef.current = activeKey
 
-  const refresh = useCallback(async (mode: 'latest' | 'older' | 'reset' = 'latest') => {
-    if (loading.current && mode !== 'reset') return
-    if (mode === 'older' && (!initialized.current || current.current.length === 0 || !olderRef.current)) return
-    loading.current = true
-    setBusy(true)
-    const version = generation.current
-    const previous = mode === 'reset' ? [] : current.current
+  const runFetch = useCallback(async (
+    mode: 'initial' | 'poll' | 'manual' | 'older',
+    targetSource: RuntimeSourceFilter,
+    targetLevel: RuntimeLogLevel,
+  ) => {
+    const key = filterKeyOf(targetSource, targetLevel)
+    if (mode === 'poll' && pollInFlightRef.current) return
+    const cached = cacheRef.current.get(key)
+    if (mode === 'older' && (!cached?.initialized || cached.entries.length === 0 || !cached.older)) return
+
+    const isPoll = mode === 'poll'
+    if (isPoll) {
+      pollInFlightRef.current = true
+    } else {
+      abortRef.current?.abort()
+    }
+
+    const controller = isPoll ? undefined : new AbortController()
+    if (controller) abortRef.current = controller
+    const reqId = isPoll ? requestIdRef.current : ++requestIdRef.current
+    if (mode === 'manual' || mode === 'older') setManualBusy(true)
+
+    const filterSource: RuntimeLogSource | null = targetSource === 'all' ? null : targetSource
+    const filterMinLevel: RuntimeLogLevel | null = targetLevel === 'debug' ? null : targetLevel
+    const previous = cached?.entries ?? []
+    const canIncremental = Boolean(cached?.initialized && previous.length > 0 && (mode === 'poll' || mode === 'manual'))
+
     const query = mode === 'older' && previous.length > 0
       ? { source: filterSource, minLevel: filterMinLevel, beforeSeq: previous[0]!.seq, limit: PAGE_LIMIT }
-      : initialized.current && mode === 'latest' && previous.length > 0
+      : canIncremental
         ? { source: filterSource, minLevel: filterMinLevel, afterSeq: previous.at(-1)!.seq, limit: PAGE_LIMIT }
         : { source: filterSource, minLevel: filterMinLevel, limit: PAGE_LIMIT }
 
     try {
-      let page = await readRuntimeLogs(query)
-      if (version !== generation.current) return
+      let page = await readRuntimeLogs(query, controller?.signal)
+      if (controller?.signal.aborted || reqId !== requestIdRef.current || activeKeyRef.current !== key) return
 
       if (!page.available) {
-        current.current = []
-        olderRef.current = false
-        lastSeqRef.current = 0
-        initialized.current = false
-        setEntries([])
-        setOlder(false)
-        setPageMeta({ available: false, updatedAt: page.updatedAt, logsPath: page.logsPath })
-        setError(null)
+        const nextCache: ViewCache = {
+          entries: [],
+          older: false,
+          lastSeq: 0,
+          pageMeta: { available: false, updatedAt: page.updatedAt, logsPath: page.logsPath },
+          initialized: false,
+        }
+        cacheRef.current.set(key, nextCache)
+        setViewState({
+          entries: [],
+          older: false,
+          pageMeta: nextCache.pageMeta,
+          error: null,
+          loadingInitial: false,
+        })
         return
       }
 
-      const seqRegressed = initialized.current && (
-        (page.total === 0 && previous.length > 0)
-        || (page.items.length > 0 && page.lastSeq !== null && page.lastSeq < lastSeqRef.current)
-        || (page.items.length > 0 && page.lastSeq !== null && previous.length > 0 && mode === 'latest' && page.lastSeq < previous.at(-1)!.seq)
-      )
-      if (seqRegressed) {
-        page = await readRuntimeLogs({ source: filterSource, minLevel: filterMinLevel, limit: PAGE_LIMIT })
-        if (version !== generation.current) return
+      // Silent background poll with no new logs: preserve array reference and just refresh timestamp.
+      if (canIncremental && page.items.length === 0 && page.total > 0 && cached) {
+        const nextMeta: RuntimePageMeta = { available: true, updatedAt: page.updatedAt, logsPath: page.logsPath }
+        cacheRef.current.set(key, { ...cached, pageMeta: nextMeta })
+        setViewState(prev => ({
+          ...prev,
+          pageMeta: nextMeta,
+          error: null,
+          loadingInitial: false,
+        }))
+        return
       }
 
-      const isInitialOrReset = !initialized.current || mode === 'reset' || seqRegressed || previous.length === 0
+      const seqRegressed = Boolean(cached?.initialized) && (
+        (page.total === 0 && previous.length > 0)
+        || (page.items.length > 0 && page.lastSeq !== null && page.lastSeq < (cached?.lastSeq ?? 0))
+        || (page.items.length > 0 && page.lastSeq !== null && previous.length > 0 && !mode.startsWith('old') && page.lastSeq < previous.at(-1)!.seq)
+      )
+      if (seqRegressed) {
+        page = await readRuntimeLogs({ source: filterSource, minLevel: filterMinLevel, limit: PAGE_LIMIT }, controller?.signal)
+        if (controller?.signal.aborted || reqId !== requestIdRef.current || activeKeyRef.current !== key) return
+      }
+
+      const isInitialOrReset = !cached?.initialized || mode === 'initial' || seqRegressed || previous.length === 0
       const merged = isInitialOrReset
         ? mergeBySeq(page.items)
         : mode === 'older'
@@ -168,57 +286,84 @@ function UnifiedRuntimeLogView({
 
       const nextOlder = isInitialOrReset || mode === 'older'
         ? page.hasMoreBefore
-        : olderRef.current || (merged.length > 0 && previous.length > 0 && merged[0]!.seq > previous[0]!.seq)
+        : Boolean(cached?.older) || (merged.length > 0 && previous.length > 0 && merged[0]!.seq > previous[0]!.seq)
 
-      current.current = merged
-      olderRef.current = nextOlder
-      if (page.lastSeq !== null) lastSeqRef.current = page.lastSeq
-      else if (isInitialOrReset) lastSeqRef.current = 0
-      initialized.current = true
-      setEntries(merged)
-      setOlder(nextOlder)
-      setPageMeta({ available: true, updatedAt: page.updatedAt, logsPath: page.logsPath })
-      setError(null)
-    } catch {
-      if (version === generation.current) {
-        setError(zh ? '运行日志读取失败。请点击“刷新”重试。' : 'Unable to read runtime logs. Click Refresh to try again.')
+      const nextMeta: RuntimePageMeta = { available: true, updatedAt: page.updatedAt, logsPath: page.logsPath }
+      const nextLastSeq = page.lastSeq ?? (isInitialOrReset ? 0 : (cached?.lastSeq ?? 0))
+      cacheRef.current.set(key, {
+        entries: merged,
+        older: nextOlder,
+        lastSeq: nextLastSeq,
+        pageMeta: nextMeta,
+        initialized: true,
+      })
+
+      setViewState({
+        entries: merged,
+        older: nextOlder,
+        pageMeta: nextMeta,
+        error: null,
+        loadingInitial: false,
+      })
+    } catch (cause) {
+      if (cause instanceof Error && cause.name === 'AbortError') return
+      if (reqId === requestIdRef.current && activeKeyRef.current === key) {
+        setViewState(prev => ({
+          ...prev,
+          error: zh ? '运行日志读取失败。请点击“刷新”重试。' : 'Unable to read runtime logs. Click Refresh to try again.',
+          loadingInitial: false,
+        }))
       }
     } finally {
-      if (version === generation.current) {
-        loading.current = false
-        setBusy(false)
+      if (isPoll) {
+        pollInFlightRef.current = false
+      } else if (reqId === requestIdRef.current) {
+        setManualBusy(false)
       }
     }
-  }, [filterSource, filterMinLevel, zh])
+  }, [zh])
 
-  // Reset buffer whenever source or level filter changes; load immediately if tab is active.
+  // Switch filter or regain active visibility without clearing existing entries or collapsing card height.
   useEffect(() => {
-    generation.current += 1
-    loading.current = false
-    current.current = []
-    olderRef.current = false
-    lastSeqRef.current = 0
-    initialized.current = false
-    setEntries([])
-    setOlder(false)
-    setPageMeta(null)
-    setError(null)
-    if (active) {
-      void refresh('reset')
+    const preview = previewFromCache(cacheRef.current, source, minLevel)
+    if (preview) {
+      setViewState({
+        entries: preview.entries,
+        older: preview.older,
+        pageMeta: preview.pageMeta,
+        error: null,
+        loadingInitial: false,
+      })
+    } else {
+      setViewState(prev => ({
+        ...prev,
+        error: null,
+        loadingInitial: prev.pageMeta === null && prev.entries.length === 0,
+      }))
     }
-    return () => { generation.current += 1 }
-  }, [refresh, active])
 
-  // Poll every 2 seconds strictly while the Logs tab is active and page is visible.
+    if (!active) {
+      abortRef.current?.abort()
+      return
+    }
+
+    const mode = cacheRef.current.get(filterKeyOf(source, minLevel))?.initialized ? 'poll' : 'initial'
+    void runFetch(mode, source, minLevel)
+    return () => {
+      abortRef.current?.abort()
+    }
+  }, [active, source, minLevel, runFetch])
+
+  // Silent background polling strictly while this view is visible and not paused.
   useEffect(() => {
     if (!active || paused) return
     const timer = setInterval(() => {
       if (document.visibilityState !== 'hidden') {
-        void refresh('latest')
+        void runFetch('poll', source, minLevel)
       }
     }, POLL_INTERVAL_MS)
     return () => clearInterval(timer)
-  }, [active, paused, refresh])
+  }, [active, paused, source, minLevel, runFetch])
 
   const sourceLabel = (entrySource: RuntimeLogSource) =>
     entrySource === 'plugin' ? t('插件', 'Plugin') : entrySource === 'bridge' ? 'Bridge' : 'Connector'
@@ -226,7 +371,7 @@ function UnifiedRuntimeLogView({
   const levelButtonLabel = (lvl: RuntimeLogLevel) =>
     lvl === 'debug' ? 'ALL' : lvl === 'error' ? 'ERROR' : `${lvl.toUpperCase()}+`
 
-  const copyText = useMemo(() => formatEntriesForCopy(entries), [entries])
+  const copyText = useMemo(() => formatEntriesForCopy(viewState.entries), [viewState.entries])
   const scopeText = source === 'all' ? t('全部', 'All') : sourceLabel(source)
   const refreshText = paused ? t('已暂停', 'Paused') : t('每 2 秒刷新', 'Updates every 2 seconds')
 
@@ -238,13 +383,16 @@ function UnifiedRuntimeLogView({
           <p>{t('插件、Bridge 与 Connector 统一运行日志 · 点击查看详情', 'Unified Plugin, Bridge, and Connector runtime logs · Click for details')}</p>
         </div>
         <div className="aaBridgeActions">
-          {entries.length > 0 && (
-            <CopyActionButton text={copyText} label={t('复制日志', 'Copy')} copiedLabel={t('已复制', 'Copied')} />
-          )}
+          <CopyActionButton
+            text={copyText}
+            disabled={viewState.entries.length === 0}
+            label={t('复制日志', 'Copy')}
+            copiedLabel={t('已复制', 'Copied')}
+          />
           <Button size="sm" variant="ghost" onClick={() => setPaused(value => !value)}>
             {paused ? t('继续刷新', 'Resume updates') : t('暂停刷新', 'Pause updates')}
           </Button>
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => void refresh('latest')}>
+          <Button size="sm" variant="outline" disabled={manualBusy} onClick={() => void runFetch('manual', source, minLevel)}>
             {t('刷新', 'Refresh')}
           </Button>
         </div>
@@ -265,80 +413,80 @@ function UnifiedRuntimeLogView({
           ))}
         </div>
         <p className="aaBridgeLogStatus" role="status">
-          {pageMeta
-            ? `${refreshText} · ${t(`更新于 ${formatTime(pageMeta.updatedAt, zh)}`, `Updated at ${formatTime(pageMeta.updatedAt, zh)}`)} · ${scopeText} · ${t(`已显示 ${entries.length} 条`, `Showing ${entries.length} entries`)}`
-            : error
+          {viewState.pageMeta
+            ? `${refreshText} · ${t(`更新于 ${formatTime(viewState.pageMeta.updatedAt, zh)}`, `Updated at ${formatTime(viewState.pageMeta.updatedAt, zh)}`)} · ${scopeText} · ${t(`已显示 ${viewState.entries.length} 条`, `Showing ${viewState.entries.length} entries`)}`
+            : viewState.error
               ? t('尚未读取到日志', 'No logs loaded yet')
               : t('正在读取运行日志…', 'Loading runtime logs…')}
         </p>
       </div>
 
-      {error && <p className="aaBridgeError" role="alert">{error}</p>}
+      {viewState.error && <p className="aaBridgeError" role="alert">{viewState.error}</p>}
 
-      {pageMeta && !pageMeta.available && (
-        <div className="aaBridgeLogUnavailable" role="status">
-          <p>{t(
-            '暂未检测到 Connector 运行日志。Connector 启动或生成日志文件后，日志会在此统一展示。',
-            'Connector runtime logs are not available yet. Logs will appear here once Connector starts or writes log files.',
-          )}</p>
-          <Button size="sm" variant="outline" onClick={onOpenBootstrap}>
-            {t('查看启动前诊断', 'View pre-startup diagnostics')}
-          </Button>
-        </div>
-      )}
-
-      {pageMeta?.available && entries.length === 0 && (
-        <p className="aaBridgeLogEmpty">{t('暂无运行记录。连接启动或收到请求后，日志会显示在这里。', 'No runtime entries yet. Logs will appear when the connection starts or receives a request.')}</p>
-      )}
-
-      {pageMeta?.available && entries.length > 0 && (
-        <>
-          <ol className="aaBridgeLogEntries" aria-label={t('运行日志记录', 'Runtime log entries')} tabIndex={0}>
-            {[...entries].reverse().map(entry => {
-              const outcome = entry.outcome ?? (entry.level === 'error' ? 'failure' : 'info')
-              const outcomeLabel = {
-                success: t('成功', 'Success'),
-                failure: t('失败', 'Failed'),
-                pending: t('进行中', 'In progress'),
-                info: entry.level === 'warn' ? t('提示', 'Notice') : t('记录', 'Info'),
-              }[outcome]
-              const srcLabel = sourceLabel(entry.source)
-              const headline = entry.method
-                ? (entry.message && entry.message !== entry.method ? `${entry.method} · ${entry.message}` : entry.method)
-                : entry.message
-              const hasStructuredDetails = Boolean(entry.details && entry.details !== '{}')
-              const detailText = hasStructuredDetails
-                ? (entry.message ? `${entry.message}\n${entry.details}` : entry.details)
-                : entry.message
-              return (
-                <li key={entry.seq} className="aaBridgeLogEntry" data-outcome={outcome} data-source={entry.source} data-level={entry.level}>
-                  <details>
-                    <summary className="aaBridgeLogSummary">
-                      <time dateTime={entry.time}>{formatTime(entry.time, zh)}</time>
-                      <span className="aaBridgeLogSourceBadge" data-source={entry.source}>{srcLabel}</span>
-                      <span className="aaBridgeLogLevelBadge" data-level={entry.level}>{entry.level.toUpperCase()}</span>
-                      <code title={headline}>{headline}</code>
-                      <span className="aaBridgeLogOutcome">{outcomeLabel}</span>
-                    </summary>
-                    <div className="aaBridgeLogDetail">
-                      <p>#{entry.seq} · {srcLabel} · {entry.name} · {entry.level.toUpperCase()}</p>
-                      {detailText && <pre>{detailText}</pre>}
-                      {entry.exception && <pre className="aaBridgeLogException">{entry.exception}</pre>}
-                    </div>
-                  </details>
-                </li>
-              )
-            })}
-          </ol>
-          {older && (
-            <div className="aaBridgeLogLoadOlder">
-              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void refresh('older')}>
-                {t('加载更早的 200 条', 'Load 200 earlier entries')}
+      <div className="aaBridgeLogBox">
+        <div className="aaBridgeLogViewport" tabIndex={0} aria-label={t('运行日志视图', 'Runtime log viewport')}>
+          {viewState.loadingInitial && viewState.entries.length === 0 ? (
+            <p className="aaBridgeLogEmpty" role="status">{t('正在读取运行日志…', 'Loading runtime logs…')}</p>
+          ) : viewState.pageMeta && !viewState.pageMeta.available ? (
+            <div className="aaBridgeLogUnavailable" role="status">
+              <p>{t(
+                '暂未检测到 Connector 运行日志。Connector 启动或生成日志文件后，日志会在此统一展示。',
+                'Connector runtime logs are not available yet. Logs will appear here once Connector starts or writes log files.',
+              )}</p>
+              <Button size="sm" variant="outline" onClick={onOpenBootstrap}>
+                {t('查看启动前诊断', 'View pre-startup diagnostics')}
               </Button>
             </div>
+          ) : viewState.entries.length === 0 ? (
+            <p className="aaBridgeLogEmpty">{t('暂无运行记录。连接启动或收到请求后，日志会显示在这里。', 'No runtime entries yet. Logs will appear when the connection starts or receives a request.')}</p>
+          ) : (
+            <ol className="aaBridgeLogEntries" aria-label={t('运行日志记录', 'Runtime log entries')}>
+              {[...viewState.entries].reverse().map(entry => {
+                const outcome = entry.outcome ?? (entry.level === 'error' ? 'failure' : 'info')
+                const outcomeLabel = {
+                  success: t('成功', 'Success'),
+                  failure: t('失败', 'Failed'),
+                  pending: t('进行中', 'In progress'),
+                  info: entry.level === 'warn' ? t('提示', 'Notice') : t('记录', 'Info'),
+                }[outcome]
+                const srcLabel = sourceLabel(entry.source)
+                const headline = entry.method
+                  ? (entry.message && entry.message !== entry.method ? `${entry.method} · ${entry.message}` : entry.method)
+                  : entry.message
+                const hasStructuredDetails = Boolean(entry.details && entry.details !== '{}')
+                const detailText = hasStructuredDetails
+                  ? (entry.message ? `${entry.message}\n${entry.details}` : entry.details)
+                  : entry.message
+                return (
+                  <li key={entry.seq} className="aaBridgeLogEntry" data-outcome={outcome} data-source={entry.source} data-level={entry.level}>
+                    <details>
+                      <summary className="aaBridgeLogSummary">
+                        <time dateTime={entry.time}>{formatTime(entry.time, zh)}</time>
+                        <span className="aaBridgeLogSourceBadge" data-source={entry.source}>{srcLabel}</span>
+                        <span className="aaBridgeLogLevelBadge" data-level={entry.level}>{entry.level.toUpperCase()}</span>
+                        <code title={headline}>{headline}</code>
+                        <span className="aaBridgeLogOutcome">{outcomeLabel}</span>
+                      </summary>
+                      <div className="aaBridgeLogDetail">
+                        <p>#{entry.seq} · {srcLabel} · {entry.name} · {entry.level.toUpperCase()}</p>
+                        {detailText && <pre>{detailText}</pre>}
+                        {entry.exception && <pre className="aaBridgeLogException">{entry.exception}</pre>}
+                      </div>
+                    </details>
+                  </li>
+                )
+              })}
+            </ol>
           )}
-        </>
-      )}
+        </div>
+        {viewState.pageMeta?.available && viewState.older && (
+          <div className="aaBridgeLogLoadOlder">
+            <Button size="sm" variant="ghost" disabled={manualBusy} onClick={() => void runFetch('older', source, minLevel)}>
+              {t('加载更早的 200 条', 'Load 200 earlier entries')}
+            </Button>
+          </div>
+        )}
+      </div>
     </section>
   )
 }
@@ -348,29 +496,34 @@ function PreStartupDiagnosticsView({ zh, active }: { zh: boolean; active: boolea
   const [entries, setEntries] = useState<ConnectorLogEntry[]>([])
   const [older, setOlder] = useState(false)
   const [paused, setPaused] = useState(false)
-  const [busy, setBusy] = useState(false)
+  const [manualBusy, setManualBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [failures, setFailures] = useState<StartupFailureDiagnostic[]>([])
   const [diagnosticError, setDiagnosticError] = useState(false)
 
   const viewport = useRef<HTMLDivElement>(null)
   const current = useRef<ConnectorLogEntry[]>([])
-  const loading = useRef(false)
+  const inFlight = useRef(false)
+  const abortRef = useRef<AbortController | undefined>(undefined)
   const generation = useRef(0)
   const initialized = useRef(false)
   const scroll = useRef<{ height: number; top: number } | 'bottom' | null>(null)
 
-  const refresh = useCallback(async (mode: 'latest' | 'older' = 'latest') => {
-    if (loading.current) return
-    loading.current = true
-    setBusy(true)
+  const refresh = useCallback(async (mode: 'latest' | 'manual' | 'older' = 'latest') => {
+    if (inFlight.current) return
+    inFlight.current = true
+    if (mode === 'manual' || mode === 'older') setManualBusy(true)
     const version = generation.current
-    const diagnosticTask = readStartupDiagnostics().then(value => {
+    const controller = new AbortController()
+    abortRef.current = controller
+
+    const diagnosticTask = readStartupDiagnostics(controller.signal).then(value => {
       if (version === generation.current) {
         setFailures(value)
         setDiagnosticError(false)
       }
-    }, () => {
+    }, cause => {
+      if (cause instanceof Error && cause.name === 'AbortError') return
       if (version === generation.current) setDiagnosticError(true)
     })
 
@@ -382,13 +535,13 @@ function PreStartupDiagnosticsView({ zh, active }: { zh: boolean; active: boolea
         : {}
 
     try {
-      let page = await readConnectorLogs(query)
-      if (version !== generation.current) return
+      let page = await readConnectorLogs(query, controller.signal)
+      if (controller.signal.aborted || version !== generation.current) return
       const reset = initialized.current && (page.newestId === null || (previous.length > 0 && page.newestId < previous.at(-1)!.id))
       if (reset && page.newestId !== null) {
-        page = await readConnectorLogs()
+        page = await readConnectorLogs(undefined, controller.signal)
       }
-      if (version !== generation.current) return
+      if (controller.signal.aborted || version !== generation.current) return
       const element = viewport.current
       if (mode === 'older' && element && !reset) {
         scroll.current = { height: element.scrollHeight, top: element.scrollTop }
@@ -405,18 +558,20 @@ function PreStartupDiagnosticsView({ zh, active }: { zh: boolean; active: boolea
         .slice(-MAX_UI_ENTRIES)
       current.current = next
       initialized.current = true
-      setEntries(next)
+      if (page.entries.length > 0 || next.length !== previous.length || reset || mode === 'older') {
+        setEntries(next)
+      }
       setOlder(page.oldestId !== null && next.length > 0 && next[0]!.id > page.oldestId)
       setError(null)
-    } catch {
-      if (version === generation.current) {
+    } catch (cause) {
+      if (!(cause instanceof Error && cause.name === 'AbortError') && version === generation.current) {
         setError(zh ? 'Connector 日志读取失败，请重试。' : 'Unable to read Connector logs. Try again.')
       }
     } finally {
       await diagnosticTask
       if (version === generation.current) {
-        loading.current = false
-        setBusy(false)
+        inFlight.current = false
+        setManualBusy(false)
       }
     }
   }, [zh])
@@ -432,12 +587,16 @@ function PreStartupDiagnosticsView({ zh, active }: { zh: boolean; active: boolea
   }, [entries])
 
   useEffect(() => {
-    generation.current += 1
-    loading.current = false
-    if (active) {
-      void refresh('latest')
+    if (!active) {
+      abortRef.current?.abort()
+      return
     }
-    return () => { generation.current += 1 }
+    inFlight.current = false
+    void refresh('latest')
+    return () => {
+      generation.current += 1
+      abortRef.current?.abort()
+    }
   }, [refresh, active])
 
   useEffect(() => {
@@ -463,13 +622,16 @@ function PreStartupDiagnosticsView({ zh, active }: { zh: boolean; active: boolea
           <p>{t('当前启动失败与本地进程引导输出 · 独立于统一运行日志', 'Current startup failures and local bootstrap output · Separate from unified runtime logs')}</p>
         </div>
         <div className="aaBridgeActions">
-          {entries.length > 0 && (
-            <CopyActionButton text={copyTerminalText} label={t('复制输出', 'Copy')} copiedLabel={t('已复制', 'Copied')} />
-          )}
+          <CopyActionButton
+            text={copyTerminalText}
+            disabled={entries.length === 0}
+            label={t('复制输出', 'Copy')}
+            copiedLabel={t('已复制', 'Copied')}
+          />
           <Button size="sm" variant="ghost" onClick={() => setPaused(value => !value)}>
             {paused ? t('继续刷新', 'Resume updates') : t('暂停刷新', 'Pause updates')}
           </Button>
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => void refresh('latest')}>
+          <Button size="sm" variant="outline" disabled={manualBusy} onClick={() => void refresh('manual')}>
             {t('刷新', 'Refresh')}
           </Button>
         </div>
@@ -484,30 +646,32 @@ function PreStartupDiagnosticsView({ zh, active }: { zh: boolean; active: boolea
       {failures.length > 0 && (
         <div className="aaBridgeStartupSection" aria-label={t('当前启动失败', 'Current startup failures')}>
           <h4>{t('当前启动失败', 'Current startup failures')}</h4>
-          <ul className="aaBridgeStartupFailures">
-            {failures.map(failure => (
-              <li key={`${failure.source}:${failure.time}`} className="aaBridgeLogEntry" data-outcome="failure">
-                <details>
-                  <summary className="aaBridgeLogSummary">
-                    <time dateTime={failure.time}>{formatTime(failure.time, zh)}</time>
-                    <span className="aaBridgeLogSourceBadge">{failure.source === 'plugin' ? t('插件', 'Plugin') : 'Bridge'}</span>
-                    <span className="aaBridgeLogLevelBadge" data-level="error">ERROR</span>
-                    <code>{failure.event}</code>
-                    <span className="aaBridgeLogOutcome">{t('失败', 'Failed')}</span>
-                  </summary>
-                  <div className="aaBridgeLogDetail">
-                    <p>{translateDiagnostic(failure.message, zh)}</p>
-                    <pre>{failure.details}</pre>
-                  </div>
-                </details>
-              </li>
-            ))}
-          </ul>
+          <div className="aaBridgeLogBox">
+            <ul className="aaBridgeStartupFailures">
+              {failures.map(failure => (
+                <li key={`${failure.source}:${failure.time}`} className="aaBridgeLogEntry" data-outcome="failure">
+                  <details>
+                    <summary className="aaBridgeLogSummary">
+                      <time dateTime={failure.time}>{formatTime(failure.time, zh)}</time>
+                      <span className="aaBridgeLogSourceBadge">{failure.source === 'plugin' ? t('插件', 'Plugin') : 'Bridge'}</span>
+                      <span className="aaBridgeLogLevelBadge" data-level="error">ERROR</span>
+                      <code>{failure.event}</code>
+                      <span className="aaBridgeLogOutcome">{t('失败', 'Failed')}</span>
+                    </summary>
+                    <div className="aaBridgeLogDetail">
+                      <p>{translateDiagnostic(failure.message, zh)}</p>
+                      <pre>{failure.details}</pre>
+                    </div>
+                  </details>
+                </li>
+              ))}
+            </ul>
+          </div>
         </div>
       )}
 
       <p className="aaBridgeLogStatus" role="status">
-        {busy
+        {manualBusy
           ? t('正在读取…', 'Loading…')
           : `${paused ? t('已暂停刷新', 'Updates paused') : t('每 2 秒刷新', 'Updates every 2 seconds')} · ${t(`已显示 ${entries.length} 行`, `Showing ${entries.length} lines`)}`}
       </p>
@@ -526,11 +690,11 @@ function PreStartupDiagnosticsView({ zh, active }: { zh: boolean; active: boolea
         }}
       >
         {older && (
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void refresh('older')}>
+          <Button size="sm" variant="ghost" disabled={manualBusy} onClick={() => void refresh('older')}>
             {t('加载更早的 200 行', 'Load 200 earlier lines')}
           </Button>
         )}
-        {!entries.length && !busy && (
+        {!entries.length && !manualBusy && (
           <p className="aaBridgeLogEmpty">{t('暂无启动前诊断输出。Connector 进程拉起与错误输出会显示在这里。', 'No pre-startup diagnostic output yet. Connector launch and stderr output will appear here.')}</p>
         )}
         {entries.map(entry => (

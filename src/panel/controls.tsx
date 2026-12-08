@@ -100,16 +100,19 @@ export function CopyActionButton({
   text,
   label,
   copiedLabel,
+  disabled,
 }: {
   text: string
   label: string
   copiedLabel: string
+  disabled?: boolean
 }) {
   const { copied, onCopy } = useClipboardCopy(text)
   return (
     <Button
       variant="outline"
       size="sm"
+      disabled={Boolean(disabled)}
       icon={copied ? <IconCheckOutlineRegular size={13} /> : <IconCopyOutlineRegular size={13} />}
       onClick={onCopy}
     >
