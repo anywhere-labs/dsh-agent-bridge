@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -14,7 +14,7 @@ import { execFile as execFileCallback } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { promisify } from 'node:util'
 import { readRecords } from '../../src/endpoint.js'
-import { launchInfoPath, launcherPath } from '../../src/paths.js'
+import { endpointsDirectory, launchInfoPath, launcherPath, routerAuthDirectory } from '../../src/paths.js'
 import { stdioScript } from '../fixtures/client.js'
 import { startHost } from '../fixtures/host.js'
 
@@ -66,7 +66,13 @@ test('the launcher stays when DSH stops and leaves when only the plugin unloads'
     await unloading.unload()
     assert.equal(existsSync(launcherPath(unloading.acpHome)), false, 'a disabled or uninstalled plugin leaves no launcher behind')
     assert.equal(existsSync(launchInfoPath(unloading.acpHome)), false, 'nor its launch description')
-    assert.equal(existsSync(unloading.acpHome), false, 'nor the empty directories it made')
+    assert.equal(existsSync(dirname(launcherPath(unloading.acpHome))), false, 'nor the empty launcher directory it made')
+    assert.equal(existsSync(endpointsDirectory(unloading.acpHome)), false, 'nor the empty endpoints directory')
+    assert.equal(existsSync(routerAuthDirectory(unloading.acpHome)), false, 'nor the empty router directory')
+    if (existsSync(unloading.acpHome)) {
+      const remaining = (await readdir(unloading.acpHome)).filter(entry => entry !== 'logs')
+      assert.deepEqual(remaining, [], 'no empty plugin directories remain outside persisted logs')
+    }
   } finally {
     await unloading.close()
   }
