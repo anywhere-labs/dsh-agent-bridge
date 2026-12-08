@@ -34,7 +34,7 @@ import {
 } from '../management-contract.js'
 
 type Action = 'check' | 'save' | 'saveRouter' | 'repair' | 'preference' | 'application' | 'detectApplications' | 'removeApplication'
-type BridgeTab = 'connections' | 'autostart' | 'settings' | 'logs' | 'orches'
+type BridgeTab = 'connections' | 'autostart' | 'settings' | 'orches' | 'logs'
 export type PanelFrame = 'section' | 'page' | 'view'
 
 const applicationIcons = { next: nextIcon, beta: betaIcon, official: officialIcon, other: undefined }
@@ -425,8 +425,8 @@ function PanelContent({ frame, placement }: {
     tabItem('connections', t('tabs.connections')),
     tabItem('autostart', t('tabs.autostart')),
     tabItem('settings', t('tabs.settings')),
-    tabItem('logs', t('tabs.logs')),
     tabItem('orches', t('tabs.orches')),
+    tabItem('logs', t('tabs.logs')),
   ]
   const tab: BridgeTab = tabs.some(item => item.value === selectedTab) ? selectedTab : 'connections'
 
@@ -815,10 +815,6 @@ function PanelContent({ frame, placement }: {
           {connectorCtrl && <ConnectorResourcesGroup />}
         </div>
 
-        <div className="aaBridgeTabPanel" role="tabpanel" id={`${navId}-logs-panel`} aria-labelledby={`${navId}-logs`} hidden={tab !== 'logs'}>
-          <LogsSection active={tab === 'logs'} view={logView} onViewChange={setLogView} />
-        </div>
-
         <div className="aaBridgeTabPanel" role="tabpanel" id={`${navId}-orches-panel`} aria-labelledby={`${navId}-orches`} hidden={tab !== 'orches'}>
           <OrchesTab
             orches={state.orches}
@@ -828,6 +824,10 @@ function PanelContent({ frame, placement }: {
             disabled={busy.size > 0}
             onState={next => { setState(next) }}
           />
+        </div>
+
+        <div className="aaBridgeTabPanel" role="tabpanel" id={`${navId}-logs-panel`} aria-labelledby={`${navId}-logs`} hidden={tab !== 'logs'}>
+          <LogsSection active={tab === 'logs'} view={logView} onViewChange={setLogView} />
         </div>
       </div>
     </div>
