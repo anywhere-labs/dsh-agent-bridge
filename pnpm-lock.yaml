@@ -31,8 +31,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@anywhere-labs/aa-connector-v3':
-        specifier: file:./vendor/connector/anywhere-labs-aa-connector-v3-3.0.0-alpha.1.tgz
-        version: file:vendor/connector/anywhere-labs-aa-connector-v3-3.0.0-alpha.1.tgz(@anthropic-ai/sdk@1.17.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@opentelemetry/api@1.10.0)
+        specifier: file:./vendor/connector/anywhere-labs-aa-connector-v3-3.0.0-beta.1.tgz
+        version: file:vendor/connector/anywhere-labs-aa-connector-v3-3.0.0-beta.1.tgz(@anthropic-ai/sdk@1.17.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@opentelemetry/api@1.10.0)
       '@anywhere-labs/aap':
         specifier: file:./vendor/aap/anywhere-labs-aap-0.1.0.tgz
         version: file:vendor/aap/anywhere-labs-aap-0.1.0.tgz(meshcall@0.5.0(@opentelemetry/api@1.10.0))
@@ -390,9 +390,9 @@ packages:
       zod:
         optional: true
 
-  '@anywhere-labs/aa-connector-v3@file:vendor/connector/anywhere-labs-aa-connector-v3-3.0.0-alpha.1.tgz':
-    resolution: {integrity: sha512-6+1aS04KEvj6ldw6GEAt1C7ndm0SHEMYosnTi752k8HMWUF2s04TAajjqt3Q5s+R1N118HYrx0W9chhJbk+dXA==, tarball: file:vendor/connector/anywhere-labs-aa-connector-v3-3.0.0-alpha.1.tgz}
-    version: 3.0.0-alpha.1
+  '@anywhere-labs/aa-connector-v3@file:vendor/connector/anywhere-labs-aa-connector-v3-3.0.0-beta.1.tgz':
+    resolution: {integrity: sha512-qpdos9xyh8bfpKi+rgnwRvDXbohG5UE4WQxXrxnhgsQf3gTDIuAsD8k5Gy6pKjqhG3C+cE3HcK4G/hSCL7kbrw==, tarball: file:vendor/connector/anywhere-labs-aa-connector-v3-3.0.0-beta.1.tgz}
+    version: 3.0.0-beta.1
 
   '@anywhere-labs/aap@file:vendor/aap/anywhere-labs-aap-0.1.0.tgz':
     resolution: {integrity: sha512-RSwQeLxn0M3tDDxeUb5ceEX9hbLsX7vxoiTtP3aihpwNeNMWOR4u7DuyWwdUAbTTYqqRM51/Y4eUr/GYOUJCkQ==, tarball: file:vendor/aap/anywhere-labs-aap-0.1.0.tgz}
@@ -2959,7 +2959,7 @@ snapshots:
     optionalDependencies:
       zod: 4.6.7
 
-  '@anywhere-labs/aa-connector-v3@file:vendor/connector/anywhere-labs-aa-connector-v3-3.0.0-alpha.1.tgz(@anthropic-ai/sdk@1.17.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@opentelemetry/api@1.10.0)':
+  '@anywhere-labs/aa-connector-v3@file:vendor/connector/anywhere-labs-aa-connector-v3-3.0.0-beta.1.tgz(@anthropic-ai/sdk@1.17.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@opentelemetry/api@1.10.0)':
     dependencies:
       '@anthropic-ai/claude-agent-sdk': 0.3.336(@anthropic-ai/sdk@1.17.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(zod@4.6.7)
       '@xterm/addon-serialize': 0.14.0

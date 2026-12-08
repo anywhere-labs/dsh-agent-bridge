@@ -47,6 +47,19 @@ export const DEFAULT_ROUTER_SETTINGS: RouterSettings = { port: 0 }
 export interface ConnectorSettings {
   enabled: boolean
   serverUrl: string
+  autoUpdate?: boolean
+}
+export interface ConnectorUpdateState {
+  readonly autoUpdate: boolean
+  readonly source: 'bundled' | 'cached'
+  readonly version: string
+  readonly commit: string
+  readonly bundledVersion: string
+  readonly bundledCommit: string
+  readonly checking: boolean
+  readonly lastCheckedAt?: string
+  readonly lastResult?: 'up-to-date' | 'updated' | 'incompatible' | 'error'
+  readonly lastMessage?: string
 }
 export const DEFAULT_CONNECTOR_SETTINGS: ConnectorSettings = { enabled: true, serverUrl: '' }
 export type ConnectorOwnership = 'disabled' | 'starting' | 'managed' | 'delegated' | 'conflict' | 'error'
@@ -100,6 +113,7 @@ export interface ConnectorManagementState {
   pendingLogin?: ConnectorPendingLogin
   pairings: ConnectorPairingSummary[]
   lastError?: string
+  update?: ConnectorUpdateState
 }
 export interface StartupSettings {
   enabled: boolean

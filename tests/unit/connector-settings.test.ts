@@ -18,8 +18,9 @@ test('connector-settings defaults when missing and persists normalized values wi
     const saved = await writeConnectorSettings(dir, {
       enabled: false,
       serverUrl: ' https://aa.example.com/ ',
+      autoUpdate: false,
     })
-    assert.deepEqual(saved, { enabled: false, serverUrl: 'https://aa.example.com' })
+    assert.deepEqual(saved, { enabled: false, serverUrl: 'https://aa.example.com', autoUpdate: false })
     assert.deepEqual(await readConnectorSettings(dir), saved)
 
     if (process.platform !== 'win32') {
@@ -36,6 +37,7 @@ test('connector-settings defaults when missing and persists normalized values wi
 test('connector-settings rejects malformed payloads and invalid server URLs', async () => {
   assert.throws(() => parseConnectorSettings(null), /Invalid connector settings/u)
   assert.throws(() => parseConnectorSettings({ enabled: 'yes', serverUrl: '' }), /enabled must be a boolean/u)
+  assert.throws(() => parseConnectorSettings({ enabled: true, serverUrl: '', autoUpdate: 'no' }), /autoUpdate must be a boolean/u)
   assert.throws(() => parseConnectorSettings({ enabled: true, serverUrl: 'ftp://example.com' }), /http:\/\/ or https:\/\//u)
   assert.throws(() => parseConnectorSettings({ enabled: true, serverUrl: 'not a url' }), /valid http:\/\/ or https:\/\//u)
 

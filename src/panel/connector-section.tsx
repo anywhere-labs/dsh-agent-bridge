@@ -600,8 +600,9 @@ export function ConnectorSettingsRows({ ctrl, language }: { ctrl: ConnectorContr
   const zh = language.startsWith('zh')
   const t = (chinese: string, english: string) => zh ? chinese : english
   const [detailsOpen, setDetailsOpen] = useState(false)
-  const { connector, busy } = ctrl
+  const { connector, busy, busyAction } = ctrl
   const status = connector.status
+  const update = connector.update
   const summary = status
     ? `v${status.connectorVersion} · PID ${status.pid}`
     : (connector.settings.enabled ? t('自动启动已开启', 'Auto-start on') : t('已关闭', 'Disabled'))
@@ -621,6 +622,39 @@ export function ConnectorSettingsRows({ ctrl, language }: { ctrl: ConnectorContr
         />
       )}
 
+      {connector.ownership !== 'delegated' && update && (
+        <>
+          <ToggleRow
+            label={t('自动更新内置 Connector', 'Auto-update bundled Connector')}
+            description={t(
+              '在兼容当前插件协议的前提下，自动拉取 Agents Anywhere 最新 Connector 修复，无需升级整个插件。',
+              'Automatically fetches compatible Connector updates from Agents Anywhere without upgrading the whole plugin.',
+            )}
+            checked={update.autoUpdate}
+            disabled={busy}
+            onChange={enabled => { void ctrl.runAction('autoUpdate', { action: 'connectorAutoUpdate', enabled }) }}
+          />
+          <ControlRow
+            label={t('内置 Connector 版本', 'Bundled Connector version')}
+            badge={update.source === 'cached' ? t('热更新', 'Hot-updated') : t('内置', 'Bundled')}
+            description={
+              update.lastMessage
+                ? `${update.version}${update.commit ? ` (${update.commit.slice(0, 8)})` : ''} · ${update.lastMessage}`
+                : `${update.version}${update.commit ? ` (${update.commit.slice(0, 8)})` : ''}`
+            }
+          >
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy || update.checking}
+              onClick={() => { void ctrl.runAction('checkUpdate', { action: 'connectorCheckUpdate' }) }}
+            >
+              {busyAction === 'checkUpdate' || update.checking ? t('检查中…', 'Checking…') : t('检查更新', 'Check for updates')}
+            </Button>
+          </ControlRow>
+        </>
+      )}
+
       <DisclosureRow
         title={t('Connector 运行信息', 'Connector runtime')}
         icon={<IconChevronDownOutlineRegular />}
@@ -633,6 +667,12 @@ export function ConnectorSettingsRows({ ctrl, language }: { ctrl: ConnectorContr
       >
         <div className="aaBridgeDisclosureBody">
           <dl className={detail.facts}>
+            {update && (
+              <div>
+                <dt>{t('Connector 来源', 'Connector source')}</dt>
+                <dd><code>{`${update.source === 'cached' ? t('热更新缓存', 'Hot-updated cache') : t('插件内置', 'Bundled')} · ${update.version}${update.commit ? ` (${update.commit.slice(0, 8)})` : ''}`}</code></dd>
+              </div>
+            )}
             {status?.deviceId && <div><dt>{t('设备 ID', 'Device ID')}</dt><dd><code>{status.deviceId}</code></dd></div>}
             {status?.serverUrl && <div><dt>{t('服务地址', 'Server URL')}</dt><dd><code>{status.serverUrl}</code></dd></div>}
             {status && <div><dt>{t('运行进程', 'Process')}</dt><dd><code>{`PID ${status.pid} · v${status.connectorVersion}`}</code></dd></div>}
