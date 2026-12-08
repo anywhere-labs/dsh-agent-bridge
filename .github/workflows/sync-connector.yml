@@ -72,17 +72,6 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Checkout Agents-Anywhere connector-v3
-        if: steps.upstream.outputs.changed == 'true'
-        uses: actions/checkout@v4
-        with:
-          repository: anywhere-labs/Agents-Anywhere
-          ref: ${{ steps.upstream.outputs.ref }}
-          path: _upstream/Agents-Anywhere
-          sparse-checkout: |
-            connector-v3
-            vendor/aap
-
       - uses: pnpm/action-setup@v4
         if: steps.upstream.outputs.changed == 'true'
 
@@ -96,12 +85,21 @@ jobs:
         if: steps.upstream.outputs.changed == 'true'
         env:
           AA_CONNECTOR_COMMIT: ${{ steps.upstream.outputs.commit }}
+          UPSTREAM_REF: ${{ steps.upstream.outputs.ref }}
         run: |
           corepack enable
-          (cd _upstream/Agents-Anywhere/connector-v3 && (corepack yarn install --immutable || corepack yarn install) && corepack yarn build)
+          UPSTREAM_DIR="${RUNNER_TEMP}/upstream/Agents-Anywhere"
+          rm -rf "${RUNNER_TEMP}/upstream"
+          git init "$UPSTREAM_DIR"
+          git -C "$UPSTREAM_DIR" remote add origin https://github.com/anywhere-labs/Agents-Anywhere.git
+          git -C "$UPSTREAM_DIR" sparse-checkout init --cone
+          git -C "$UPSTREAM_DIR" sparse-checkout set connector-v3 vendor/aap
+          git -C "$UPSTREAM_DIR" fetch --depth=1 origin "$UPSTREAM_REF"
+          git -C "$UPSTREAM_DIR" checkout FETCH_HEAD
+          (cd "$UPSTREAM_DIR/connector-v3" && (corepack yarn install --immutable || corepack yarn install) && corepack yarn build)
           pnpm install --frozen-lockfile
-          AA_CONNECTOR_SRC="$PWD/_upstream/Agents-Anywhere/connector-v3" node scripts/vendor-connector.mjs --update-package
-          rm -rf _upstream
+          AA_CONNECTOR_SRC="$UPSTREAM_DIR/connector-v3" node scripts/vendor-connector.mjs --update-package
+          rm -rf "${RUNNER_TEMP}/upstream"
           pnpm install --no-frozen-lockfile
           pnpm run check
 
@@ -118,6 +116,7 @@ jobs:
           VERSION=$(node -e "console.log(JSON.parse(require('fs').readFileSync('vendor/connector/provenance.json','utf8')).version)")
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin chore/sync-connector || true
           git checkout -B chore/sync-connector
           git add vendor/connector src/connector-bundled-meta.ts package.json pnpm-lock.yaml
           git commit -m "chore(connector): sync @anywhere-labs/aa-connector-v3 ${VERSION} (${UPSTREAM_COMMIT:0:8})"
