@@ -17,7 +17,7 @@ import { createInterface } from 'node:readline'
 import type { Readable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { LogContext, LogLevel, RpcLogger } from 'meshcall'
-import { AapAcpConnection, createStdioAcpStream } from './aap-acp/connection.js'
+import { AapAcpConnection, createStdioAcpStream } from './aap-acp/index.js'
 import { applicationId, applications, applicationLaunch, applicationSupportsBackground, runningApplications, selectApplication, type Application } from './applications.js'
 import { desktopLaunch, isEndpointReachable, startDesktop, waitForDsh, waitWhileRunning, type DesktopLaunch, type StartedDesktop } from './autostart.js'
 import {

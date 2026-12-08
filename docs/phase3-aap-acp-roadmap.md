@@ -14,25 +14,25 @@
 
 ---
 
-## 二、插件内“组件化”物理边界规范
+## 二、插件内“组件化”物理边界规范（已在 v1.1 落地）
 
 在插件内严格守住以下物理边界，即可获得拆包约 90% 的架构收益，并保留后续零成本外迁的退路：
 
 - **严格零 DSH 依赖**：
-  `src/aap-acp/`（当前共 1,706 行：`connection.ts` 354 行、`convert.ts` 633 行、`session.ts` 719 行）只允许依赖：
+  `src/aap-acp/`（当前包含 `index.ts`、`connection.ts`、`convert.ts`、`session.ts`、`title.ts`）只允许依赖：
   - `@anywhere-labs/aap`
   - `@agentclientprotocol/sdk`
   - `src/shared/`（Phase 2A 的语义规则表与 Phase 2B 的纯函数 Codec）
   - 纯 `Log` 接口（`src/host/log.ts`）
   - Node.js 内置模块
-  
-  **禁止引入任何 `@deepseek-ai/*` 模块**。
 
-- **切断对 `src/acp/` 的唯一耦合**：
-  目前 `src/aap-acp/connection.ts` 是整个 `src/aap-acp/` 目录中唯一依赖 `src/acp/` 的位置（仅引用了 15 行的 `src/acp/title.ts` 中的 `SET_SESSION_TITLE` 与 `parseSessionTitle`）。后续将其迁入 `src/shared/` 或 `src/aap-acp/` 内部，实现与 `src/acp/` 零耦合。
+  **禁止引入任何 `@deepseek-ai/*` 模块**（已纳入 [aap-acp-connection.test.ts](../tests/unit/aap-acp-connection.test.ts) 边界测试守卫）。
 
-- **收口单一导出入口**：
-  新增 `src/aap-acp/index.ts` 作为统一门面，对外只暴露 `AapAcpConnection`、`createStdioAcpStream`、`AapAcpSession` 及必要转换函数；外部模块（如 `src/stdio.ts`）统一从该入口导入，不直接深挖内部实现文件。
+- **已切断对 `src/acp/` 的唯一耦合**：
+  `src/aap-acp/title.ts` 已独立承载 `SET_SESSION_TITLE` 与 `parseSessionTitle`，`src/acp/title.ts` 改为反向 re-export，实现 `src/aap-acp/` 与 `src/acp/` 零耦合。
+
+- **已收口单一导出入口**：
+  已新增 [src/aap-acp/index.ts](../src/aap-acp/index.ts) 作为统一门面，对外暴露 `AapAcpConnection`、`createStdioAcpStream`、`AapAcpSession`、`SET_SESSION_TITLE`、`parseSessionTitle` 及纯转换函数；`src/stdio.ts` 仅从 `./aap-acp/index.js` 导入，并由单元测试校验不跨越内部文件。
 
 ---
 

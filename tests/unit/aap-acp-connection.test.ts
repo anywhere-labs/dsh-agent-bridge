@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
   client as acpClient, methods, type AnyMessage, type CreateElicitationRequest,
@@ -14,8 +15,7 @@ import {
   AapClient, AapError, AapSessionEngine, cap, dispatchStream, dispatchUnary,
   type AapHandler, type AgentDescriptor, type ContentPart, type Selection, type Session,
 } from '@anywhere-labs/aap'
-import { AapAcpConnection } from '../../src/aap-acp/connection.js'
-import { SET_SESSION_TITLE } from '../../src/acp/title.js'
+import { AapAcpConnection, SET_SESSION_TITLE } from '../../src/aap-acp/index.js'
 
 function memoryStreamPair(): { clientStream: Stream; serverStream: Stream } {
   const c2s = new TransformStream<AnyMessage, AnyMessage>()
@@ -619,4 +619,19 @@ test('AapAcpConnection translates sessions, streaming chunks, tools, config, pla
     await rm(workspace, { recursive: true, force: true })
     await rm(otherDir, { recursive: true, force: true })
   }
+})
+
+test('aap-acp keeps zero DSH/acp dependencies and stdio imports only from aap-acp/index.js', () => {
+  const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
+  const aapAcpDir = resolve(packageRoot, 'src', 'aap-acp')
+  for (const name of readdirSync(aapAcpDir)) {
+    if (!name.endsWith('.ts')) continue
+    const source = readFileSync(resolve(aapAcpDir, name), 'utf8')
+    assert.doesNotMatch(source, /@deepseek-ai\//u, `src/aap-acp/${name} must not depend on @deepseek-ai/*`)
+    assert.doesNotMatch(source, /from ['"]\.\.\/acp\//u, `src/aap-acp/${name} must not import ../acp/`)
+  }
+
+  const stdioSource = readFileSync(resolve(packageRoot, 'src', 'stdio.ts'), 'utf8')
+  const aapAcpImports = [...stdioSource.matchAll(/from ['"]\.\/aap-acp\/([^'"]+)['"]/gu)].map(m => m[1])
+  assert.deepEqual(aapAcpImports, ['index.js'])
 })
