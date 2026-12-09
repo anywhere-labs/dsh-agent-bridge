@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Agent 接入",
-    "description": "通过标准 Agent 协议（ACP 与原生 AAP v0.1）将应用、脚本和自动化工具接入 DSH，共用会话、模型与工具。通过本机 MeshCall Router 与 stdio 启动脚本提供连接。",
+    "description": "内置 Agents Anywhere Connector，支持手机与 Web 端到端加密远程操控 DSH 与本机其他 Agent；同时支持通过 ACP 与 AAP 将本地应用、脚本和自动化工具接入 DSH，共用会话、模型与工具。",
     "detail": "docs/DETAIL.zh.md"
   }
 }

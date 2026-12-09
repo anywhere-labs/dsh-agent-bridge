@@ -1,1 +1,1 @@
-![External apps connect to DSH through ACP and AAP v0.1 to share sessions, models and tools, with automatic startup.](preview.svg)
+![Control DSH and local agents remotely via the built-in Connector, and bridge local apps to DSH over ACP and AAP.](preview.svg)

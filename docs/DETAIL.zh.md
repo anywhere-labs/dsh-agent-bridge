@@ -1,1 +1,1 @@
-![外部应用通过 ACP 与 AAP v0.1 连接 DSH，共用会话、模型与工具；支持自动启动。](preview.zh.svg)
+![通过内置 Connector 端到端加密远程操控 DSH 与本机 Agent，并通过 ACP 与 AAP 将本地应用接入 DSH。](preview.zh.svg)
