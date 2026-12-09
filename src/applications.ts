@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { mkdir, readdir, readFile, realpath, rm } from 'node:fs/promises'
+import { mkdir, open, readdir, readFile, realpath, rm, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, join, win32 } from 'node:path'
 import { appBundle, desktopLaunch, runPowerShell, runTasklist, type DesktopLaunch, type RunPowerShell, type RunTasklist } from './autostart.js'
 import { bundledCli, checkProfile, exists } from './cli-launch.js'
@@ -84,7 +84,66 @@ export function supportsBackgroundVersion(kind: Application['kind'], version: st
 }
 /** Whether the registered application supports native `--next-background`, re-evaluating known SemVer strings. */
 export function applicationSupportsBackground(app: Pick<Application, 'kind' | 'version' | 'background'>): boolean {
-  return supportsBackgroundVersion(app.kind, app.version) ?? app.background
+  const byVersion = supportsBackgroundVersion(app.kind, app.version)
+  if (byVersion !== undefined) return byVersion
+  if ((app.kind === 'next' || app.kind === 'beta') && app.version.trim() === '') return false
+  return app.background
+}
+function asPlainObject(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+}
+async function readExact(handle: FileHandle, length: number, position: number): Promise<Buffer | undefined> {
+  const buffer = Buffer.allocUnsafe(length)
+  let total = 0
+  while (total < length) {
+    const { bytesRead } = await handle.read(buffer, total, length - total, position + total)
+    if (bytesRead === 0) return undefined
+    total += bytesRead
+  }
+  return buffer
+}
+/** Read top-level `package.json` directly from an Electron ASAR binary archive (Chromium Pickle header). */
+export async function readAsarPackageJson(asarPath: string): Promise<Record<string, unknown> | undefined> {
+  let handle: FileHandle | undefined
+  try {
+    handle = await open(asarPath, 'r')
+    const preamble = await readExact(handle, 16, 0)
+    if (!preamble) return undefined
+    const headerSize = preamble.readUInt32LE(4)
+    const jsonLength = preamble.readUInt32LE(12)
+    if (headerSize <= 8 || headerSize > 64 * 1024 * 1024 || jsonLength <= 0 || jsonLength > headerSize - 8) return undefined
+    const headerBuffer = await readExact(handle, jsonLength, 16)
+    if (!headerBuffer) return undefined
+    const header = asPlainObject(JSON.parse(headerBuffer.toString('utf8')))
+    const files = asPlainObject(header?.files)
+    const entry = asPlainObject(files?.['package.json'])
+    if (!entry || entry.unpacked) return undefined
+    if (typeof entry.size !== 'number' || !Number.isInteger(entry.size) || entry.size < 0 || entry.size > 4 * 1024 * 1024) return undefined
+    const offset = Number(entry.offset)
+    if (!Number.isSafeInteger(offset) || offset < 0) return undefined
+    const payload = await readExact(handle, entry.size, 8 + headerSize + offset)
+    if (!payload) return undefined
+    return asPlainObject(JSON.parse(payload.toString('utf8')))
+  } catch {
+    return undefined
+  } finally {
+    await handle?.close().catch(() => undefined)
+  }
+}
+/** Read packaged desktop `package.json`, falling back from Electron asar fs to direct binary ASAR parsing and unpacked `resources/app`. */
+export async function readPackagedMetadata(runtime: string): Promise<Record<string, unknown> | undefined> {
+  const resources = join(dirname(runtime), 'resources')
+  for (const candidate of [
+    () => readFile(join(resources, 'app.asar', 'package.json'), 'utf8').then(raw => asPlainObject(JSON.parse(raw))),
+    () => readAsarPackageJson(join(resources, 'app.asar')),
+    () => readFile(join(resources, 'app', 'package.json'), 'utf8').then(raw => asPlainObject(JSON.parse(raw))),
+  ]) {
+    try {
+      const pkg = await candidate()
+      if (pkg) return pkg
+    } catch { /* Try next metadata source. */ }
+  }
+  return undefined
 }
 export function applicationId(runtime: string, home: string, profile: string): string {
   return createHash('sha256').update(JSON.stringify([runtime, home, profile])).digest('hex').slice(0, 24)
@@ -101,7 +160,7 @@ export async function identifyApplication(launcher: LauncherTarget, profileDirec
   const dshHome = await realpath(launcher.dshHome).catch(() => launcher.dshHome!)
   profileDirectory = await realpath(profileDirectory).catch(() => profileDirectory)
   const bundle = appBundle(runtime)
-  let bundleId = '', version = '', name = bundle ? basename(bundle, '.app') : basename(runtime)
+  let bundleId = '', version = '', name = bundle ? basename(bundle, '.app') : basename(runtime).replace(/\.exe$/iu, '')
   if (process.platform === 'darwin' && bundle) {
     const { stdout } = await exec('/usr/bin/plutil', ['-convert', 'json', '-o', '-', join(bundle, 'Contents', 'Info.plist')])
     const info = JSON.parse(stdout)
@@ -109,12 +168,13 @@ export async function identifyApplication(launcher: LauncherTarget, profileDirec
     version = String(info.CFBundleShortVersionString ?? '')
     name = String(info.CFBundleDisplayName ?? info.CFBundleName ?? name)
   } else {
-    try {
-      const pkg = JSON.parse(await readFile(join(dirname(runtime), 'resources', 'app.asar', 'package.json'), 'utf8'))
-      bundleId = String(pkg.build?.appId ?? pkg.name ?? '')
+    const pkg = await readPackagedMetadata(runtime)
+    if (pkg) {
+      const build = asPlainObject(pkg.build)
+      bundleId = String(build?.appId ?? pkg.name ?? '')
       version = String(pkg.version ?? '')
-      name = String(pkg.build?.productName ?? name)
-    } catch { /* Older packages retain the executable identity. */ }
+      name = String(build?.productName ?? name)
+    }
   }
   const kind = applicationKind(bundleId || name)
   return { id: applicationId(runtime, dshHome, profileDirectory), kind, bundleId, name, version, bridgeVersion,
@@ -291,18 +351,17 @@ export function applicationLaunch(app: Application, platform = process.platform,
   if (!launch) return undefined
   const bridgePort = envBridgePort(env)
   const background = applicationSupportsBackground(app)
-  const hiddenStart = platform === 'win32' && !background
-    ? app.kind === 'next'
-      ? { dshHome: app.dshHome, homeEnvVar: 'DSH_DESKTOP_NEXT_HOME' }
-      : app.kind === 'beta'
-        ? { dshHome: app.dshHome, homeEnvVar: 'DSH_DESKTOP_NEXT_HOME', defaultHomeDir: '.dsh-beta' }
-        : { dshHome: app.dshHome }
+  const isNextFamily = app.kind === 'next' || app.kind === 'beta'
+  const hiddenStart = platform === 'win32' && !background && !isNextFamily
+    ? { dshHome: app.dshHome }
     : undefined
+  const inspectorHiddenStart = !background && (platform === 'darwin' || (platform === 'win32' && isNextFamily))
   return {
     ...launch,
     name: app.name,
     environment: {
       DSH_HOME: app.dshHome,
+      ...(isNextFamily ? { DSH_DESKTOP_NEXT_HOME: app.dshHome } : {}),
       ...(bridgePort !== undefined ? { DSH_AGENT_BRIDGE_PORT: String(bridgePort) } : {}),
     },
     args: platform === 'darwin'
@@ -310,14 +369,15 @@ export function applicationLaunch(app: Application, platform = process.platform,
           ...(background ? ['-n'] : []),
           '-g', appBundle(app.launcher.runtime)!,
           '--env', `DSH_HOME=${app.dshHome}`,
+          ...(isNextFamily ? ['--env', `DSH_DESKTOP_NEXT_HOME=${app.dshHome}`] : []),
           ...(bridgePort !== undefined ? ['--env', `DSH_AGENT_BRIDGE_PORT=${bridgePort}`] : []),
           ...(background ? ['--args', '--next-background'] : []),
         ]
       : background ? ['--next-background'] : [],
-    // Without a background start of its own the app shows a window; on Windows explorer starts it hidden instead,
-    // and on macOS we pass an ephemeral loopback --inspect port to swallow the first resizable window show().
+    // Without a background start of its own: official Desktop on Windows starts via explorer SW_HIDE,
+    // while macOS and pre-background Windows Next/Beta swallow their initial reveal over loopback --inspect.
     ...(hiddenStart ? { hiddenStart } : {}),
-    ...(platform === 'darwin' && !background ? { inspectorHiddenStart: true } : {}),
+    ...(inspectorHiddenStart ? { inspectorHiddenStart: true } : {}),
   }
 }
 /**

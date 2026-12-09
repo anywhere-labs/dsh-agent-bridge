@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { applicationId, applications, registerApplication, unregisterApplication, removeApplication, detectApplications, defaultApplication, selectApplication, orderedInstances, applicationLaunch, parseTasklistCsv, hasOtherWindowsProcess, runningApplications, supportsBackgroundVersion, applicationSupportsBackground, parseApplication, type Application } from '../../src/applications.js'
+import { applicationId, applications, registerApplication, unregisterApplication, removeApplication, detectApplications, defaultApplication, selectApplication, orderedInstances, applicationLaunch, parseTasklistCsv, hasOtherWindowsProcess, runningApplications, supportsBackgroundVersion, applicationSupportsBackground, parseApplication, readAsarPackageJson, readPackagedMetadata, type Application } from '../../src/applications.js'
 import { DEFAULT_STARTUP } from '../../src/management-contract.js'
 import { readStartup, writeStartup } from '../../src/startup-settings.js'
 import type { EndpointRecord } from '../../src/endpoint.js'
@@ -424,12 +424,15 @@ test('Next and Beta check SemVer for native --next-background support and fall b
   assert.equal(supportsBackgroundVersion('next', '1'), undefined)
   assert.equal(supportsBackgroundVersion('beta', ''), undefined)
   assert.equal(applicationSupportsBackground({ kind: 'next', version: '1', background: true }), true)
+  assert.equal(applicationSupportsBackground({ kind: 'next', version: '', background: true }), false)
+  assert.equal(applicationSupportsBackground({ kind: 'beta', version: '', background: true }), false)
   assert.equal(applicationSupportsBackground({ kind: 'next', version: '2.0.24-next', background: true }), false)
 
   // Stale registration from older bridge with background: true is normalized on read.
   const staleNext: Application = { ...next, version: '2.0.24-next', background: true }
   const staleBeta: Application = { ...beta, version: '2.0.24-beta.1', background: true }
   assert.equal(parseApplication(staleNext)?.background, false)
+  assert.equal(parseApplication({ ...next, version: '', background: true })?.background, false)
   assert.equal(parseApplication(staleBeta)?.background, false)
 
   const home = await mkdtemp(join(tmpdir(), 'acp-stale-next-'))
@@ -452,26 +455,38 @@ test('Next and Beta check SemVer for native --next-background support and fall b
     assert.equal(loaded[0]?.background, false)
   } finally { await rm(home, { recursive: true, force: true }) }
 
-  // Older Next (2.0.24-next) and Beta (2.0.24-beta.1) fall back to official hidden start mechanisms.
+  // Older Next (2.0.24-next) and Beta (2.0.24-beta.1) fall back to inspector hidden-start on both macOS and Windows.
   const darwinOldNext = applicationLaunch(staleNext, 'darwin')!
   assert.ok(!darwinOldNext.args.includes('-n'))
   assert.ok(!darwinOldNext.args.includes('--next-background'))
+  assert.ok(darwinOldNext.args.includes(`DSH_DESKTOP_NEXT_HOME=${staleNext.dshHome}`))
+  assert.equal(darwinOldNext.environment?.DSH_DESKTOP_NEXT_HOME, staleNext.dshHome)
   assert.equal(darwinOldNext.inspectorHiddenStart, true)
 
   const darwinOldBeta = applicationLaunch(staleBeta, 'darwin')!
   assert.ok(!darwinOldBeta.args.includes('-n'))
   assert.ok(!darwinOldBeta.args.includes('--next-background'))
+  assert.ok(darwinOldBeta.args.includes(`DSH_DESKTOP_NEXT_HOME=${staleBeta.dshHome}`))
+  assert.equal(darwinOldBeta.environment?.DSH_DESKTOP_NEXT_HOME, staleBeta.dshHome)
   assert.equal(darwinOldBeta.inspectorHiddenStart, true)
 
   const winOldNext = applicationLaunch(staleNext, 'win32')!
   assert.deepEqual(winOldNext.args, [])
-  assert.deepEqual(winOldNext.hiddenStart, { dshHome: staleNext.dshHome, homeEnvVar: 'DSH_DESKTOP_NEXT_HOME' })
-  assert.equal(winOldNext.inspectorHiddenStart, undefined)
+  assert.equal(winOldNext.hiddenStart, undefined)
+  assert.equal(winOldNext.inspectorHiddenStart, true)
+  assert.equal(winOldNext.environment?.DSH_DESKTOP_NEXT_HOME, staleNext.dshHome)
 
   const winOldBeta = applicationLaunch(staleBeta, 'win32')!
   assert.deepEqual(winOldBeta.args, [])
-  assert.deepEqual(winOldBeta.hiddenStart, { dshHome: staleBeta.dshHome, homeEnvVar: 'DSH_DESKTOP_NEXT_HOME', defaultHomeDir: '.dsh-beta' })
-  assert.equal(winOldBeta.inspectorHiddenStart, undefined)
+  assert.equal(winOldBeta.hiddenStart, undefined)
+  assert.equal(winOldBeta.inspectorHiddenStart, true)
+  assert.equal(winOldBeta.environment?.DSH_DESKTOP_NEXT_HOME, staleBeta.dshHome)
+
+  // Official Desktop does not set DSH_DESKTOP_NEXT_HOME and keeps Explorer SW_HIDE on Windows.
+  const winOfficial = applicationLaunch(official, 'win32')!
+  assert.equal(winOfficial.environment?.DSH_DESKTOP_NEXT_HOME, undefined)
+  assert.deepEqual(winOfficial.hiddenStart, { dshHome: official.dshHome })
+  assert.equal(winOfficial.inspectorHiddenStart, undefined)
 
   // Newer Next (>= 2.0.24-next.1) and Beta (>= 2.0.24-beta.2) keep native --next-background.
   for (const newer of [
@@ -482,11 +497,58 @@ test('Next and Beta check SemVer for native --next-background support and fall b
     const darwinNew = applicationLaunch(newer, 'darwin')!
     assert.ok(darwinNew.args.includes('-n'))
     assert.ok(darwinNew.args.includes('--next-background'))
+    const nextHomeIdx = darwinNew.args.indexOf(`DSH_DESKTOP_NEXT_HOME=${newer.dshHome}`)
+    const argsIdx = darwinNew.args.indexOf('--args')
+    assert.ok(nextHomeIdx > 0 && argsIdx > nextHomeIdx)
+    assert.equal(darwinNew.environment?.DSH_DESKTOP_NEXT_HOME, newer.dshHome)
     assert.equal(darwinNew.inspectorHiddenStart, undefined)
 
     const winNew = applicationLaunch(newer, 'win32')!
     assert.deepEqual(winNew.args, ['--next-background'])
+    assert.equal(winNew.environment?.DSH_DESKTOP_NEXT_HOME, newer.dshHome)
     assert.equal(winNew.hiddenStart, undefined)
     assert.equal(winNew.inspectorHiddenStart, undefined)
   }
+})
+
+function buildMockAsar(pkgJson: Record<string, unknown>): Buffer {
+  const payload = Buffer.from(JSON.stringify(pkgJson), 'utf8')
+  const headerJson = Buffer.from(JSON.stringify({
+    files: { 'package.json': { size: payload.length, offset: '0' } },
+  }), 'utf8')
+  const paddedJsonLength = Math.ceil(headerJson.length / 4) * 4
+  const headerSize = 8 + paddedJsonLength
+  const header = Buffer.alloc(8 + headerSize)
+  header.writeUInt32LE(4, 0)
+  header.writeUInt32LE(headerSize, 4)
+  header.writeUInt32LE(4 + paddedJsonLength, 8)
+  header.writeUInt32LE(headerJson.length, 12)
+  headerJson.copy(header, 16)
+  return Buffer.concat([header, payload])
+}
+
+test('readPackagedMetadata parses binary app.asar archives in plain Node and falls back to unpacked app/package.json', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'acp-asar-meta-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+
+  const appDir = join(root, 'DSH NEXT')
+  const resources = join(appDir, 'resources')
+  const runtime = join(appDir, 'DSH NEXT.exe')
+  await mkdir(resources, { recursive: true })
+  await writeFile(runtime, '')
+
+  // 1. Corrupt/truncated app.asar returns undefined without throwing.
+  await writeFile(join(resources, 'app.asar'), Buffer.from('not-asar'))
+  assert.equal(await readAsarPackageJson(join(resources, 'app.asar')), undefined)
+  assert.equal(await readPackagedMetadata(runtime), undefined)
+
+  // 2. Valid binary app.asar yields package.json fields in plain Node (without Electron asar fs hook).
+  await writeFile(join(resources, 'app.asar'), buildMockAsar({ name: 'dsh-desktop-next', version: '2.0.24-next' }))
+  assert.deepEqual(await readPackagedMetadata(runtime), { name: 'dsh-desktop-next', version: '2.0.24-next' })
+
+  // 3. Missing app.asar falls back to unpacked resources/app/package.json.
+  await rm(join(resources, 'app.asar'))
+  await mkdir(join(resources, 'app'), { recursive: true })
+  await writeFile(join(resources, 'app', 'package.json'), JSON.stringify({ name: 'dsh-desktop-next', version: '2.0.24-next.1' }))
+  assert.deepEqual(await readPackagedMetadata(runtime), { name: 'dsh-desktop-next', version: '2.0.24-next.1' })
 })

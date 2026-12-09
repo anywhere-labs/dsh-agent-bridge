@@ -200,7 +200,6 @@ export interface ConnectorSupervisorOptions {
   enableDesktopHandoff?: boolean
   detectDesktop?: () => Promise<DesktopDetection>
   launchDesktop?: DesktopLauncher
-  openDesktopSettleMs?: number
   updater?: ConnectorUpdater
   enableAutoUpdate?: boolean
   autoUpdateInitialDelayMs?: number
@@ -314,7 +313,6 @@ export class ConnectorSupervisor {
   readonly updater: ConnectorUpdater
   private readonly detectDesktopFn: () => Promise<DesktopDetection>
   private readonly launchDesktopFn: DesktopLauncher
-  private readonly openDesktopSettleMs: number
   private readonly enableAutoUpdate: boolean
   private readonly autoUpdateInitialDelayMs: number
   private readonly autoUpdateIntervalMs: number
@@ -365,7 +363,6 @@ export class ConnectorSupervisor {
       ?? (Boolean(options.detectDesktop) || resolve(options.dataDir) === resolve(defaultConnectorDataDir()))
     this.detectDesktopFn = options.detectDesktop ?? (() => detectDesktop())
     this.launchDesktopFn = options.launchDesktop ?? launchDesktop
-    this.openDesktopSettleMs = options.openDesktopSettleMs ?? (options.launchDesktop ? 0 : 2_500)
     this.desktopState = this.desktopHandoffEnabled ? { status: 'absent', canOpen: false } : undefined
     this.bootstrapLogs = options.bootstrapLogs
     this.onStartupFailure = options.onStartupFailure
@@ -644,20 +641,6 @@ export class ConnectorSupervisor {
     this.setStartupFailure(null)
     if (!external) this.clearProfileCache()
     else await this.syncExternalProfile(external, options)
-    this.ensureRoleWatch()
-  }
-
-  private async applyDesktopInstalled(detected: Extract<DesktopDetection, { status: 'installed' }>): Promise<void> {
-    await this.yieldManagedForDesktop('agent-bridge: Agents Anywhere Desktop is installed; yielding Connector control')
-    this.ownership = 'delegated'
-    this.delegatedKind = 'desktop'
-    this.desktopState = { status: 'installed', canOpen: true, message: detected.message }
-    this.status = undefined
-    this.clearProfileCache()
-    this.pendingLogin = undefined
-    this.pairings.clear()
-    this.lastError = undefined
-    this.setStartupFailure(null)
     this.ensureRoleWatch()
   }
 
@@ -1029,14 +1012,6 @@ export class ConnectorSupervisor {
         await this.applyDesktopRunning(detected)
         return
       }
-      if (detected.status === 'installed') {
-        if (this.child === child) {
-          this.generation++
-          await this.stopManagedInternal()
-        }
-        await this.applyDesktopInstalled(detected)
-        return
-      }
       if (detected.status === 'error') {
         if (this.child === child) {
           this.generation++
@@ -1104,10 +1079,6 @@ export class ConnectorSupervisor {
           await this.applyDesktopRunning(detected)
           return
         }
-        if (detected.status === 'installed') {
-          await this.applyDesktopInstalled(detected)
-          return
-        }
         if (detected.status === 'error') {
           await this.applyDesktopErrorAndStop(detected)
           return
@@ -1157,10 +1128,6 @@ export class ConnectorSupervisor {
           ...(options.forceProfile ? { forceProfile: true } : {}),
           waitForProfile: options.syncDetails,
         })
-        return this.snapshot()
-      }
-      if (detected.status === 'installed') {
-        await this.applyDesktopInstalled(detected)
         return this.snapshot()
       }
       if (detected.status === 'error') {
@@ -1256,24 +1223,6 @@ export class ConnectorSupervisor {
         await this.launchDesktopFn(detected, url)
         return { url }
       }
-      if (detected.status === 'installed') {
-        await this.applyDesktopInstalled(detected)
-        const url = desktopLaunchUrl(detected.scheme)
-        await this.launchDesktopFn(detected, url)
-        if (this.openDesktopSettleMs > 0 && !this.closing) {
-          const deadline = Date.now() + this.openDesktopSettleMs
-          while (!this.closing && Date.now() < deadline) {
-            await delay(Math.min(250, Math.max(0, deadline - Date.now())))
-            if (this.closing) break
-            const settled = await this.detectCurrentDesktop()
-            if (settled.status === 'running') {
-              await this.applyDesktopRunning(settled)
-              break
-            }
-          }
-        }
-        return { url }
-      }
       if (detected.status === 'error') {
         await this.applyDesktopErrorAndStop(detected)
         throw new Error(detected.message)
@@ -1298,10 +1247,6 @@ export class ConnectorSupervisor {
           const detected = await this.detectCurrentDesktop()
           if (detected.status === 'running') {
             await this.applyDesktopRunning(detected)
-            return this.snapshot()
-          }
-          if (detected.status === 'installed') {
-            await this.applyDesktopInstalled(detected)
             return this.snapshot()
           }
           if (detected.status === 'error') {
@@ -1380,8 +1325,6 @@ export class ConnectorSupervisor {
       const detected = await this.detectCurrentDesktop()
       if (detected.status === 'running') {
         await this.applyDesktopRunning(detected)
-      } else if (detected.status === 'installed') {
-        await this.applyDesktopInstalled(detected)
       } else if (detected.status === 'error') {
         await this.applyDesktopErrorAndStop(detected)
         throw new Error(detected.message)

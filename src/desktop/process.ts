@@ -5,11 +5,9 @@
  */
 import { execFile } from 'node:child_process'
 import { readFile, readdir, readlink } from 'node:fs/promises'
-import { userInfo } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename } from 'node:path'
 import { promisify } from 'node:util'
 import { runTasklist, windowsPowerShell } from '../autostart.js'
-import { processAlive } from '../endpoint.js'
 
 const run = promisify(execFile)
 const HELPER_ARGUMENT = /(?:^|\s)--type(?:=|\s)/
@@ -100,104 +98,14 @@ function extractCommandPrefix(commandLine: string, executablePath: string): bool
     && /^\s|$/.test(commandLine.slice(executablePath.length))
 }
 
-function matchMacV3(candidate: DesktopProcessCandidate): DesktopProcessTarget | null {
-  const packagedRegex = /^((?:.+?\/)?Agents Anywhere\.app\/Contents\/MacOS\/Agents Anywhere)(?:\s|$)/u
-  if (candidate.executablePath) {
-    if (/(?:^|\/)Agents Anywhere\.app\/Contents\/MacOS\/Agents Anywhere$/u.test(candidate.executablePath)) {
-      return { executablePath: candidate.executablePath, launchArgs: [], packaged: true }
-    }
-  } else {
-    const packagedMatch = packagedRegex.exec(candidate.commandLine)
-    if (packagedMatch?.[1]) {
-      return { executablePath: packagedMatch[1], launchArgs: [], packaged: true }
-    }
-  }
-
-  const devRegex = /^((.+?\/desktop-v3)\/node_modules\/electron\/dist\/Electron\.app\/Contents\/MacOS\/Electron)(?:\s|$)/u
-  const devSource = candidate.executablePath ?? candidate.commandLine
-  const devMatch = devRegex.exec(devSource)
-  if (devMatch?.[1] && devMatch[2]) {
-    if (candidate.executablePath || extractCommandPrefix(candidate.commandLine, devMatch[1])) {
-      return { executablePath: devMatch[1], launchArgs: [devMatch[2]], packaged: false }
-    }
-  }
-
-  const explicitDevRegex = /^(.+?\/Electron\.app\/Contents\/MacOS\/Electron)\s+(?:"([^"]*\/desktop-v3)"|'([^']*\/desktop-v3)'|(\S+\/desktop-v3))(?:\s|$)/u
-  const explicitMatch = explicitDevRegex.exec(candidate.commandLine)
-  if (explicitMatch?.[1]) {
-    const appPath = explicitMatch[2] ?? explicitMatch[3] ?? explicitMatch[4]
-    if (appPath) return { executablePath: explicitMatch[1], launchArgs: [appPath], packaged: false }
-  }
-  return null
-}
-
-function matchWindowsV3(candidate: DesktopProcessCandidate): DesktopProcessTarget | null {
-  if (!candidate.executablePath) return null
-  const normalizedExe = candidate.executablePath.replaceAll('\\', '/')
-  const name = basename(normalizedExe).toLowerCase()
-  if (name === 'agents anywhere.exe') {
-    return { executablePath: candidate.executablePath, launchArgs: [], packaged: true }
-  }
-  if (name === 'electron.exe') {
-    const bundled = /^(.+?\/desktop-v3)\/node_modules\/electron\//iu.exec(normalizedExe)
-    if (bundled?.[1]) {
-      const appPath = candidate.executablePath.slice(0, bundled[1].length)
-      return { executablePath: candidate.executablePath, launchArgs: [appPath], packaged: false }
-    }
-    const argMatch = /(?:"([^"]*[\\/]desktop-v3)"|'([^']*[\\/]desktop-v3)'|(\S+[\\/]desktop-v3))(?=["'\s]|$)/iu.exec(candidate.commandLine)
-    const appPath = argMatch?.[1] ?? argMatch?.[2] ?? argMatch?.[3]
-    if (appPath) {
-      return { executablePath: candidate.executablePath, launchArgs: [appPath], packaged: false }
-    }
-  }
-  return null
-}
-
-function matchLinuxV3(candidate: DesktopProcessCandidate): DesktopProcessTarget | null {
-  if (candidate.appImagePath && candidate.appDir && candidate.executablePath?.startsWith(`${candidate.appDir}/`)) {
-    const appImageName = basename(candidate.appImagePath)
-    if (/^Agents ?Anywhere/iu.test(appImageName) && /\.appimage$/iu.test(appImageName)) {
-      return { executablePath: candidate.appImagePath, launchArgs: [], packaged: true }
-    }
-  }
-  if (!candidate.executablePath) return null
-  const exeName = basename(candidate.executablePath)
-  if (exeName === 'agents-anywhere' || exeName === 'Agents Anywhere') {
-    return { executablePath: candidate.executablePath, launchArgs: [], packaged: true }
-  }
-  if (exeName === 'electron') {
-    const bundled = /^(.+?\/desktop-v3)\/node_modules\/electron\//u.exec(candidate.executablePath)
-    if (bundled?.[1]) {
-      return { executablePath: candidate.executablePath, launchArgs: [bundled[1]], packaged: false }
-    }
-    const argMatch = /(?:"([^"]*\/desktop-v3)"|'([^']*\/desktop-v3)'|(\S+\/desktop-v3))(?=["'\s]|$)/u.exec(candidate.commandLine)
-    const appPath = argMatch?.[1] ?? argMatch?.[2] ?? argMatch?.[3]
-    if (appPath) {
-      return { executablePath: candidate.executablePath, launchArgs: [appPath], packaged: false }
-    }
-  }
-  return null
-}
-
-/** Pure matcher for Agents Anywhere v3 Desktop main process candidates. */
-export function matchDesktopV3Candidate(
-  candidate: DesktopProcessCandidate,
-  platform: string,
-): DesktopProcessTarget | null {
-  if (isHelperOrSubprocess(candidate)) return null
-  if (platform === 'darwin') return matchMacV3(candidate)
-  if (platform === 'win32') return matchWindowsV3(candidate)
-  if (platform === 'linux') return matchLinuxV3(candidate)
-  return null
-}
-
 async function macProcesses(): Promise<DesktopProcessCandidate[]> {
   const { stdout } = await run('/bin/ps', ['-axo', 'command=', '-ww'], { timeout: 5_000, maxBuffer: 8 * 1024 * 1024 })
   return stdout.split('\n').filter(Boolean).map(commandLine => ({ commandLine }))
 }
 
-async function windowsProcessesByNames(names: readonly string[]): Promise<DesktopProcessCandidate[]> {
-  if (names.every(name => /^[\x20-\x7e]+$/u.test(name))) {
+async function windowsProcesses(target: DesktopProcessTarget): Promise<DesktopProcessCandidate[]> {
+  const imageName = basename(target.executablePath.replaceAll('\\', '/'))
+  if (/^[\x20-\x7e]+$/u.test(imageName)) {
     const fast = await runTasklist(process.env)
     if (fast.code === 0) {
       const runningImages = new Set<string>()
@@ -205,15 +113,13 @@ async function windowsProcessesByNames(names: readonly string[]): Promise<Deskto
         const match = /^"([^"]+)","(\d+)"/u.exec(line.trim())
         if (match?.[1]) runningImages.add(match[1].toLowerCase())
       }
-      if (runningImages.size > 0 && !names.some(name => runningImages.has(name.toLowerCase()))) {
+      if (runningImages.size > 0 && !runningImages.has(imageName.toLowerCase())) {
         return []
       }
     }
   }
-  const filter = names
-    .map(name => `Name = '${name.replaceAll("'", "''")}'`)
-    .join(' OR ')
-  const script = `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $ErrorActionPreference = 'Stop'; @(Get-CimInstance Win32_Process -Filter "${filter}" | Select-Object ExecutablePath,CommandLine) | ConvertTo-Json -Compress`
+  const escaped = imageName.replaceAll("'", "''")
+  const script = `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $ErrorActionPreference = 'Stop'; @(Get-CimInstance Win32_Process -Filter "Name = '${escaped}'" | Select-Object ExecutablePath,CommandLine) | ConvertTo-Json -Compress`
   const encoded = Buffer.from(script, 'utf16le').toString('base64')
   const { stdout } = await run(windowsPowerShell(process.env), ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
     timeout: 5_000,
@@ -238,7 +144,7 @@ export function parseWindowsProcesses(stdout: string): DesktopProcessCandidate[]
   })
 }
 
-async function readLinuxCandidate(pid: string, readAppImageEnv: boolean): Promise<DesktopProcessCandidate | null> {
+async function readLinuxCandidate(pid: string, target: DesktopProcessTarget): Promise<DesktopProcessCandidate | null> {
   try {
     const args = (await readFile(`/proc/${pid}/cmdline`)).toString('utf8').split('\0').filter(Boolean)
     if (!args.length || args.some(arg => arg.startsWith('--type='))) return null
@@ -247,7 +153,7 @@ async function readLinuxCandidate(pid: string, readAppImageEnv: boolean): Promis
       executablePath,
       commandLine: args.join(' '),
     }
-    if (readAppImageEnv) {
+    if (target.packaged && target.executablePath.toLowerCase().endsWith('.appimage') && executablePath !== target.executablePath) {
       const environment = (await readFile(`/proc/${pid}/environ`)).toString('utf8').split('\0')
       const appImagePath = environment.find(value => value.startsWith('APPIMAGE='))?.slice('APPIMAGE='.length)
       const appDir = environment.find(value => value.startsWith('APPDIR='))?.slice('APPDIR='.length)
@@ -265,12 +171,12 @@ async function readLinuxCandidate(pid: string, readAppImageEnv: boolean): Promis
   }
 }
 
-async function linuxProcesses(appImageCheck: boolean): Promise<DesktopProcessCandidate[]> {
+async function linuxProcesses(target: DesktopProcessTarget): Promise<DesktopProcessCandidate[]> {
   const processes: DesktopProcessCandidate[] = []
   const entries = await readdir('/proc')
   for (const pid of entries) {
     if (!/^[1-9]\d*$/.test(pid)) continue
-    const candidate = await readLinuxCandidate(pid, appImageCheck)
+    const candidate = await readLinuxCandidate(pid, target)
     if (candidate) processes.push(candidate)
   }
   return processes
@@ -281,9 +187,9 @@ export async function isDesktopRunning(target: DesktopProcessTarget, platform = 
   const processes = platform === 'darwin'
     ? await macProcesses()
     : platform === 'win32'
-      ? await windowsProcessesByNames([basename(target.executablePath.replaceAll('\\', '/'))])
+      ? await windowsProcesses(target)
       : platform === 'linux'
-        ? await linuxProcesses(target.packaged && target.executablePath.toLowerCase().endsWith('.appimage'))
+        ? await linuxProcesses(target)
         : []
   return processes.some(candidate => {
     if (platform === 'darwin') {
@@ -292,73 +198,4 @@ export async function isDesktopRunning(target: DesktopProcessTarget, platform = 
     }
     return matchesDesktopProcess(target, candidate, platform)
   })
-}
-
-export function desktopV3SingletonLockPath(home = userInfo().homedir, platform = process.platform): string | null {
-  if (platform === 'darwin') {
-    return join(home, 'Library', 'Application Support', 'Agents Anywhere', 'SingletonLock')
-  }
-  if (platform === 'linux') {
-    const configHome = process.env.XDG_CONFIG_HOME?.trim() || join(home, '.config')
-    return join(configHome, 'Agents Anywhere', 'SingletonLock')
-  }
-  return null
-}
-
-async function inspectPidForV3(pid: number, platform: NodeJS.Platform): Promise<DesktopProcessTarget | null> {
-  if (!processAlive(pid)) return null
-  try {
-    if (platform === 'darwin') {
-      const { stdout } = await run('/bin/ps', ['-p', String(pid), '-o', 'command=', '-ww'], { timeout: 3_000 })
-      const commandLine = stdout.trim()
-      if (!commandLine) return null
-      return matchDesktopV3Candidate({ commandLine }, 'darwin')
-    }
-    if (platform === 'linux') {
-      const candidate = await readLinuxCandidate(String(pid), true)
-      if (!candidate) return null
-      return matchDesktopV3Candidate(candidate, 'linux')
-    }
-  } catch {
-    return null
-  }
-  return null
-}
-
-/**
- * Locate a live Agents Anywhere v3 Desktop process (`Agents Anywhere` packaged app or `desktop-v3` dev).
- * Uses Electron's `SingletonLock` PID first on macOS/Linux for fast O(1) detection, then falls back
- * to inspecting process lists (required on Windows and custom userData directories).
- */
-export async function findDesktopV3Process(
-  home = userInfo().homedir,
-  platform: NodeJS.Platform = process.platform,
-): Promise<DesktopProcessTarget | null> {
-  const lockPath = desktopV3SingletonLockPath(home, platform)
-  if (lockPath) {
-    try {
-      const target = await readlink(lockPath)
-      const pidMatch = /-(\d+)$/u.exec(target)
-      if (pidMatch) {
-        const pid = Number(pidMatch[1])
-        if (Number.isInteger(pid) && pid > 0) {
-          const fastMatch = await inspectPidForV3(pid, platform)
-          if (fastMatch) return fastMatch
-        }
-      }
-    } catch { /* SingletonLock missing or unreadable; fall back to process scan. */ }
-  }
-
-  const processes = platform === 'darwin'
-    ? await macProcesses()
-    : platform === 'win32'
-      ? await windowsProcessesByNames(['Agents Anywhere.exe', 'electron.exe'])
-      : platform === 'linux'
-        ? await linuxProcesses(true)
-        : []
-  for (const candidate of processes) {
-    const match = matchDesktopV3Candidate(candidate, platform)
-    if (match) return match
-  }
-  return null
 }

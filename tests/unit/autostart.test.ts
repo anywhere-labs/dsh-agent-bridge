@@ -8,6 +8,7 @@ import { createServer as createNetServer, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import vm from 'node:vm'
 import test from 'node:test'
 import { appBundle, BACKGROUND_ARGUMENT, desktopLaunch, INSPECTOR_HIDE_FIRST_SHOW_SCRIPT, launchEnvironment, startDesktop,
   waitForDsh, waitWhileRunning, windowsPowerShell, windowsTasklist, withInspectArgument,
@@ -340,11 +341,111 @@ test('official app starts with ephemeral --inspect to hide first show on macOS a
   assert.match(earlyExit.notHidden ?? '', /提前退出/u)
 })
 
-test('INSPECTOR_HIDE_FIRST_SHOW_SCRIPT suppresses first main show along with immediate focus and maximize only', () => {
+async function runInspectorHideScript(scenario: (BrowserWindow: {
+  prototype: { show(): unknown, focus(): unknown, maximize(): unknown }
+  getAllWindows(): unknown[]
+}, app: EventEmitter, calls: string[]) => void): Promise<unknown> {
+  const calls: string[] = []
+  let visible = false
+  class MockBrowserWindow {
+    constructor(private readonly resizable = true, private readonly parent: unknown = null) {}
+    isDestroyed() { return false }
+    isVisible() { return visible }
+    isResizable() { return this.resizable }
+    getParentWindow() { return this.parent }
+    show() { visible = true; calls.push('show') }
+    focus() { calls.push('focus') }
+    maximize() { calls.push('maximize') }
+  }
+  const FakeBrowserWindow = Object.assign(MockBrowserWindow, {
+    getAllWindows: () => [] as unknown[],
+  })
+  const app = new EventEmitter()
+  let inspectorClosed = false
+  const scheduledTimers: ReturnType<typeof setTimeout>[] = []
+  const outcome = await vm.runInNewContext(INSPECTOR_HIDE_FIRST_SHOW_SCRIPT, {
+    queueMicrotask,
+    setTimeout: (fn: () => void, ms: number) => {
+      const id = setTimeout(fn, ms)
+      id.unref?.()
+      scheduledTimers.push(id)
+      return id
+    },
+    clearTimeout,
+    process: {
+      execPath: '/mock/electron',
+      getBuiltinModule: (name: string) => {
+        if (name === 'node:inspector') return { close: () => { inspectorClosed = true } }
+        if (name === 'node:module') {
+          return {
+            createRequire: () => (id: string) => {
+              if (id === 'electron') return { app, BrowserWindow: FakeBrowserWindow }
+              throw new Error(`Unexpected require(${id})`)
+            },
+          }
+        }
+        return undefined
+      },
+    },
+  })
+  assert.deepEqual({ ...(outcome as Record<string, unknown>) }, { ok: true })
+  scenario(FakeBrowserWindow, app, calls)
+  for (const id of scheduledTimers) clearTimeout(id)
+  assert.equal(inspectorClosed, false)
+  return outcome
+}
+
+test('INSPECTOR_HIDE_FIRST_SHOW_SCRIPT suppresses first main reveal for both show->maximize and Windows maximize->show sequences', async () => {
   assert.match(INSPECTOR_HIDE_FIRST_SHOW_SCRIPT, /findDescriptor\(BrowserWindow\.prototype,\s*'focus'\)/u)
   assert.match(INSPECTOR_HIDE_FIRST_SHOW_SCRIPT, /findDescriptor\(BrowserWindow\.prototype,\s*'maximize'\)/u)
   assert.match(INSPECTOR_HIDE_FIRST_SHOW_SCRIPT, /suppressedWindow/u)
   assert.match(INSPECTOR_HIDE_FIRST_SHOW_SCRIPT, /queueMicrotask\(restoreFollowups\)/u)
+
+  // 1. macOS sequence: show() -> focus() -> maximize() suppressed on initial tick; restored after microtask.
+  let macWin!: { show(): unknown, focus(): unknown, maximize(): unknown }
+  let macCalls!: string[]
+  await runInspectorHideScript((BW, _app, calls) => {
+    macCalls = calls
+    const WinCtor = BW as unknown as new (resizable?: boolean, parent?: unknown) => typeof macWin
+    macWin = new WinCtor(true, null)
+    macWin.show()
+    macWin.focus()
+    macWin.maximize()
+    assert.deepEqual(calls, [])
+  })
+  await new Promise<void>(resolve => queueMicrotask(resolve))
+  macWin.maximize()
+  macWin.show()
+  macWin.focus()
+  assert.deepEqual(macCalls, ['maximize', 'show', 'focus'])
+
+  // 2. Windows DSH NEXT sequence: pre-show maximize() -> show() -> focus() all suppressed on initial tick; restored after microtask.
+  let winWin!: { show(): unknown, focus(): unknown, maximize(): unknown }
+  let winCalls!: string[]
+  await runInspectorHideScript((BW, _app, calls) => {
+    winCalls = calls
+    const WinCtor = BW as unknown as new (resizable?: boolean, parent?: unknown) => typeof winWin
+    winWin = new WinCtor(true, null)
+    winWin.maximize()
+    winWin.show()
+    winWin.focus()
+    assert.deepEqual(calls, [])
+  })
+  await new Promise<void>(resolve => queueMicrotask(resolve))
+  winWin.show()
+  winWin.focus()
+  winWin.maximize()
+  assert.deepEqual(winCalls, ['show', 'focus', 'maximize'])
+
+  // 3. Non-main window (unresizable) is not suppressed and disarms hooks.
+  await runInspectorHideScript((BW, _app, calls) => {
+    const WinCtor = BW as unknown as new (resizable?: boolean, parent?: unknown) => { show(): unknown, focus(): unknown, maximize(): unknown }
+    const helper = new WinCtor(false, null)
+    const main = new WinCtor(true, null)
+    helper.show()
+    main.show()
+    assert.deepEqual(calls, ['show', 'show'])
+  })
 })
 
 test('waitForDsh wakes immediately on endpoint directory writes, even when watchDir is created later', async (t) => {

@@ -50,8 +50,9 @@ export interface DesktopLaunch {
     readonly defaultHomeDir?: string
   }
   /**
-   * macOS: pass `--inspect=127.0.0.1:<port>` via `open --args`, patch `BrowserWindow`/`BaseWindow.prototype.show`
-   * over loopback CDP to swallow the first top-level resizable window's `show()`, then close the inspector.
+   * macOS and older Windows Next/Beta without native `--next-background`: pass `--inspect=127.0.0.1:<port>`
+   * via `open --args` (macOS) or directly (Windows), patch `BrowserWindow.prototype.{show,focus,maximize}`
+   * over loopback CDP to swallow the first top-level resizable window's initial reveal, then close the inspector.
    */
   readonly inspectorHiddenStart?: boolean
 }
@@ -206,9 +207,9 @@ export const INSPECTOR_HIDE_FIRST_SHOW_SCRIPT = `(async () => {
     }
     const { app, BrowserWindow } = electron ?? {}
     if (!app || !BrowserWindow) return { ok: false, reason: 'no-electron' }
-    const alreadyVisible = BrowserWindow.getAllWindows().some(w =>
-      !w.isDestroyed() && w.isVisible() && typeof w.isResizable === 'function' && w.isResizable()
-      && (!w.getParentWindow || w.getParentWindow() === null))
+    const isMainWindow = (w) => typeof w?.isResizable === 'function' && w.isResizable()
+      && (!w.getParentWindow || w.getParentWindow() === null)
+    const alreadyVisible = BrowserWindow.getAllWindows().some(w => !w.isDestroyed() && w.isVisible() && isMainWindow(w))
     if (alreadyVisible) return { ok: false, reason: 'already-visible' }
     const findDescriptor = (start, name) => {
       let current = start
@@ -225,14 +226,24 @@ export const INSPECTOR_HIDE_FIRST_SHOW_SCRIPT = `(async () => {
     const maximizeFound = findDescriptor(BrowserWindow.prototype, 'maximize')
     let armed = true
     let suppressedWindow = null
+    let followupScheduled = false
     let safetyTimer
     const restoreFollowups = () => {
+      followupScheduled = false
       suppressedWindow = null
       if (focusFound) { try { Object.defineProperty(focusFound.owner, 'focus', focusFound.descriptor) } catch {} }
       if (maximizeFound) { try { Object.defineProperty(maximizeFound.owner, 'maximize', maximizeFound.descriptor) } catch {} }
       app.off('activate', restoreFollowups)
       app.off('second-instance', restoreFollowups)
       app.off('open-url', restoreFollowups)
+    }
+    const scheduleFollowupRestore = () => {
+      if (followupScheduled) return
+      followupScheduled = true
+      app.once('activate', restoreFollowups)
+      app.once('second-instance', restoreFollowups)
+      app.once('open-url', restoreFollowups)
+      queueMicrotask(restoreFollowups)
     }
     const restoreShow = () => {
       if (!armed) return
@@ -267,6 +278,11 @@ export const INSPECTOR_HIDE_FIRST_SHOW_SCRIPT = `(async () => {
         enumerable: maximizeFound.descriptor.enumerable ?? false,
         value: function maximize(...args) {
           if (this === suppressedWindow) return undefined
+          if (armed && isMainWindow(this) && (typeof this?.isVisible !== 'function' || !this.isVisible())) {
+            suppressedWindow = this
+            scheduleFollowupRestore()
+            return undefined
+          }
           return originalMaximize.apply(this, args)
         },
       })
@@ -278,18 +294,13 @@ export const INSPECTOR_HIDE_FIRST_SHOW_SCRIPT = `(async () => {
       enumerable: showFound.descriptor.enumerable ?? false,
       value: function show(...args) {
         if (!armed) return originalShow.apply(this, args)
-        const isMain = typeof this?.isResizable === 'function' && this.isResizable()
-          && (!this.getParentWindow || this.getParentWindow() === null)
-        if (!isMain) {
+        if (!isMainWindow(this)) {
           restoreAll()
           return originalShow.apply(this, args)
         }
         restoreShow()
         suppressedWindow = this
-        app.once('activate', restoreFollowups)
-        app.once('second-instance', restoreFollowups)
-        app.once('open-url', restoreFollowups)
-        queueMicrotask(restoreFollowups)
+        scheduleFollowupRestore()
         return undefined
       },
     })

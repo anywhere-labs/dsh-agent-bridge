@@ -26,6 +26,7 @@ const AGENTS_ANYWHERE_URL = 'https://www.agents-anywhere.com'
 const HOME_LINKS = [
   { zh: '下载桌面端', en: 'Download Desktop', url: AGENTS_ANYWHERE_URL, icon: 'download' as const },
   { zh: '内测交流群', en: 'Beta Community', url: 'https://github.com/anywhere-labs/Agents-Anywhere#%E4%BA%A4%E6%B5%81%E4%B8%8E%E5%8F%8D%E9%A6%88', icon: 'link' as const },
+  { zh: 'AAP 协议', en: 'AAP Protocol', url: 'https://github.com/anywhere-labs/anywhere-agent-protocol', icon: 'link' as const },
   { zh: 'GitHub', en: 'GitHub', url: 'https://github.com/anywhere-labs/Agents-Anywhere', icon: 'link' as const },
 ] as const
 
@@ -324,34 +325,27 @@ export function useConnectorController(
   const status = connector.status
   const pending = connector.pendingLogin
   const verifyUrl = pending ? (pending.verificationUriComplete || pending.verificationUri) : loginUrl
-  const isDesktopInstalled = connector.ownership === 'delegated'
-    && connector.delegatedKind === 'desktop'
-    && connector.desktop?.status === 'installed'
 
   const dotState: StateDotState = connector.ownership === 'error' || connector.ownership === 'conflict' || status?.connection === 'error'
     ? 'error'
     : connector.ownership === 'starting' || Boolean(pending) || status?.connection === 'connecting' || transitioning
       ? 'ongoing'
-      : isDesktopInstalled
-        ? 'warning'
-        : status?.online || (connector.ownership === 'delegated' && connector.delegatedKind === 'desktop' && !status)
-          ? 'done'
-          : 'warning'
+      : status?.online || (connector.ownership === 'delegated' && connector.delegatedKind === 'desktop' && !status)
+        ? 'done'
+        : 'warning'
 
   const connectionText = !status
     ? (connector.ownership === 'starting'
       ? t('正在启动…', 'Starting…')
       : connector.ownership === 'conflict'
         ? t('进程冲突', 'Conflict')
-        : isDesktopInstalled
-          ? t('桌面端未启动', 'Desktop not running')
-          : connector.ownership === 'delegated' && connector.delegatedKind === 'desktop'
-            ? t('由桌面端管理', 'Managed by Desktop')
-            : connector.ownership === 'delegated' && connector.delegatedKind === 'external'
-              ? t('由其他实例管理', 'Managed by another instance')
-              : connector.ownership === 'delegated'
-                ? t('由外部进程管理', 'Managed externally')
-                : t('未运行', 'Stopped'))
+        : connector.ownership === 'delegated' && connector.delegatedKind === 'desktop'
+          ? t('由桌面端管理', 'Managed by Desktop')
+          : connector.ownership === 'delegated' && connector.delegatedKind === 'external'
+            ? t('由其他实例管理', 'Managed by another instance')
+            : connector.ownership === 'delegated'
+              ? t('由外部进程管理', 'Managed externally')
+              : t('未运行', 'Stopped'))
     : pending
       ? t('等待授权登录…', 'Waiting for sign-in…')
       : status.needsEnrollmentChoice
@@ -761,33 +755,24 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
 
   if (connector.ownership === 'delegated') {
     const isDesktop = connector.delegatedKind === 'desktop'
-    const isDesktopInstalled = isDesktop && connector.desktop?.status === 'installed'
-    const delegatedLabel = isDesktopInstalled
-      ? t('桌面端未启动', 'Desktop stopped')
+    const delegatedLabel = isDesktop
+      ? t('桌面端接管', 'Desktop managed')
+      : connector.delegatedKind === 'external'
+        ? t('其他实例接管', 'Other instance')
+        : t('外部进程接管', 'External managed')
+    const subtitle = status?.loggedIn
+      ? [userText, status.deviceName, modeText].filter(Boolean).join(' · ')
       : isDesktop
-        ? t('桌面端接管', 'Desktop managed')
+        ? t(
+            'Agents Anywhere 桌面端正在运行，远程连接已交由桌面端管理。',
+            'Agents Anywhere Desktop is running; remote access is managed by Desktop.',
+          )
         : connector.delegatedKind === 'external'
-          ? t('其他实例接管', 'Other instance')
-          : t('外部进程接管', 'External managed')
-    const delegatedTone = isDesktopInstalled ? 'warning' : 'info'
-    const subtitle = isDesktopInstalled
-      ? t(
-          '检测到本机已安装 Agents Anywhere 桌面端，已停用插件内置 Connector。请启动桌面端以开启远程连接。',
-          'Agents Anywhere Desktop is installed; embedded Connector is disabled. Launch Desktop to enable remote access.',
-        )
-      : status?.loggedIn
-        ? [userText, status.deviceName, modeText].filter(Boolean).join(' · ')
-        : isDesktop
           ? t(
-              'Agents Anywhere 桌面端正在运行，远程连接已交由桌面端管理。',
-              'Agents Anywhere Desktop is running; remote access is managed by Desktop.',
+              '检测到其他 DSH 实例或外部 Connector 正在运行，已自动复用以避免重复启动。',
+              'Another DSH instance or external Connector is already running; reusing it to prevent duplicates.',
             )
-          : connector.delegatedKind === 'external'
-            ? t(
-                '检测到其他 DSH 实例或外部 Connector 正在运行，已自动复用以避免重复启动。',
-                'Another DSH instance or external Connector is already running; reusing it to prevent duplicates.',
-              )
-            : t('已交由外部 aa-connector 进程接管', 'Handled by external aa-connector process')
+          : t('已交由外部 aa-connector 进程接管', 'Handled by external aa-connector process')
     return (
       <>
         <div className="aaBridgeHeroCard">
@@ -797,7 +782,7 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
               <span className="aaBridgeIdentityCopy">
                 <span className="aaBridgeName">
                   <span>Agents Anywhere</span>
-                  <Tag className="aaBridgeStatusTag" tone={delegatedTone}>{delegatedLabel}</Tag>
+                  <Tag className="aaBridgeStatusTag" tone="info">{delegatedLabel}</Tag>
                 </span>
                 <span className="aaBridgeSecondary">{subtitle}</span>
               </span>
@@ -826,9 +811,7 @@ export function ConnectorHeroCard({ ctrl, language }: { ctrl: ConnectorControlle
                   )}
                   <Button variant="primary" size="sm" disabled={openingDesktop}
                     onClick={() => { void ctrl.runAction('openDesktop', { action: 'connectorOpenDesktop' }) }}>
-                    {isDesktopInstalled
-                      ? (openingDesktop ? t('正在启动…', 'Launching…') : t('启动 Agents Anywhere', 'Launch Agents Anywhere'))
-                      : (openingDesktop ? t('正在打开…', 'Opening…') : t('打开 Agents Anywhere', 'Open Agents Anywhere'))}
+                    {openingDesktop ? t('正在打开…', 'Opening…') : t('打开 Agents Anywhere', 'Open Agents Anywhere')}
                   </Button>
                 </>
               ) : status?.loggedIn && (
@@ -1065,13 +1048,11 @@ export function ConnectorSettingsGroup({ ctrl, language }: { ctrl: ConnectorCont
   if (connector.ownership === 'delegated') {
     const summary = status
       ? `v${status.connectorVersion} · PID ${status.pid}`
-      : connector.desktop?.status === 'installed'
-        ? t('由桌面端管理（未启动）', 'Managed by Desktop (stopped)')
-        : connector.delegatedKind === 'desktop'
-          ? t('由桌面端管理', 'Managed by Desktop')
-          : connector.delegatedKind === 'external'
-            ? t('由其他实例管理', 'Managed by another instance')
-            : t('由外部进程管理', 'Managed externally')
+      : connector.delegatedKind === 'desktop'
+        ? t('由桌面端管理', 'Managed by Desktop')
+        : connector.delegatedKind === 'external'
+          ? t('由其他实例管理', 'Managed by another instance')
+          : t('由外部进程管理', 'Managed externally')
     return (
       <SettingsGroup title="Connector">
         <ExpandableRow
@@ -1096,8 +1077,8 @@ export function ConnectorSettingsGroup({ ctrl, language }: { ctrl: ConnectorCont
           <ToggleRow
             label={t('自动启动本机 Connector', 'Automatically start Connector')}
             description={t(
-              '在插件内运行 Agents Anywhere Connector，使手机或 Web 端可连接 DSH 与本机其他 Agent；检测到已安装桌面端时将自动交由桌面端管理。',
-              'Runs Agents Anywhere Connector to expose DSH and other local agents; automatically yields when Agents Anywhere Desktop is installed.',
+              '在插件内运行 Agents Anywhere Connector，使手机或 Web 端可连接 DSH 与本机其他 Agent；检测到桌面端运行时将自动交由桌面端管理。',
+              'Runs Agents Anywhere Connector to expose DSH and other local agents; automatically yields when Agents Anywhere Desktop is running.',
             )}
             checked={enabledChecked}
             disabled={connectionBusy}
@@ -1170,8 +1151,8 @@ export function ConnectorSettingsGroup({ ctrl, language }: { ctrl: ConnectorCont
         <ExpandableRow
           label={t('自动启动本机 Connector', 'Automatically start Connector')}
           description={t(
-            '在插件内运行 Agents Anywhere Connector，使手机或 Web 端可连接 DSH 与本机其他 Agent；检测到已安装桌面端时将自动交由桌面端管理。',
-            'Runs Agents Anywhere Connector to expose DSH and other local agents; automatically yields when Agents Anywhere Desktop is installed.',
+            '在插件内运行 Agents Anywhere Connector，使手机或 Web 端可连接 DSH 与本机其他 Agent；检测到桌面端运行时将自动交由桌面端管理。',
+            'Runs Agents Anywhere Connector to expose DSH and other local agents; automatically yields when Agents Anywhere Desktop is running.',
           )}
           actions={(
             <Switch

@@ -139,7 +139,7 @@ export const DEFAULT_CONNECTOR_SETTINGS: ConnectorSettings = { enabled: true, se
 export type ConnectorOwnership = 'disabled' | 'starting' | 'managed' | 'delegated' | 'conflict' | 'error'
 export type ConnectorDelegatedKind = 'desktop' | 'cli' | 'external'
 export interface ConnectorDesktopState {
-  status: 'absent' | 'installed' | 'running' | 'error'
+  status: 'absent' | 'running' | 'error'
   canOpen: boolean
   message?: string
 }
