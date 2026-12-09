@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { applicationId, applications, registerApplication, unregisterApplication, removeApplication, detectApplications, defaultApplication, selectApplication, orderedInstances, applicationLaunch, parseTasklistCsv, hasOtherWindowsProcess, runningApplications, supportsBackgroundVersion, applicationSupportsBackground, parseApplication, readAsarPackageJson, readPackagedMetadata, type Application } from '../../src/applications.js'
+import { applicationId, applications, registerApplication, unregisterApplication, removeApplication, detectApplications, defaultApplication, selectApplication, orderedInstances, applicationLaunch, parseTasklistCsv, hasOtherWindowsProcess, runningApplications, supportsBackgroundVersion, applicationSupportsBackground, parseApplication, isBareElectronApplication, identifyApplication, readAsarPackageJson, readPackagedMetadata, type Application } from '../../src/applications.js'
 import { DEFAULT_STARTUP } from '../../src/management-contract.js'
 import { readStartup, writeStartup } from '../../src/startup-settings.js'
 import type { EndpointRecord } from '../../src/endpoint.js'
@@ -593,4 +593,115 @@ test('readPackagedMetadata parses binary app.asar archives in plain Node and fal
   await mkdir(join(resources, 'app'), { recursive: true })
   await writeFile(join(resources, 'app', 'package.json'), JSON.stringify({ name: 'dsh-desktop-next', version: '2.0.24-next.1' }))
   assert.deepEqual(await readPackagedMetadata(runtime), { name: 'dsh-desktop-next', version: '2.0.24-next.1' })
+})
+
+test('Windows ignores unstarted CREATE_SUSPENDED orphan processes when checking running applications', { skip: process.platform !== 'win32' }, async () => {
+  const { runPowerShell } = await import('../../src/autostart.js')
+  const root = await mkdtemp(join(tmpdir(), 'acp-suspended-'))
+  const name = `acp-suspended-${process.pid}.exe`
+  const runtime = join(root, name)
+  const target = { ...next, launcher: { ...next.launcher, runtime } }
+  let suspendedPid: number | undefined
+  try {
+    await copyFile(join(process.env.SystemRoot!, 'System32', 'cmd.exe'), runtime)
+    const startScript = `
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class SuspendTestHelper {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  public struct STARTUPINFO {
+    public int cb; public string lpReserved; public string lpDesktop; public string lpTitle;
+    public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+    public short wShowWindow, cbReserved2; public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  public struct PROCESS_INFORMATION {
+    public IntPtr hProcess, hThread; public int dwProcessId, dwThreadId;
+  }
+  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  public static extern bool CreateProcessW(string app, string cmd, IntPtr pa, IntPtr ta, bool inherit, uint flags, IntPtr env, string cwd, ref STARTUPINFO si, out PROCESS_INFORMATION pi);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  public static extern bool CloseHandle(IntPtr h);
+  public static int StartSuspended(string exe) {
+    var si = new STARTUPINFO(); si.cb = Marshal.SizeOf(si);
+    PROCESS_INFORMATION pi;
+    if (!CreateProcessW(exe, null, IntPtr.Zero, IntPtr.Zero, false, 0x00000004 | 0x08000000, IntPtr.Zero, null, ref si, out pi))
+      throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return pi.dwProcessId;
+  }
+}
+"@
+[Console]::Out.WriteLine([SuspendTestHelper]::StartSuspended($env:ACP_TEST_EXE))
+`
+    const created = await runPowerShell(startScript, { ...process.env, ACP_TEST_EXE: runtime })
+    assert.equal(created.code, 0, created.stderr)
+    suspendedPid = Number(created.stdout.trim())
+    assert.ok(Number.isInteger(suspendedPid) && suspendedPid > 0)
+    await new Promise(resolve => setTimeout(resolve, 1_200))
+    assert.deepEqual(await runningApplications([target]), [], 'unstarted suspended orphan must not block autostart')
+  } finally {
+    if (suspendedPid) {
+      try { process.kill(suspendedPid, 'SIGKILL') } catch {}
+    }
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('bare dev electron binaries without packaged metadata are rejected from registration and pruned', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'acp-bare-electron-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const runtime = join(root, 'node_modules', 'electron', 'dist', 'electron.exe')
+  const script = join(root, 'stdio.js')
+  const dshHome = join(root, 'dsh')
+  const profileDir = join(dshHome, 'profiles', 'desktop')
+  await mkdir(join(runtime, '..'), { recursive: true })
+  await mkdir(profileDir, { recursive: true })
+  await writeFile(runtime, '')
+  await writeFile(script, '')
+
+  const bareApp: Application = {
+    id: applicationId(runtime, dshHome, profileDir),
+    kind: 'other',
+    bundleId: '',
+    name: 'electron.exe',
+    version: '',
+    bridgeVersion: '1.0.3',
+    dshHome,
+    profileDirectory: profileDir,
+    profile: 'desktop',
+    background: false,
+    registeredAt: '2026-12-08T15:06:55.307Z',
+    launcher: { runtime, script, electron: true, dshHome },
+  }
+  assert.equal(isBareElectronApplication(bareApp), true)
+  assert.equal(parseApplication(bareApp), undefined)
+  assert.equal(await identifyApplication({ runtime, script, electron: true, dshHome }, profileDir, '1.0.3'), undefined)
+
+  // macOS bare Electron.app reports com.github.Electron with Electron's version string.
+  const darwinBareApp: Application = {
+    ...bareApp,
+    bundleId: 'com.github.Electron',
+    name: 'Electron',
+    version: '44.7.0',
+    launcher: { ...bareApp.launcher, runtime: '/repo/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron' },
+  }
+  assert.equal(isBareElectronApplication(darwinBareApp), true)
+  assert.equal(parseApplication(darwinBareApp), undefined)
+
+  // Stale bare-electron registrations on disk are ignored by applications() and pruned by detectApplications().
+  const bridgeHome = join(root, 'bridge-home')
+  await mkdir(join(bridgeHome, 'apps'), { recursive: true })
+  await writeFile(join(bridgeHome, 'apps', `${bareApp.id}.json`), JSON.stringify(bareApp))
+  assert.deepEqual(await applications(bridgeHome), [])
+  const detected = await detectApplications(bridgeHome, { runningProcesses: async () => [] })
+  assert.equal(detected.detection.pruned, 1)
+  assert.deepEqual(detected.applications, [])
+
+  // Packaged app with metadata is accepted even if exe name were electron.exe.
+  assert.equal(isBareElectronApplication({ ...bareApp, bundleId: 'dsh-desktop-next', version: '2.0.24-next' }), false)
+  assert.ok(parseApplication({ ...bareApp, bundleId: 'dsh-desktop-next', version: '2.0.24-next' }))
 })

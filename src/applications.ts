@@ -26,7 +26,7 @@ export interface Application {
   registeredAt: string
   launcher: LauncherTarget
 }
-/** Ignore malformed additive metadata rather than breaking older endpoint readers. */
+/** Ignore malformed additive metadata or bare dev Electron binaries that cannot launch DSH standalone. */
 export function parseApplication(value: unknown): Application | undefined {
   if (!value || typeof value !== 'object') return undefined
   const a = value as Application
@@ -36,7 +36,16 @@ export function parseApplication(value: unknown): Application | undefined {
       .every(key => typeof (value as Record<string, unknown>)[key] === 'string')
     || typeof a.launcher?.runtime !== 'string' || typeof a.launcher.script !== 'string'
     || typeof a.launcher.electron !== 'boolean') return undefined
+  if (isBareElectronApplication(a)) return undefined
   return { ...a, background: applicationSupportsBackground(a) }
+}
+/** Bare dev Electron binaries (`electron` / `electron.exe` without packaged app metadata) open `default_app.asar` when launched standalone. */
+export function isBareElectronApplication(app: Pick<Application, 'kind' | 'bundleId' | 'version' | 'launcher'>): boolean {
+  const base = win32.basename(app.launcher.runtime).toLowerCase()
+  if (base !== 'electron' && base !== 'electron.exe') return false
+  if (app.kind !== 'other') return false
+  if (app.bundleId.toLowerCase() === 'com.github.electron') return true
+  return app.bundleId === '' && app.version === ''
 }
 interface ParsedSemver {
   readonly major: number
@@ -177,9 +186,11 @@ export async function identifyApplication(launcher: LauncherTarget, profileDirec
     }
   }
   const kind = applicationKind(bundleId || name)
-  return { id: applicationId(runtime, dshHome, profileDirectory), kind, bundleId, name, version, bridgeVersion,
+  const identified: Application = { id: applicationId(runtime, dshHome, profileDirectory), kind, bundleId, name, version, bridgeVersion,
     dshHome, profileDirectory, profile: basename(profileDirectory), background: supportsBackgroundVersion(kind, version) ?? false,
     registeredAt: new Date().toISOString(), launcher: { ...launcher, runtime, dshHome } }
+  if (isBareElectronApplication(identified)) return undefined
+  return identified
 }
 export async function applications(home: string): Promise<Application[]> {
   const directory = join(home, 'apps')
@@ -383,6 +394,8 @@ export function applicationLaunch(app: Application, platform = process.platform,
 /**
  * The launcher may be the only process with a registered image name. Fetch command lines through
  * CIM only for other matching processes. Base64 preserves Unicode paths across the PowerShell console code page.
+ * Skip unstarted `CREATE_SUSPENDED` orphans (0 CPU ticks, every thread stuck in Wait/Suspended for >= 1s),
+ * which Windows leaves behind if a previous launcher was force-killed between `CreateProcessW` and `ResumeThread`.
  */
 const WINDOWS_PROCESSES = `
 $ErrorActionPreference = 'Stop'
@@ -391,6 +404,15 @@ $ids = @(foreach ($name in $names) {
   foreach ($p in [Diagnostics.Process]::GetProcessesByName($name)) {
     if ($p.Id -eq [int]$env:DSH_BRIDGE_LAUNCHER_PID) { continue }
     try { if ($p.HasExited) { continue } } catch {}
+    $suspendedOrphan = $false
+    try {
+      $threads = @($p.Threads)
+      if ($threads.Count -gt 0 -and $p.TotalProcessorTime.Ticks -eq 0 -and ([DateTime]::Now - $p.StartTime).TotalSeconds -ge 1) {
+        $active = @($threads | Where-Object { $_.ThreadState -ne 'Wait' -or $_.WaitReason -ne 'Suspended' })
+        if ($active.Count -eq 0) { $suspendedOrphan = $true }
+      }
+    } catch {}
+    if ($suspendedOrphan) { continue }
     $p.Id
   }
 })
