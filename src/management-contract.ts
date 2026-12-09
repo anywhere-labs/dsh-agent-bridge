@@ -228,6 +228,10 @@ export interface OrchesSessionBindingSummary {
   updatedAt: string
   modelId?: string
   reasoningEffort?: string
+  title?: string
+  name?: string
+  parentTitle?: string
+  parentSessionId?: string
 }
 export interface OrchesManagementState {
   enabled: boolean

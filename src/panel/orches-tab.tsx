@@ -1,14 +1,14 @@
 /**
  * Orches (Multi-Agent Connector Proxy & ACP Host) management tab inside Agent Bridge panel.
- * Houses all Connector-discovered local agents (Orches model routes + external ACP commands),
- * Orches proxy toggle, and persistent child session bindings.
+ * Houses all Connector-discovered local agents (Orches orchestration routes + external ACP commands),
+ * Orches proxy toggle, and persistent session bindings.
  */
 import { useEffect, useState } from 'react'
 import {
-  Button, Checkbox, DisclosureRow, IconChevronDownOutlineRegular, IconRefreshOutlineRegular,
+  Button, Checkbox, IconChevronDownOutlineRegular, IconRefreshOutlineRegular,
   IconTrashOutlineRegular, StateDot, Switch, Tag, type StateDotState,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import { CopyActionButton, ToggleRow } from './controls.js'
+import { CopyActionButton, ExpandableCard, SettingsGroup, ToggleRow } from './controls.js'
 import type { ConnectorController } from './connector-section.js'
 import { tCount } from './i18n.js'
 import { usePanelI18n } from './i18n-context.js'
@@ -34,6 +34,38 @@ function agentDotState(agent: ConnectorAgentSummary): StateDotState {
     case 'error': return 'error'
     default: return 'warning'
   }
+}
+
+function formatBindingTimestamp(iso: string, language: string): string {
+  const ms = Date.parse(iso)
+  if (Number.isNaN(ms)) return iso
+  const date = new Date(ms)
+  const sameYear = date.getFullYear() === new Date().getFullYear()
+  return date.toLocaleString(language, {
+    ...(sameYear ? {} : { year: 'numeric' }),
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
+}
+
+function formatBindingCwd(cwd: string): string {
+  const trimmed = cwd.trim().replace(/[/\\]+$/u, '')
+  if (!trimmed) return ''
+  const parts = trimmed.split(/[/\\]+/u).filter(Boolean)
+  return parts.length > 2 ? parts.slice(-2).join('/') : trimmed
+}
+
+function shortenSessionId(id: string): string {
+  const colonIdx = id.indexOf(':')
+  if (colonIdx !== -1) {
+    const prefix = id.slice(0, colonIdx)
+    const rest = id.slice(colonIdx + 1)
+    return rest.length > 12 ? `${prefix}:${rest.slice(0, 8)}` : id
+  }
+  return id.length > 12 ? id.slice(0, 8) : id
 }
 
 function normalizePolicy(policy?: OrchesAgentModelPolicy): OrchesAgentModelPolicy {
@@ -327,7 +359,7 @@ export function OrchesTab({
   disabled: boolean
   onState: (state: ManagementState) => void
 }) {
-  const { t } = usePanelI18n()
+  const { t, language } = usePanelI18n()
   const [busyAction, setBusyAction] = useState<'toggle' | 'clear' | string | null>(null)
   const [error, setError] = useState('')
   const [expandedAgents, setExpandedAgents] = useState<Record<string, boolean>>({})
@@ -377,6 +409,7 @@ export function OrchesTab({
     .filter(agent => !agent.installed && !agent.enabled && agent.kind !== 'custom')
     .sort((a, b) => a.agentId.localeCompare(b.agentId))
 
+  const agentNameById = new Map((connector?.agents ?? []).map(agent => [agent.agentId, agent.name]))
   const installedCount = otherAgents.filter(agent => agent.installed).length
   const readyCount = otherAgents.filter(agent => agent.installed && agent.enabled).length
   const connectorBusy = connectorCtrl ? connectorCtrl.busyActions.size > 0 : false
@@ -403,18 +436,20 @@ export function OrchesTab({
         )}
       </div>
 
-      <ToggleRow
-        label={t('orches.enableLabel')}
-        badge={
-          orchesEnabled
-            ? t('orches.readyBadge', { readyCount })
-            : t('orches.disabledBadge')
-        }
-        description={t('orches.enableDesc')}
-        checked={orchesEnabled}
-        disabled={disabled || busyAction !== null}
-        onChange={checked => { void runOrchesAction('toggle', { action: 'orchesToggle', enabled: checked }) }}
-      />
+      <SettingsGroup>
+        <ToggleRow
+          label={t('orches.enableLabel')}
+          badge={
+            orchesEnabled
+              ? t('orches.readyBadge', { readyCount })
+              : t('orches.disabledBadge')
+          }
+          description={t('orches.enableDesc')}
+          checked={orchesEnabled}
+          disabled={disabled || busyAction !== null}
+          onChange={checked => { void runOrchesAction('toggle', { action: 'orchesToggle', enabled: checked }) }}
+        />
+      </SettingsGroup>
 
       {error && <p className={detail.reason}>{error}</p>}
 
@@ -625,57 +660,79 @@ export function OrchesTab({
         </div>
       )}
 
-      <DisclosureRow
-        title={t('orches.bindingsTitle')}
-        icon={<IconChevronDownOutlineRegular />}
-        previewChevron={false}
+      <ExpandableCard
+        label={t('orches.bindingsTitle')}
+        badge={tCount(t, bindings.length, 'orches.bindingsCount.one', 'orches.bindingsCount.other')}
+        description={t('orches.bindingsHint')}
+        actions={bindings.length > 0 ? (
+          <Button
+            variant="outline"
+            size="sm"
+            className={detail.danger}
+            icon={<IconTrashOutlineRegular size={13} />}
+            disabled={disabled || busyAction !== null}
+            onClick={() => { void runOrchesAction('clear', { action: 'orchesClearBindings' }) }}
+          >
+            {busyAction === 'clear' ? t('orches.clearingBindings') : t('orches.clearBindings')}
+          </Button>
+        ) : undefined}
         open={bindingsOpen}
-        expandable
-        expandOnRowClick
-        collapsedContent={
-          <span className="aaBridgeDisclosureSummary">
-            {tCount(t, bindings.length, 'orches.bindingsCount.one', 'orches.bindingsCount.other')}
-          </span>
-        }
         onToggle={() => setBindingsOpen(current => !current)}
+        expandLabel={t('orches.expandBindings')}
+        collapseLabel={t('orches.collapseBindings')}
       >
-        <div className="aaBridgeDisclosureBody">
-          {bindings.length > 0 && (
-            <div className="aaBridgeActions">
-              <Button
-                variant="outline"
-                size="sm"
-                icon={<IconTrashOutlineRegular size={13} />}
-                disabled={disabled || busyAction !== null}
-                onClick={() => { void runOrchesAction('clear', { action: 'orchesClearBindings' }) }}
-              >
-                {busyAction === 'clear' ? t('orches.clearingBindings') : t('orches.clearBindings')}
-              </Button>
+        {bindings.length === 0 ? (
+          <div className="aaBridgeExpandCardRow">
+            <div className="aaBridgeExpandCardRowCopy">
+              <span className={field.hint}>{t('orches.bindingsEmpty')}</span>
             </div>
-          )}
-          <p className={field.hint}>{t('orches.bindingsHint')}</p>
-          {bindings.length === 0 ? (
-            <p className={field.hint}>{t('orches.bindingsEmpty')}</p>
-          ) : (
-            bindings.map(binding => (
-              <div key={binding.dshSessionId} className={field.field}>
-                <div className={field.head}>
-                  <span className={field.label}>
-                    <code>{binding.agentId}</code>
+          </div>
+        ) : (
+          bindings.map((binding) => {
+            const agentLabel = agentNameById.get(binding.agentId) ?? binding.agentId
+            const primaryTitle = binding.title || binding.parentTitle || agentLabel
+            const shortCwd = formatBindingCwd(binding.cwd)
+            const formattedTime = formatBindingTimestamp(binding.updatedAt, language)
+            const parsedTime = Date.parse(binding.updatedAt)
+            const fullTime = Number.isNaN(parsedTime)
+              ? binding.updatedAt
+              : new Date(parsedTime).toLocaleString(language)
+            const fromSessionText = binding.parentTitle && binding.parentTitle !== primaryTitle
+              ? t('orches.binding.fromSession', { title: binding.parentTitle })
+              : ''
+            const metaTooltip = [binding.parentTitle, binding.cwd, fullTime].filter(Boolean).join(' · ')
+            const metaText = [fromSessionText, shortCwd, formattedTime].filter(Boolean).join(' · ')
+            return (
+              <div key={binding.dshSessionId} className="aaBridgeExpandCardRow">
+                <div className="aaBridgeExpandCardRowCopy">
+                  <span className="aaBridgeControlTitleRow">
+                    <span className={field.label}>{primaryTitle}</span>
+                    {primaryTitle !== agentLabel && (
+                      <Tag tone="neutral" className="aaBridgeStatusTag">{agentLabel}</Tag>
+                    )}
+                    {binding.name && binding.name !== primaryTitle && (
+                      <Tag tone="neutral" className="aaBridgeStatusTag">{binding.name}</Tag>
+                    )}
                     {binding.modelId && (
-                      <Tag tone="neutral" className="aaBridgeStatusTag">
-                        {binding.modelId}
-                      </Tag>
+                      <Tag tone="neutral" className="aaBridgeStatusTag">{binding.modelId}</Tag>
                     )}
                     {binding.reasoningEffort && (
-                      <Tag tone="neutral" className="aaBridgeStatusTag">
-                        {binding.reasoningEffort}
-                      </Tag>
+                      <Tag tone="neutral" className="aaBridgeStatusTag">{binding.reasoningEffort}</Tag>
                     )}
-                    <Tag tone="neutral" className="aaBridgeStatusTag">
-                      {binding.updatedAt}
-                    </Tag>
                   </span>
+                  {metaText && (
+                    <span className={field.hint} title={metaTooltip || undefined}>
+                      {metaText}
+                    </span>
+                  )}
+                  <span
+                    className={detail.subjectSpec}
+                    title={`DSH: ${binding.dshSessionId} → Connector: ${binding.connectorSessionId}`}
+                  >
+                    {`DSH ${shortenSessionId(binding.dshSessionId)} → ${shortenSessionId(binding.connectorSessionId)}`}
+                  </span>
+                </div>
+                <div className="aaBridgeControlEnd">
                   <Button
                     variant="outline"
                     size="sm"
@@ -690,14 +747,11 @@ export function OrchesTab({
                     {t('orches.unbind')}
                   </Button>
                 </div>
-                <p className={field.hint}>
-                  DSH: <code>{binding.dshSessionId}</code> → Connector: <code>{binding.connectorSessionId}</code>
-                </p>
               </div>
-            ))
-          )}
-        </div>
-      </DisclosureRow>
+            )
+          })
+        )}
+      </ExpandableCard>
     </>
   )
 }

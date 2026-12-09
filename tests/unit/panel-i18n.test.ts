@@ -49,12 +49,14 @@ test('createPanelTranslator, formatTemplate, and tCount resolve languages and pa
 
   assert.equal(
     tZh('orches.summaryActive', { installedCount: 4, readyCount: 3 }),
-    '本机已发现 4 个 Agent（3 个已启用），支持 Orches 子 Agent 协同与 ACP 客户端连接。',
+    '本机已发现 4 个 Agent（3 个已启用），支持通过 DSH 协调本机 Agent 及接入 ACP 客户端。',
   )
   assert.equal(
     tEn('orches.summaryActive', { installedCount: 4, readyCount: 3 }),
-    'Detected 4 local agents (3 enabled) for Orches orchestration and ACP access.',
+    'Detected 4 local agents (3 enabled) for DSH orchestration and ACP client access.',
   )
+  assert.equal(tZh('orches.binding.fromSession', { title: '分析代码' }), '来自会话「分析代码」')
+  assert.equal(tEn('orches.binding.fromSession', { title: 'Inspect code' }), 'From session "Inspect code"')
 
   assert.equal(tEn('connections.aapPort', { port: 8080 }), 'Port 8080')
   assert.equal(formatTemplate('Hello {name}, {missing}!', { name: 'World' }), 'Hello World, {missing}!')
@@ -76,5 +78,16 @@ test('panel source files avoid ad-hoc language.startsWith("zh") outside src/pane
   for (const file of files) {
     const content = readFileSync(resolve(panelDir, file), 'utf8')
     assert.doesNotMatch(content, /language\.startsWith\(['"]zh['"]\)/u, `${file} should use src/panel/i18n.ts instead`)
+  }
+})
+
+test('orches locale strings reflect DSH orchestration without framing local agents as subagents', () => {
+  for (const [key, val] of Object.entries(PANEL_LOCALE_DICTS.zh)) {
+    if (!key.startsWith('orches.')) continue
+    assert.doesNotMatch(val, /子\s*Agent|子代理/u, `zh[${key}] should not describe local agents as subagents`)
+  }
+  for (const [key, val] of Object.entries(PANEL_LOCALE_DICTS.en)) {
+    if (!key.startsWith('orches.')) continue
+    assert.doesNotMatch(val, /\bsubagents?\b|child session/iu, `en[${key}] should not describe local agents as subagents`)
   }
 })

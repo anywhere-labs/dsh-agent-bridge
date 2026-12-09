@@ -44,7 +44,7 @@ export interface ConnectorToolsDeps {
   readonly inspectAgentCatalog?: (agentId: string, refresh?: boolean) => Promise<OrchesAgentCatalogSummary | undefined>
   readonly registerLaunchSelection?: (
     dshSessionId: string,
-    selection: { agentId: string; modelId?: string; reasoningEffort?: string },
+    selection: { agentId: string; modelId?: string; reasoningEffort?: string; title?: string; name?: string },
   ) => void
   readonly clearLaunchSelection?: (dshSessionId: string) => void
 }
@@ -461,13 +461,16 @@ export function createConnectorTools(deps: ConnectorToolsDeps): ToolDefinition[]
         )
       }
 
-      const optName = typeof rawArgs.name === 'string' && rawArgs.name ? rawArgs.name : undefined
+      const optName = typeof rawArgs.name === 'string' && rawArgs.name.trim() ? rawArgs.name.trim() : undefined
+      const trimmedDesc = rawArgs.description.trim()
       const childId = randomUUID() as SessionId
-      if (effectiveModel || effectiveEffort) {
+      if (effectiveModel || effectiveEffort || trimmedDesc || optName) {
         deps.registerLaunchSelection?.(String(childId), {
           agentId: rawArgs.agent,
           ...(effectiveModel ? { modelId: effectiveModel } : {}),
           ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
+          ...(trimmedDesc ? { title: trimmedDesc } : {}),
+          ...(optName ? { name: optName } : {}),
         })
       }
 

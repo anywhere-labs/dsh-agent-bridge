@@ -266,6 +266,8 @@ function toTokenUsage(session: Session): TokenUsage | undefined {
   return aapUsageToTokenCounts(session.usage, { fallbackToContextUsed: true })
 }
 
+const GENERIC_SESSION_TITLES = new Set(['new session', 'untitled', '新对话'])
+
 export class ConnectorTurnDriver {
   private readonly activeTurns = new Map<string, ActiveTurn>()
   private readonly openAaps = new Set<AapClient>()
@@ -273,6 +275,8 @@ export class ConnectorTurnDriver {
     agentId: string
     modelId?: string
     reasoningEffort?: string
+    title?: string
+    name?: string
   }>()
 
   constructor(
@@ -287,7 +291,7 @@ export class ConnectorTurnDriver {
 
   registerLaunchSelection(
     dshSessionId: string,
-    selection: { agentId: string; modelId?: string; reasoningEffort?: string },
+    selection: { agentId: string; modelId?: string; reasoningEffort?: string; title?: string; name?: string },
   ): void {
     this.pendingLaunchSelections.set(dshSessionId, { ...selection })
   }
@@ -413,6 +417,8 @@ export class ConnectorTurnDriver {
     const effectiveReasoningEffort = policy?.allowModelSelection
       ? (matchedLaunch?.reasoningEffort ?? binding?.reasoningEffort ?? policy?.defaultReasoningEffort)
       : (matchedLaunch?.reasoningEffort ?? policy?.defaultReasoningEffort ?? binding?.reasoningEffort)
+    const effectiveTitle = matchedLaunch?.title ?? binding?.title
+    const effectiveName = matchedLaunch?.name ?? binding?.name
 
     const desiredSelections = this.buildDesiredSelections(dshSessionId, effectiveModelId, effectiveReasoningEffort)
 
@@ -441,10 +447,14 @@ export class ConnectorTurnDriver {
         cwd,
         ...(effectiveModelId ? { modelId: effectiveModelId } : {}),
         ...(effectiveReasoningEffort ? { reasoningEffort: effectiveReasoningEffort } : {}),
+        ...(effectiveTitle ? { title: effectiveTitle } : {}),
+        ...(effectiveName ? { name: effectiveName } : {}),
       })
     } else if (
       effectiveModelId !== binding?.modelId
       || effectiveReasoningEffort !== binding?.reasoningEffort
+      || effectiveTitle !== binding?.title
+      || effectiveName !== binding?.name
     ) {
       await this.store.set(dshSessionId, {
         agentId,
@@ -452,6 +462,8 @@ export class ConnectorTurnDriver {
         cwd,
         ...(effectiveModelId ? { modelId: effectiveModelId } : {}),
         ...(effectiveReasoningEffort ? { reasoningEffort: effectiveReasoningEffort } : {}),
+        ...(effectiveTitle ? { title: effectiveTitle } : {}),
+        ...(effectiveName ? { name: effectiveName } : {}),
       })
     }
 
@@ -548,6 +560,8 @@ export class ConnectorTurnDriver {
           cwd,
           ...(effectiveModelId ? { modelId: effectiveModelId } : {}),
           ...(effectiveReasoningEffort ? { reasoningEffort: effectiveReasoningEffort } : {}),
+          ...(effectiveTitle ? { title: effectiveTitle } : {}),
+          ...(effectiveName ? { name: effectiveName } : {}),
         })
         started = await setupSessionAndSend(connectorSessionId)
       } else {
@@ -555,6 +569,21 @@ export class ConnectorTurnDriver {
         this.openAaps.delete(aap)
         throw error
       }
+    }
+
+    const fallbackTitle = !effectiveTitle && typeof started.view.session.title === 'string'
+      ? started.view.session.title.trim()
+      : ''
+    if (fallbackTitle && !GENERIC_SESSION_TITLES.has(fallbackTitle.toLowerCase())) {
+      await this.store.set(dshSessionId, {
+        agentId,
+        connectorSessionId,
+        cwd,
+        ...(effectiveModelId ? { modelId: effectiveModelId } : {}),
+        ...(effectiveReasoningEffort ? { reasoningEffort: effectiveReasoningEffort } : {}),
+        title: fallbackTitle,
+        ...(effectiveName ? { name: effectiveName } : {}),
+      }).catch(() => undefined)
     }
 
     const seenUserMsgKeys = new Set<string>(pending.map(p => p.key))

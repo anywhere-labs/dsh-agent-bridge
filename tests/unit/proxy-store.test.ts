@@ -13,14 +13,20 @@ test('ConnectorProxyStore persists bindings with 0600 permissions, reloads, and 
     assert.deepEqual(await store.list(), [])
 
     await Promise.all([
-      store.set('dsh-1', { agentId: 'pi', connectorSessionId: 'pi-sess-1', cwd: '/repo/a' }),
+      store.set('dsh-1', { agentId: 'pi', connectorSessionId: 'pi-sess-1', cwd: '/repo/a', title: 'Review PR #19', name: 'reviewer' }),
       store.set('dsh-2', { agentId: 'claude', connectorSessionId: 'cl-sess-2', cwd: '/repo/b' }),
     ])
 
     const list = await store.list()
     assert.equal(list.length, 2)
-    assert.equal((await store.get('dsh-1'))?.connectorSessionId, 'pi-sess-1')
-    assert.equal((await store.get('dsh-2'))?.agentId, 'claude')
+    const first = await store.get('dsh-1')
+    assert.equal(first?.connectorSessionId, 'pi-sess-1')
+    assert.equal(first?.title, 'Review PR #19')
+    assert.equal(first?.name, 'reviewer')
+    const second = await store.get('dsh-2')
+    assert.equal(second?.agentId, 'claude')
+    assert.equal(second?.title, undefined)
+    assert.equal(second?.name, undefined)
 
     if (process.platform !== 'win32') {
       const mode = (await stat(store.filePath)).mode & 0o777
@@ -32,7 +38,10 @@ test('ConnectorProxyStore persists bindings with 0600 permissions, reloads, and 
     assert.ok(raw.sessions['dsh-1'])
 
     const reloaded = new ConnectorProxyStore(dir)
-    assert.equal((await reloaded.get('dsh-1'))?.connectorSessionId, 'pi-sess-1')
+    const reloadedFirst = await reloaded.get('dsh-1')
+    assert.equal(reloadedFirst?.connectorSessionId, 'pi-sess-1')
+    assert.equal(reloadedFirst?.title, 'Review PR #19')
+    assert.equal(reloadedFirst?.name, 'reviewer')
     assert.equal((await reloaded.get('dsh-2'))?.cwd, '/repo/b')
 
     assert.equal(await reloaded.delete('dsh-1'), true)

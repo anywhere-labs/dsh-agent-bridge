@@ -15,6 +15,8 @@ export interface ConnectorSessionBinding {
   updatedAt: string
   modelId?: string
   reasoningEffort?: string
+  title?: string
+  name?: string
 }
 
 interface PersistedProxyStoreFile {
@@ -34,6 +36,8 @@ function isValidBinding(value: unknown): value is ConnectorSessionBinding {
     && typeof record.updatedAt === 'string'
     && (record.modelId === undefined || typeof record.modelId === 'string')
     && (record.reasoningEffort === undefined || typeof record.reasoningEffort === 'string')
+    && (record.title === undefined || typeof record.title === 'string')
+    && (record.name === undefined || typeof record.name === 'string')
   )
 }
 
@@ -102,6 +106,8 @@ export class ConnectorProxyStore {
     const reasoningEffort = typeof binding.reasoningEffort === 'string' && binding.reasoningEffort.trim()
       ? binding.reasoningEffort.trim()
       : undefined
+    const title = typeof binding.title === 'string' && binding.title.trim() ? binding.title.trim() : undefined
+    const name = typeof binding.name === 'string' && binding.name.trim() ? binding.name.trim() : undefined
     const next: ConnectorSessionBinding = {
       agentId: binding.agentId,
       connectorSessionId: binding.connectorSessionId,
@@ -109,6 +115,8 @@ export class ConnectorProxyStore {
       updatedAt: binding.updatedAt ?? new Date().toISOString(),
       ...(modelId ? { modelId } : {}),
       ...(reasoningEffort ? { reasoningEffort } : {}),
+      ...(title ? { title } : {}),
+      ...(name ? { name } : {}),
     }
     const op = this.writeQueue.then(async () => {
       await this.load()

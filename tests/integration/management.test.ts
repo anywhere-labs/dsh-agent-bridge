@@ -365,7 +365,13 @@ test('management exposes orches orchestration state, toggles runtime, and manage
     interactionPeer(host.ctx.connection))
 
     const store = new ConnectorProxyStore(host.acpHome)
-    await store.set('dsh-test-1', { agentId: 'pi', connectorSessionId: 'pi-ext-1', cwd: host.workspace })
+    await store.set('dsh-test-1', {
+      agentId: 'pi',
+      connectorSessionId: 'pi-ext-1',
+      cwd: host.workspace,
+      title: 'Inspect local repo',
+      name: 'inspector',
+    })
 
     const initialRes = await request()
     assert.equal(initialRes.status, 200)
@@ -376,6 +382,8 @@ test('management exposes orches orchestration state, toggles runtime, and manage
     assert.ok(initial.orches?.tools.includes('connector_subagent'))
     assert.equal(initial.orches?.bindings.length, 1)
     assert.equal(initial.orches?.bindings[0]?.agentId, 'pi')
+    assert.equal(initial.orches?.bindings[0]?.title, 'Inspect local repo')
+    assert.equal(initial.orches?.bindings[0]?.name, 'inspector')
 
     // Save per-agent model policy and verify persistence across orchesToggle
     const savePolicyRes = await request({
