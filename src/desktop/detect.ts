@@ -31,7 +31,7 @@ function inferScheme(executablePath: string, launchArgs: readonly string[]): Des
   if (/desktop-workbench/iu.test(joined)) {
     return 'agents-anywhere-desktop'
   }
-  if (/desktop-v3|agents[- ]anywhere\.app|agents anywhere\.exe|agentsanywhere|(?:^|\/)agents-anywhere$/iu.test(joined)) {
+  if (/desktop-v3|agents[- ]anywhere\.app|agents anywhere\.exe|agentsanywhere|(?:^|\/)agents-anywhere$/imu.test(joined)) {
     return 'dev.agentsanywhere.desktop.v3'
   }
   return 'agents-anywhere-desktop'

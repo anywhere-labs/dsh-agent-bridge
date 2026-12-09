@@ -193,6 +193,27 @@ test('detectDesktop validates connector-runtime.json records, yields only when r
     assert.equal(v3PackagedRunning.scheme, V3_DESKTOP_PROTOCOL)
   }
 
+  // Linux packaged `agents-anywhere` must still match V3_DESKTOP_PROTOCOL even with trailing newline or extra launchArgs.
+  if (process.platform !== 'win32') {
+    const linuxBin = join(home, 'linux-bin', 'agents-anywhere')
+    await mkdir(dirname(linuxBin), { recursive: true })
+    await writeFile(linuxBin, '#!/bin/sh\n')
+    await chmod(linuxBin, 0o755)
+    for (const args of [[], ['--profile', 'default']]) {
+      await writeRuntimeRecord(home, {
+        platform: 'linux',
+        executablePath: linuxBin,
+        launchArgs: args,
+        packaged: true,
+      })
+      const linuxRunning = await detectDesktop(home, 'linux', async () => true)
+      assert.equal(linuxRunning.status, 'running')
+      if (linuxRunning.status === 'running') {
+        assert.equal(linuxRunning.scheme, V3_DESKTOP_PROTOCOL)
+      }
+    }
+  }
+
   // Running v2 (`desktop-workbench`) -> running with V2_DESKTOP_PROTOCOL
   const v2DevDir = join(home, 'desktop-workbench')
   await mkdir(v2DevDir, { recursive: true })
