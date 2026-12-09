@@ -7,13 +7,14 @@ import { execFile } from 'node:child_process'
 import { readFile, readdir, readlink } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { promisify } from 'node:util'
-import { runTasklist, windowsPowerShell } from '../autostart.js'
+import {
+  isChromiumHelperArgs, isCrashpadArgs, parseTasklistCsv, queryWindowsProcesses, runTasklist,
+  type RunPowerShell, type RunTasklist,
+} from '../windows-process.js'
 
 const run = promisify(execFile)
-const HELPER_ARGUMENT = /(?:^|\s)--type(?:=|\s)/
 const BACKEND_ARGUMENT = /[\\/]backend[\\/]index\.js(?=["'\s]|$)/i
 const CONNECTOR_ARGUMENT = /(?:(?:^|[\s"'\\/])(?:desktop-entry\.mjs|connector\.js|aa-connector)(?:["'\s]|$)|(?:^|\s)--shutdown-on-stdin-close(?:\s|$))/i
-const CRASHPAD_ARGUMENT = /(?:^|\s)--(?:initial-client-data|crashpad-handler)(?:=|\s|$)|(?:^|\s)--monitor-self(?:[=\s-]|$)/i
 
 export interface DesktopProcessTarget {
   executablePath: string
@@ -34,14 +35,11 @@ function samePath(left: string, right: string, platform: string): boolean {
 }
 
 function isHelperOrSubprocess(candidate: DesktopProcessCandidate): boolean {
-  const crashpadDatabase = /(?:^|\s)--database=\S/i.test(candidate.commandLine)
-    && /(?:^|\s)--(?:no-rate-limit|metrics-dir=|annotation=|url=)/i.test(candidate.commandLine)
   return Boolean(
-    HELPER_ARGUMENT.test(candidate.commandLine)
+    isChromiumHelperArgs(candidate.commandLine)
+    || isCrashpadArgs(candidate.commandLine)
     || BACKEND_ARGUMENT.test(candidate.commandLine)
     || CONNECTOR_ARGUMENT.test(candidate.commandLine)
-    || CRASHPAD_ARGUMENT.test(candidate.commandLine)
-    || crashpadDatabase
     || candidate.electronRunAsNode,
   )
 }
@@ -108,30 +106,78 @@ async function macProcesses(): Promise<DesktopProcessCandidate[]> {
   return stdout.split('\n').filter(Boolean).map(commandLine => ({ commandLine }))
 }
 
-async function windowsProcesses(target: DesktopProcessTarget): Promise<DesktopProcessCandidate[]> {
+const MAX_VERIFIED_CACHE = 8
+const VERIFIED_PID_TTL_MS = 30_000
+const verifiedWindowsDesktopPids = new Map<string, { pid: number; verifiedAt: number }>()
+
+/** Clear cached Windows verified-PID entries (intended for tests). */
+export function clearWindowsDesktopCache(): void {
+  verifiedWindowsDesktopPids.clear()
+}
+
+function windowsTargetCacheKey(target: DesktopProcessTarget): string {
+  return JSON.stringify([target.packaged, target.executablePath.toLowerCase(), target.launchArgs.map(a => a.toLowerCase())])
+}
+
+function rememberVerifiedPid(key: string, pid: number, verifiedAt: number): void {
+  if (verifiedWindowsDesktopPids.has(key)) verifiedWindowsDesktopPids.delete(key)
+  else if (verifiedWindowsDesktopPids.size >= MAX_VERIFIED_CACHE) {
+    const oldest = verifiedWindowsDesktopPids.keys().next().value
+    if (oldest !== undefined) verifiedWindowsDesktopPids.delete(oldest)
+  }
+  verifiedWindowsDesktopPids.set(key, { pid, verifiedAt })
+}
+
+export interface DesktopRunningDeps {
+  readonly tasklist?: RunTasklist
+  readonly powershell?: RunPowerShell
+  readonly now?: () => number
+  readonly env?: NodeJS.ProcessEnv
+}
+
+async function isWindowsDesktopRunning(target: DesktopProcessTarget, deps: DesktopRunningDeps = {}): Promise<boolean> {
   const imageName = basename(target.executablePath.replaceAll('\\', '/'))
+  const lowerImage = imageName.toLowerCase()
+  const env = deps.env ?? process.env
+  const now = (deps.now ?? Date.now)()
+  const key = windowsTargetCacheKey(target)
+  let tasklistAttempted = false
+
   if (/^[\x20-\x7e]+$/u.test(imageName)) {
-    const fast = await runTasklist(process.env)
+    tasklistAttempted = true
+    const fast = await (deps.tasklist ?? runTasklist)(env)
     if (fast.code === 0) {
-      const runningImages = new Set<string>()
-      for (const line of fast.stdout.split(/\r?\n/u)) {
-        const match = /^"([^"]+)","(\d+)"/u.exec(line.trim())
-        if (match?.[1]) runningImages.add(match[1].toLowerCase())
-      }
-      if (runningImages.size > 0 && !runningImages.has(imageName.toLowerCase())) {
-        return []
+      const parsed = parseTasklistCsv(fast.stdout)
+      if (parsed.length > 0) {
+        if (!parsed.some(row => row.image === lowerImage)) {
+          verifiedWindowsDesktopPids.delete(key)
+          return false
+        }
+        const cached = verifiedWindowsDesktopPids.get(key)
+        if (cached && now - cached.verifiedAt >= 0 && now - cached.verifiedAt < VERIFIED_PID_TTL_MS
+          && parsed.some(row => row.pid === cached.pid && row.image === lowerImage)) {
+          return true
+        }
       }
     }
   }
-  const escaped = imageName.replaceAll("'", "''")
-  const script = `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $ErrorActionPreference = 'Stop'; @(Get-CimInstance Win32_Process -Filter "Name = '${escaped}'" | Select-Object ExecutablePath,CommandLine) | ConvertTo-Json -Compress`
-  const encoded = Buffer.from(script, 'utf16le').toString('base64')
-  const { stdout } = await run(windowsPowerShell(process.env), ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
-    timeout: 5_000,
-    windowsHide: true,
-    maxBuffer: 2 * 1024 * 1024,
+
+  const rows = await queryWindowsProcesses([imageName], {
+    env,
+    timeoutMs: 5_000,
+    skipTasklist: tasklistAttempted,
+    ...(deps.powershell ? { powershell: deps.powershell } : {}),
   })
-  return parseWindowsProcesses(stdout)
+  const matched = rows.find(row => matchesDesktopProcess(target, {
+    ...(row.executablePath ? { executablePath: row.executablePath } : {}),
+    commandLine: row.command,
+  }, 'win32'))
+  if (matched) {
+    rememberVerifiedPid(key, matched.pid, now)
+    return true
+  }
+  verifiedWindowsDesktopPids.delete(key)
+  return false
 }
 
 /** ConvertTo-Json receives no input when no process matches and prints nothing, not `[]`. */
@@ -188,14 +234,17 @@ async function linuxProcesses(target: DesktopProcessTarget): Promise<DesktopProc
 }
 
 /** A failed process query must not turn an installation record into proof of a live app. */
-export async function isDesktopRunning(target: DesktopProcessTarget, platform = process.platform): Promise<boolean> {
+export async function isDesktopRunning(
+  target: DesktopProcessTarget,
+  platform = process.platform,
+  deps?: DesktopRunningDeps,
+): Promise<boolean> {
+  if (platform === 'win32') return isWindowsDesktopRunning(target, deps)
   const processes = platform === 'darwin'
     ? await macProcesses()
-    : platform === 'win32'
-      ? await windowsProcesses(target)
-      : platform === 'linux'
-        ? await linuxProcesses(target)
-        : []
+    : platform === 'linux'
+      ? await linuxProcesses(target)
+      : []
   return processes.some(candidate => {
     if (platform === 'darwin') {
       if (!extractCommandPrefix(candidate.commandLine, target.executablePath)) return false

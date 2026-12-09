@@ -24,6 +24,19 @@ import {
   type ConnectorOwnership, type ConnectorPairingSummary, type ConnectorPendingLogin,
   type ConnectorSettings, type ConnectorStatusSummary, type StartupFailureDiagnostic,
 } from './management-contract.js'
+import { terminateProcessTree } from './windows-process.js'
+
+async function waitWithTimeout(promise: Promise<void>, timeoutMs: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise.then(() => true),
+      new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), timeoutMs) }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
 
 /**
  * Resolve the server URL passed to `aa.v3.LocalAdmin.login_start`.
@@ -742,19 +755,18 @@ export class ConnectorSupervisor {
       child.stdin?.end()
     } catch { /* ignore */ }
 
-    const graceful = await Promise.race([
-      exited.then(() => true),
-      delay(STOP_TIMEOUT_MS).then(() => false),
-    ])
-    if (!graceful && child.exitCode === null && child.signalCode === null) {
-      try { child.kill('SIGTERM') } catch { /* ignore */ }
-      const terminated = await Promise.race([
-        exited.then(() => true),
-        delay(KILL_TIMEOUT_MS).then(() => false),
-      ])
-      if (!terminated && child.exitCode === null && child.signalCode === null) {
-        try { child.kill('SIGKILL') } catch { /* ignore */ }
-        await Promise.race([exited, delay(500)])
+    const graceful = await waitWithTimeout(exited, STOP_TIMEOUT_MS)
+    if (!graceful && typeof child.exitCode !== 'number' && typeof child.signalCode !== 'string') {
+      if (process.platform === 'win32') {
+        await terminateProcessTree(child)
+        await waitWithTimeout(exited, 500)
+      } else {
+        try { child.kill('SIGTERM') } catch { /* ignore */ }
+        const terminated = await waitWithTimeout(exited, KILL_TIMEOUT_MS)
+        if (!terminated && typeof child.exitCode !== 'number' && typeof child.signalCode !== 'string') {
+          try { child.kill('SIGKILL') } catch { /* ignore */ }
+          await waitWithTimeout(exited, 500)
+        }
       }
     }
   }

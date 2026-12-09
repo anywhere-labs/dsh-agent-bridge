@@ -8,7 +8,7 @@ import test from 'node:test'
 import { detectDesktop } from '../../src/desktop/detect.js'
 import { desktopLaunchUrl, V2_DESKTOP_PROTOCOL, V3_DESKTOP_PROTOCOL } from '../../src/desktop/launch.js'
 import { localRuntimePath } from '../../src/desktop/local-runtime.js'
-import { matchesDesktopProcess, parseWindowsProcesses } from '../../src/desktop/process.js'
+import { clearWindowsDesktopCache, isDesktopRunning, matchesDesktopProcess, parseWindowsProcesses } from '../../src/desktop/process.js'
 
 async function writeRuntimeRecord(home: string, desktop: Record<string, unknown>): Promise<void> {
   const file = localRuntimePath(home)
@@ -324,4 +324,52 @@ test('desktopLaunchUrl builds valid URLs for both v3 and v2 protocols', () => {
     desktopLaunchUrl(V2_DESKTOP_PROTOCOL, 'flow_123'),
     'agents-anywhere-desktop://onboarding?source=dsh-plugin&flowId=flow_123',
   )
+})
+
+test('isDesktopRunning on win32 uses bounded verified-PID tasklist fast-path and re-verifies on TTL expiry or PID change', async (t) => {
+  clearWindowsDesktopCache()
+  t.after(() => clearWindowsDesktopCache())
+
+  const exe = 'C:\\Program Files\\Agents Anywhere\\Agents Anywhere.exe'
+  const target = { executablePath: exe, launchArgs: [], packaged: true }
+  const encodeRows = (value: unknown) => `${Buffer.from(JSON.stringify(value), 'utf8').toString('base64')}\r\n`
+
+  let nowMs = 1_000_000
+  let tasklistCsv = '"System","4"\r\n"Agents Anywhere.exe","500"\r\n'
+  let psResponse = encodeRows([{ ProcessId: 500, ExecutablePath: exe, CommandLine: `"${exe}"` }])
+  let psCalls = 0
+  const deps = {
+    env: {},
+    now: () => nowMs,
+    tasklist: async () => ({ code: 0, stdout: tasklistCsv, stderr: '' }),
+    powershell: async () => {
+      psCalls++
+      return { code: 0, stdout: psResponse, stderr: '' }
+    },
+  }
+
+  // 1. First poll invokes PowerShell once and caches verified PID 500.
+  assert.equal(await isDesktopRunning(target, 'win32', deps), true)
+  assert.equal(psCalls, 1)
+
+  // 2. Subsequent polls within 30s reuse tasklist verification without spawning PowerShell.
+  nowMs += 10_000
+  assert.equal(await isDesktopRunning(target, 'win32', deps), true)
+  assert.equal(psCalls, 1)
+
+  // 3. After 30s TTL expiry, PowerShell re-verifies once.
+  nowMs += 25_000
+  assert.equal(await isDesktopRunning(target, 'win32', deps), true)
+  assert.equal(psCalls, 2)
+
+  // 4. Different PID matching image name (e.g. Crashpad orphan) bypasses cache -> PowerShell filters it out.
+  tasklistCsv = '"Agents Anywhere.exe","600"\r\n'
+  psResponse = encodeRows([{ ProcessId: 600, ExecutablePath: exe, CommandLine: `"${exe}" --no-rate-limit --database=C:\\Crashpad --initial-client-data=1` }])
+  assert.equal(await isDesktopRunning(target, 'win32', deps), false)
+  assert.equal(psCalls, 3)
+
+  // 5. Disappeared image returns false via tasklist without touching PowerShell.
+  tasklistCsv = '"System","4"\r\n'
+  assert.equal(await isDesktopRunning(target, 'win32', deps), false)
+  assert.equal(psCalls, 3)
 })

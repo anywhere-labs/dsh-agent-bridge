@@ -14,12 +14,13 @@
  * Node built-ins only.
  */
 
-import { execFile, spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
+import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { watch, type FSWatcher } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { createConnection, createServer, type AddressInfo } from 'node:net'
 import { dirname, posix, win32 } from 'node:path'
+import { runPowerShell, runTasklist, windowsPowerShell, windowsTasklist, type RunPowerShell, type RunTasklist, type ScriptResult } from './windows-process.js'
 
 /** DSH Desktop's argument for a start with the tray only, no window; a running instance leaves its windows alone. */
 export const BACKGROUND_ARGUMENT = '--next-background'
@@ -95,52 +96,7 @@ export function launchEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 export type Spawn = (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess
-
-/** How a Windows PowerShell script ended; `code` is null when it did not start or did not finish. */
-export interface ScriptResult {
-  readonly code: number | null
-  readonly stdout: string
-  readonly stderr: string
-}
-
-export type RunPowerShell = (script: string, env: NodeJS.ProcessEnv) => Promise<ScriptResult>
-export type RunTasklist = (env: NodeJS.ProcessEnv) => Promise<ScriptResult>
-
-/** Windows PowerShell 5.1, part of every supported Windows release; by path, so `PATH` cannot replace it. */
-export function windowsPowerShell(env: NodeJS.ProcessEnv): string {
-  const root = Object.entries(env).find(([name]) => name.toLowerCase() === 'systemroot')?.[1]
-  return win32.join(root || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-}
-
-/** Windows `tasklist.exe` by SystemRoot path, so `PATH` cannot replace it. */
-export function windowsTasklist(env: NodeJS.ProcessEnv): string {
-  const root = Object.entries(env).find(([name]) => name.toLowerCase() === 'systemroot')?.[1]
-  return win32.join(root || 'C:\\Windows', 'System32', 'tasklist.exe')
-}
-
-/** List Windows processes as CSV without headers via native `tasklist.exe` (fast-path, no .NET CLR startup). */
-export function runTasklist(env: NodeJS.ProcessEnv): Promise<ScriptResult> {
-  return new Promise(resolve => {
-    execFile(windowsTasklist(env), ['/NH', '/FO', 'CSV'],
-      { env, windowsHide: true, timeout: 10_000, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
-        if (error === null) { resolve({ code: 0, stdout, stderr }); return }
-        resolve({ code: typeof error.code === 'number' ? error.code : null, stdout,
-          stderr: stderr || (error.killed ? 'no answer within 10 s' : error.message) })
-      })
-  })
-}
-
-/** Run a one-line script without a console window. Its output is read as UTF-8; keep it ASCII. */
-export function runPowerShell(script: string, env: NodeJS.ProcessEnv): Promise<ScriptResult> {
-  return new Promise(resolve => {
-    execFile(windowsPowerShell(env), ['-NoProfile', '-NonInteractive', '-Command', script],
-      { env, windowsHide: true, timeout: 30_000, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
-        if (error === null) { resolve({ code: 0, stdout, stderr }); return }
-        resolve({ code: typeof error.code === 'number' ? error.code : null, stdout,
-          stderr: stderr || (error.killed ? 'no answer within 30 s' : error.message) })
-      })
-  })
-}
+export { runPowerShell, runTasklist, windowsPowerShell, windowsTasklist, type RunPowerShell, type RunTasklist, type ScriptResult }
 
 /**
  * Explorer starts the app through the desktop's folder view (`ShellWindows.FindWindowSW` with SWC_DESKTOP 8 and

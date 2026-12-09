@@ -4,7 +4,8 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { mkdir, open, readdir, readFile, realpath, rm, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, join, win32 } from 'node:path'
-import { appBundle, desktopLaunch, runPowerShell, runTasklist, type DesktopLaunch, type RunPowerShell, type RunTasklist } from './autostart.js'
+import { appBundle, desktopLaunch, type DesktopLaunch } from './autostart.js'
+import { isChromiumHelperArgs, isCrashpadArgs, parseTasklistCsv, queryWindowsProcesses, windowsProcessRows, type ProcessRow, type RunPowerShell, type RunTasklist } from './windows-process.js'
 import { bundledCli, checkProfile, exists } from './cli-launch.js'
 import type { LauncherTarget } from './launcher.js'
 import type { EndpointRecord } from './endpoint.js'
@@ -391,73 +392,7 @@ export function applicationLaunch(app: Application, platform = process.platform,
     ...(inspectorHiddenStart ? { inspectorHiddenStart: true } : {}),
   }
 }
-/**
- * The launcher may be the only process with a registered image name. Fetch command lines through
- * CIM only for other matching processes. Base64 preserves Unicode paths across the PowerShell console code page.
- * Skip unstarted `CREATE_SUSPENDED` orphans (0 CPU ticks, every thread stuck in Wait/Suspended for >= 1s),
- * which Windows leaves behind if a previous launcher was force-killed between `CreateProcessW` and `ResumeThread`.
- */
-const WINDOWS_PROCESSES = `
-$ErrorActionPreference = 'Stop'
-$names = ConvertFrom-Json $env:DSH_BRIDGE_PROCESS_NAMES
-$ids = @(foreach ($name in $names) {
-  foreach ($p in [Diagnostics.Process]::GetProcessesByName($name)) {
-    if ($p.Id -eq [int]$env:DSH_BRIDGE_LAUNCHER_PID) { continue }
-    try { if ($p.HasExited) { continue } } catch {}
-    $suspendedOrphan = $false
-    try {
-      $threads = @($p.Threads)
-      if ($threads.Count -gt 0 -and $p.TotalProcessorTime.Ticks -eq 0 -and ([DateTime]::Now - $p.StartTime).TotalSeconds -ge 1) {
-        $active = @($threads | Where-Object { $_.ThreadState -ne 'Wait' -or $_.WaitReason -ne 'Suspended' })
-        if ($active.Count -eq 0) { $suspendedOrphan = $true }
-      }
-    } catch {}
-    if ($suspendedOrphan) { continue }
-    $p.Id
-  }
-})
-$rows = @()
-if ($ids.Count) {
-  $filter = ($ids | ForEach-Object { "ProcessId = $_" }) -join " OR "
-  $rows = @(Get-CimInstance Win32_Process -Filter $filter -Property ProcessId,ExecutablePath,CommandLine | Select-Object ProcessId,ExecutablePath,CommandLine)
-}
-$json = ConvertTo-Json -InputObject $rows -Compress
-[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
-`
-export interface ProcessRow {
-  pid: number
-  command: string
-  executablePath?: string
-}
-/** The rows in WINDOWS_PROCESSES' output; a single process comes as an object instead of an array. */
-export function windowsProcessRows(output: string): ProcessRow[] {
-  const trimmed = Buffer.from(output.trim(), 'base64').toString('utf8').trim()
-  if (!trimmed) return []
-  const listed = JSON.parse(trimmed) as unknown
-  const entries = Array.isArray(listed) ? listed : listed ? [listed] : []
-  const rows: ProcessRow[] = []
-  for (const item of entries) {
-    if (!item || typeof item !== 'object') continue
-    const p = item as { ProcessId?: unknown; CommandLine?: unknown; ExecutablePath?: unknown }
-    if (typeof p.ProcessId !== 'number' || !Number.isSafeInteger(p.ProcessId)) continue
-    rows.push({
-      pid: p.ProcessId,
-      command: typeof p.CommandLine === 'string' ? p.CommandLine : '',
-      ...(typeof p.ExecutablePath === 'string' && p.ExecutablePath ? { executablePath: p.ExecutablePath } : {}),
-    })
-  }
-  return rows
-}
-/** Parse `tasklist /NH /FO CSV` output into lower-cased image names and PIDs. */
-export function parseTasklistCsv(output: string): { image: string, pid: number }[] {
-  const rows: { image: string, pid: number }[] = []
-  for (const line of output.split(/\r?\n/u)) {
-    const match = /^"([^"]+)","(\d+)"/u.exec(line.trim())
-    if (!match) continue
-    rows.push({ image: match[1]!.toLowerCase(), pid: Number(match[2]) })
-  }
-  return rows
-}
+export { parseTasklistCsv, windowsProcessRows, type ProcessRow }
 
 /** Whether any non-launcher Windows process shares an executable basename with `apps`. */
 export function hasOtherWindowsProcess(apps: readonly Application[], rows: readonly { image: string, pid: number }[], ownPid = process.pid): boolean {
@@ -482,18 +417,12 @@ export async function runningApplications(apps: Application[], options: RunningA
   let rows: ProcessRow[]
   if (platform === 'win32') {
     const basenames = apps.map(app => win32.basename(app.launcher.runtime))
-    if (basenames.every(name => /^[\x20-\x7e]+$/u.test(name))) {
-      const fast = await (options.tasklist ?? runTasklist)(env)
-      if (fast.code === 0) {
-        const parsed = parseTasklistCsv(fast.stdout)
-        if (parsed.length > 0 && !hasOtherWindowsProcess(apps, parsed, ownPid)) return []
-      }
-    }
-    const names = basenames.map(name => name.replace(/\.exe$/iu, ''))
-    const result = await (options.powershell ?? runPowerShell)(WINDOWS_PROCESSES, { ...env,
-      DSH_BRIDGE_PROCESS_NAMES: JSON.stringify([...new Set(names)]), DSH_BRIDGE_LAUNCHER_PID: String(ownPid) })
-    if (result.code !== 0) throw new Error(`Cannot list processes: ${result.stderr.trim() || `Windows PowerShell exited ${result.code}`}`)
-    rows = windowsProcessRows(result.stdout)
+    rows = await queryWindowsProcesses(basenames, {
+      env,
+      excludePid: ownPid,
+      ...(options.tasklist ? { tasklist: options.tasklist } : {}),
+      ...(options.powershell ? { powershell: options.powershell } : {}),
+    })
   } else {
     const { stdout } = await exec('ps', ['-axo', 'pid=,args='])
     rows = stdout.split('\n').map(line => { const m = /^\s*(\d+)\s+(.*)$/u.exec(line); return { pid: Number(m?.[1]), command: m?.[2] ?? '' } })
@@ -502,13 +431,7 @@ export async function runningApplications(apps: Application[], options: RunningA
 }
 
 function isAuxiliaryProcessArgs(rest: string): boolean {
-  // Electron crashpad_handler on Windows spawns the main executable itself without `--type=`.
-  if (/(?:^|\s)--(?:initial-client-data|crashpad-handler)(?:=|\s|$)/iu.test(rest)) return true
-  if (/(?:^|\s)--monitor-self(?:[=\s-]|$)/iu.test(rest)) return true
-  if (/(?:^|\s)--database=\S/iu.test(rest) && /(?:^|\s)--(?:no-rate-limit|metrics-dir=|annotation=|url=)/iu.test(rest)) return true
-  // Chromium / Electron subprocesses.
-  if (/(?:^|\s)--type(?:=|\s)/iu.test(rest)) return true
-  if (/(?:^|\s)--(?:utility-sub-type|service-sandbox-type|mojo-platform-channel-handle|field-trial-handle|renderer-client-id|gpu-preferences)=/iu.test(rest)) return true
+  if (isCrashpadArgs(rest) || isChromiumHelperArgs(rest)) return true
   // Electron in Node mode (launchers, CLI helpers, bundled Node scripts, workers).
   if (/(?:^|\s)--expose-internals(?:\s|$)/iu.test(rest)) return true
   if (/\.(?:[cm]?[jt]sx?|node)"?(?:\s|$)/iu.test(rest)) return true

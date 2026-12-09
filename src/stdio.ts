@@ -25,6 +25,7 @@ import { defaultHome, endpointsDirectory } from './paths.js'
 import { withStartupLock } from './startup-lock.js'
 import { readStartup, writePrivateJson } from './startup-settings.js'
 import { peekStdioProtocol, type ProtocolMode } from './stdio-protocol.js'
+import { terminateProcessTree } from './windows-process.js'
 
 interface Options { app?: string, home: string, instance?: string, protocol: ProtocolMode, check: boolean, ensureStarted: boolean, list: boolean, start: boolean, startTimeout: number }
 
@@ -160,10 +161,13 @@ async function connect(options: Options, signal?: AbortSignal): Promise<DshConne
       if (!(await isStartableConnectError(error, options.home))) throw error
     }
     // Even a pinned editor must not open a second DSH beside another running application.
-    const [live, runningApps] = await Promise.all([reachableInstances(options.home), runningApplications(apps)])
+    const live = await reachableInstances(options.home)
+    const runningApps = live.length > 0 ? [] : await runningApplications(apps)
     if (live.length || runningApps.length) {
-      process.stderr.write(runningApps.length
-        ? `dsh-agent-bridge: DSH（${runningApps.map(a => a.name).join('、')}）已运行，等待目标插件就绪；不会启动第二个应用。\n`
+      const names = [...new Set((runningApps.length ? runningApps.map(a => a.name) : live.map(r => r.application?.name))
+        .filter((name): name is string => Boolean(name)))]
+      process.stderr.write(names.length
+        ? `dsh-agent-bridge: DSH（${names.join('、')}）已运行，等待目标插件就绪；不会启动第二个应用。\n`
         : 'dsh-agent-bridge: DSH 已运行，等待目标插件就绪；不会启动第二个应用。\n')
       // An app that was still quitting counted as running: once no DSH runs, start one rather than wait out the timeout.
       let queryFailures = 0
@@ -212,14 +216,16 @@ async function startAndConnect(options: Options, launch: DesktopLaunch, apps: Ap
   }
   if (started.notHidden !== undefined) process.stderr.write(`dsh-agent-bridge: 无法隐藏启动 ${launch.name}（${started.notHidden}），应用可能显示窗口。\n`)
   let exited: { at: number; code: number | null; signal: NodeJS.Signals | null } | undefined
+  let onExit: ((code: number | null, exitSignal: NodeJS.Signals | null) => void) | undefined
   const child = !launch.waitForExit ? started.child : undefined
   if (child) {
     if (typeof child.exitCode === 'number' || typeof child.signalCode === 'string') {
       exited = { at: Date.now(), code: child.exitCode, signal: child.signalCode }
     } else {
-      child.once('exit', (code, exitSignal) => {
+      onExit = (code, exitSignal) => {
         exited = { at: Date.now(), code, signal: exitSignal }
-      })
+      }
+      child.once('exit', onExit)
     }
   }
   try {
@@ -241,7 +247,7 @@ async function startAndConnect(options: Options, launch: DesktopLaunch, apps: Ap
     await record(true, `${launch.name}: Bridge connected`)
     return connection
   } catch (error) {
-    if (launch.environment?.ELECTRON_RUN_AS_NODE === '1') started.child?.kill('SIGTERM')
+    if (launch.environment?.ELECTRON_RUN_AS_NODE === '1' && started.child) await terminateProcessTree(started.child)
     if (signal?.aborted) throw error
     if (error instanceof Error && /提前退出/u.test(error.message)) throw error
     await record(false, `${launch.name}: Bridge did not become ready within ${options.startTimeout}s`)
@@ -250,6 +256,8 @@ async function startAndConnect(options: Options, launch: DesktopLaunch, apps: Ap
         + `当前 Profile 需要启用插件 ${PLUGIN}；DSH 正在首次设置、恢复或升级时，请先完成。`)
     }
     throw new Error(`无法连接 ${launch.name}：${errorText(error)}`)
+  } finally {
+    if (child && onExit) child.off('exit', onExit)
   }
 }
 
