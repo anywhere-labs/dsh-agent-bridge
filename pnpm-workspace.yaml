@@ -3,3 +3,5 @@ allowBuilds:
   koffi: true
 minimumReleaseAgeExclude:
   - '@deepseek-ai/*'
+  - meshcall
+  - 'meshcall-router-*'

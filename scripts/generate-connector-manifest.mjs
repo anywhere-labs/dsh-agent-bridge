@@ -47,7 +47,10 @@ const externalDepNames = [
 const externalDeps = {}
 for (const name of externalDepNames) {
   const spec = pkg.dependencies?.[name]
-  if (typeof spec === 'string' && spec) externalDeps[name] = spec
+  if (typeof spec !== 'string' || !spec) continue
+  // meshcall 0.5.0 and 0.5.1 share identical meshcall-ts runtime APIs (only meshcall-router binaries
+  // changed), so keep the 0.5.x hot-update compatibility floor at ^0.5.0 for installed v1.0.2 plugins.
+  externalDeps[name] = name === 'meshcall' && /^[\^~]?0\.5\.\d+$/u.test(spec) ? '^0.5.0' : spec
 }
 
 const fileName = `connector-${sha256.slice(0, 12)}.mjs`

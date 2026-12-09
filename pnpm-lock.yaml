@@ -21,8 +21,8 @@ importers:
         specifier: ^6.0.0
         version: 6.0.0
       meshcall:
-        specifier: 0.5.0
-        version: 0.5.0(@opentelemetry/api@1.10.0)
+        specifier: ^0.5.1
+        version: 0.5.1(@opentelemetry/api@1.10.0)
       ws:
         specifier: ^8.18.0
         version: 8.23.1
@@ -35,7 +35,7 @@ importers:
         version: file:vendor/connector/anywhere-labs-aa-connector-v3-3.0.0-beta.2.tgz(@anthropic-ai/sdk@1.17.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@opentelemetry/api@1.10.0)
       '@anywhere-labs/aap':
         specifier: file:./vendor/aap/anywhere-labs-aap-0.1.0.tgz
-        version: file:vendor/aap/anywhere-labs-aap-0.1.0.tgz(meshcall@0.5.0(@opentelemetry/api@1.10.0))
+        version: file:vendor/aap/anywhere-labs-aap-0.1.0.tgz(meshcall@0.5.1(@opentelemetry/api@1.10.0))
       '@deepseek-ai/cordis':
         specifier: 4.2.0-alpha.3
         version: 4.2.0-alpha.3(@deepseek-ai/cordis-plugin-include@1.2.0-alpha.3)(@deepseek-ai/cordis-plugin-loader@1.2.0-alpha.3)
@@ -2431,19 +2431,9 @@ packages:
     resolution: {integrity: sha512-Snk314V5ayFLhp3fkUREub6WtjBfPdCPY1Ln8/8munuLuiYhsABgBVWsozAG+MWMbVEvcdcpbi9R7ww22l9Q3g==}
     engines: {node: '>=18'}
 
-  meshcall-router-darwin-arm64@0.5.0:
-    resolution: {integrity: sha512-03qrZoOIFB5B0ILs5i7QgZyAeE9w4Hafw6xkOlNRpqh4Znd6M4xTClnrIOt2U/SHlUCxGPhXFQ/km4wtVcQRXA==}
-    cpu: [arm64]
-    os: [darwin]
-
   meshcall-router-darwin-arm64@0.5.1:
     resolution: {integrity: sha512-7l6ir3d7/PIiRsQcjjvUkVCMTE7zHNzNm+i2EC+vayJeyoqUMiCtcD2CBRlOryub46a6NS6wiZ1sAZYqdPMBvQ==}
     cpu: [arm64]
-    os: [darwin]
-
-  meshcall-router-darwin-x64@0.5.0:
-    resolution: {integrity: sha512-x057cBYiM96CGV/CLlR0RqQuhuGjY7KW72xz00Kn3RsbeMsc7S7Cu+McQiFL3UbqIWvIblnT+5KGq+SltQt2pA==}
-    cpu: [x64]
     os: [darwin]
 
   meshcall-router-darwin-x64@0.5.1:
@@ -2451,19 +2441,9 @@ packages:
     cpu: [x64]
     os: [darwin]
 
-  meshcall-router-freebsd-arm64@0.5.0:
-    resolution: {integrity: sha512-r7O2cu0t8Z6YHARTjqqjI1CwexLfaXHM2cR7bcU8PR2DxcRI0VN128H64LncEqjyKKOfg0YUAzOyHDMQpEFanw==}
-    cpu: [arm64]
-    os: [freebsd]
-
   meshcall-router-freebsd-arm64@0.5.1:
     resolution: {integrity: sha512-JCzb6yMIBMMTAiNC1bBbyh3VAyuhC9P9zbOawvjo06eFmUYYE8m9V4F7nBOAYgDqAPPzs4QiSs1r+QsB7A7irg==}
     cpu: [arm64]
-    os: [freebsd]
-
-  meshcall-router-freebsd-x64@0.5.0:
-    resolution: {integrity: sha512-ttRMjdQ7CQjJ9B9LcJ78z1uwQnXzkaz63mebxhVD35HluWtcTCN511zTfE33Vqq92bvezoml3R2uDeyfJeif7Q==}
-    cpu: [x64]
     os: [freebsd]
 
   meshcall-router-freebsd-x64@0.5.1:
@@ -2471,19 +2451,9 @@ packages:
     cpu: [x64]
     os: [freebsd]
 
-  meshcall-router-linux-arm64@0.5.0:
-    resolution: {integrity: sha512-/g8AyE0hF8vDs6ZMKutl2wFv1lAli3Ov+AdyJhU5Bwx0bveJQNgRAWXv2i5L+Oe7fgz16NlPBNGk/xnM49Kjrw==}
-    cpu: [arm64]
-    os: [linux]
-
   meshcall-router-linux-arm64@0.5.1:
     resolution: {integrity: sha512-/a6/O/khZtIVwSeHh371lKCjekpdWjhkLkrnz9ICpSyBPyYElMd2Hf2pDnv30zEbgUqqb7ND3zW6Rovuj44ceQ==}
     cpu: [arm64]
-    os: [linux]
-
-  meshcall-router-linux-arm@0.5.0:
-    resolution: {integrity: sha512-1j/TTHPrrUOqOXm+4wrVwuKMcYj7XDNjGT/pMSOVsVaHj/ctvEVtpwBdJiHRC60Gp2EnrzZIbNYLdpvl8G9Cxw==}
-    cpu: [arm]
     os: [linux]
 
   meshcall-router-linux-arm@0.5.1:
@@ -2491,19 +2461,9 @@ packages:
     cpu: [arm]
     os: [linux]
 
-  meshcall-router-linux-ia32@0.5.0:
-    resolution: {integrity: sha512-1QUfEKuUPc2mFINvSa3cYRkTmqe1XPEbC2BDes5qWzJkD274D5VczLla4JsB5M0oV4BI0m82Rc2HFFb2GwEpbQ==}
-    cpu: [ia32]
-    os: [linux]
-
   meshcall-router-linux-ia32@0.5.1:
     resolution: {integrity: sha512-UpVD/xkqieqcpoSNzSYywlDOTIWUsuGdhd27Tfv3CIRDwn2s4qfXRtiRNNRQNZp6ycD1uPWTNv7GWaMwLmIRAw==}
     cpu: [ia32]
-    os: [linux]
-
-  meshcall-router-linux-ppc64@0.5.0:
-    resolution: {integrity: sha512-J840jyVMQloZ67QIMAHI1nQm5V5Vaj7eklc8prjJ8QonOfGT2Zwmii4X9QQDAnswhu46Iu/gIZGR5VePh0LA3g==}
-    cpu: [ppc64]
     os: [linux]
 
   meshcall-router-linux-ppc64@0.5.1:
@@ -2511,19 +2471,9 @@ packages:
     cpu: [ppc64]
     os: [linux]
 
-  meshcall-router-linux-riscv64@0.5.0:
-    resolution: {integrity: sha512-Nc4EZwD7LTjdgAV1Y7ZpunTXjbG8feoKnegd8h0A+fBCBtJxENfkqjJnKjrwTlSSG4fySmiBvviUxUqL/m8WDg==}
-    cpu: [riscv64]
-    os: [linux]
-
   meshcall-router-linux-riscv64@0.5.1:
     resolution: {integrity: sha512-fCKlli8aN3C+7kt5o7XNrjfNlyXCUBi1KIsDE3DzY+a0v9YeW35VQsFtRw40R+nD8lY154xUKQ1VAGk9l6//TA==}
     cpu: [riscv64]
-    os: [linux]
-
-  meshcall-router-linux-s390x@0.5.0:
-    resolution: {integrity: sha512-8Ey0W28KcM0acNPUA8Rtd+1bRnupgSOQBiVsTnh5aVwFx9gFpuHb9oKD8WqPyM8YbGUTYRkU5KWA9/VYP5pHRQ==}
-    cpu: [s390x]
     os: [linux]
 
   meshcall-router-linux-s390x@0.5.1:
@@ -2531,29 +2481,14 @@ packages:
     cpu: [s390x]
     os: [linux]
 
-  meshcall-router-linux-x64@0.5.0:
-    resolution: {integrity: sha512-VCPlw7/RqaxxrAkY+uJ2EDOWQXHA1nKDfo5DgiVoPM2hSYmRD1h/M/oiRPD/NYNFJXUYHabhVmK4wy1XwW5kpw==}
-    cpu: [x64]
-    os: [linux]
-
   meshcall-router-linux-x64@0.5.1:
     resolution: {integrity: sha512-iWE0aDo4ceVumkok/P5LAcxRy+OnhP1kM0a5U7kopwHH4mbm4gkchBujEgaYLwBKEqx+DjQdKpHouurerBQy4Q==}
     cpu: [x64]
     os: [linux]
 
-  meshcall-router-win32-arm64@0.5.0:
-    resolution: {integrity: sha512-j4+4eV2BnkvZ8/nvgtUmvbsKDiz58sk0n92QDh1/1tXa7Gwc7zkJpy0nzYO57Iei5PVCrFic9loYoDK/BbwfcQ==}
-    cpu: [arm64]
-    os: [win32]
-
   meshcall-router-win32-arm64@0.5.1:
     resolution: {integrity: sha512-hV9FrvuIpU3sIwoB6yG2VGbWgaHAwykBhRlvkOatwcXcvojh2Whu2kMottdgcUcG9YHHWqj1in2LcUj/Rglnmg==}
     cpu: [arm64]
-    os: [win32]
-
-  meshcall-router-win32-ia32@0.5.0:
-    resolution: {integrity: sha512-hZeCucNYTu7I1nNeNgi6L4KH2aYbtwujRfrSsIfjZoCqCHVjDkQtAIv2ugeZDr6f24rTflUUsD3/NDCe6bFXxw==}
-    cpu: [ia32]
     os: [win32]
 
   meshcall-router-win32-ia32@0.5.1:
@@ -2561,25 +2496,10 @@ packages:
     cpu: [ia32]
     os: [win32]
 
-  meshcall-router-win32-x64@0.5.0:
-    resolution: {integrity: sha512-2MBD6gu/9WgOxicfZrHNUT9DHS+JxZjjzKM61rn1kfUGpBsqtDYym4PMtXPPJwFrqXTO35SWDHSyhOkS1tI+yQ==}
-    cpu: [x64]
-    os: [win32]
-
   meshcall-router-win32-x64@0.5.1:
     resolution: {integrity: sha512-3MX6Lpw6HpCouq/Tv0tpF5/l5RPOHdZbpoMowao05qOrkoWQ1lVphvjQ36mz5KzIPxuofBu1nHdq18/b3bwiiA==}
     cpu: [x64]
     os: [win32]
-
-  meshcall@0.5.0:
-    resolution: {integrity: sha512-HiZfSNGJgLChfg+3Ai4qvifIHuSJuxV/PEuCaUiKTNW3jYXgOmajsWR2JfvvkUYgXpXdzujjYjlGLjPRGwe00g==}
-    engines: {node: '>=20'}
-    hasBin: true
-    peerDependencies:
-      '@opentelemetry/api': ^1.4.0
-    peerDependenciesMeta:
-      '@opentelemetry/api':
-        optional: true
 
   meshcall@0.5.1:
     resolution: {integrity: sha512-NIyN/dmYaLiNOGqQkYTcXu98IKu3rrXl7zdhyK/sC8EPuIx4tFUGXYces64TOFgfM0eBoe4tYIytY/qVA54O8A==}
@@ -3054,12 +2974,12 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  '@anywhere-labs/aap@file:vendor/aap/anywhere-labs-aap-0.1.0.tgz(meshcall@0.5.0(@opentelemetry/api@1.10.0))':
+  '@anywhere-labs/aap@file:vendor/aap/anywhere-labs-aap-0.1.0.tgz(meshcall@0.5.1(@opentelemetry/api@1.10.0))':
     dependencies:
       ws: 8.23.1
       zod: 4.6.7
     optionalDependencies:
-      meshcall: 0.5.0(@opentelemetry/api@1.10.0)
+      meshcall: 0.5.1(@opentelemetry/api@1.10.0)
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -4905,115 +4825,47 @@ snapshots:
 
   merge-descriptors@2.0.0: {}
 
-  meshcall-router-darwin-arm64@0.5.0:
-    optional: true
-
   meshcall-router-darwin-arm64@0.5.1:
-    optional: true
-
-  meshcall-router-darwin-x64@0.5.0:
     optional: true
 
   meshcall-router-darwin-x64@0.5.1:
     optional: true
 
-  meshcall-router-freebsd-arm64@0.5.0:
-    optional: true
-
   meshcall-router-freebsd-arm64@0.5.1:
-    optional: true
-
-  meshcall-router-freebsd-x64@0.5.0:
     optional: true
 
   meshcall-router-freebsd-x64@0.5.1:
     optional: true
 
-  meshcall-router-linux-arm64@0.5.0:
-    optional: true
-
   meshcall-router-linux-arm64@0.5.1:
-    optional: true
-
-  meshcall-router-linux-arm@0.5.0:
     optional: true
 
   meshcall-router-linux-arm@0.5.1:
     optional: true
 
-  meshcall-router-linux-ia32@0.5.0:
-    optional: true
-
   meshcall-router-linux-ia32@0.5.1:
-    optional: true
-
-  meshcall-router-linux-ppc64@0.5.0:
     optional: true
 
   meshcall-router-linux-ppc64@0.5.1:
     optional: true
 
-  meshcall-router-linux-riscv64@0.5.0:
-    optional: true
-
   meshcall-router-linux-riscv64@0.5.1:
-    optional: true
-
-  meshcall-router-linux-s390x@0.5.0:
     optional: true
 
   meshcall-router-linux-s390x@0.5.1:
     optional: true
 
-  meshcall-router-linux-x64@0.5.0:
-    optional: true
-
   meshcall-router-linux-x64@0.5.1:
-    optional: true
-
-  meshcall-router-win32-arm64@0.5.0:
     optional: true
 
   meshcall-router-win32-arm64@0.5.1:
     optional: true
 
-  meshcall-router-win32-ia32@0.5.0:
-    optional: true
-
   meshcall-router-win32-ia32@0.5.1:
-    optional: true
-
-  meshcall-router-win32-x64@0.5.0:
     optional: true
 
   meshcall-router-win32-x64@0.5.1:
     optional: true
-
-  meshcall@0.5.0(@opentelemetry/api@1.10.0):
-    dependencies:
-      ajv: 8.20.0
-      ajv-formats: 3.0.1
-      ws: 8.23.1
-      zod: 4.6.7
-    optionalDependencies:
-      '@opentelemetry/api': 1.10.0
-      meshcall-router-darwin-arm64: 0.5.0
-      meshcall-router-darwin-x64: 0.5.0
-      meshcall-router-freebsd-arm64: 0.5.0
-      meshcall-router-freebsd-x64: 0.5.0
-      meshcall-router-linux-arm: 0.5.0
-      meshcall-router-linux-arm64: 0.5.0
-      meshcall-router-linux-ia32: 0.5.0
-      meshcall-router-linux-ppc64: 0.5.0
-      meshcall-router-linux-riscv64: 0.5.0
-      meshcall-router-linux-s390x: 0.5.0
-      meshcall-router-linux-x64: 0.5.0
-      meshcall-router-win32-arm64: 0.5.0
-      meshcall-router-win32-ia32: 0.5.0
-      meshcall-router-win32-x64: 0.5.0
-    transitivePeerDependencies:
-      - bufferutil
-      - utf-8-validate
 
   meshcall@0.5.1(@opentelemetry/api@1.10.0):
     dependencies:
