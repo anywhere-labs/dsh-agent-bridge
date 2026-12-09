@@ -13,6 +13,7 @@ import {
   isNewerConnector, LOCAL_ADMIN_PROTOCOL_VERSION, parseConnectorManifest, resolveInstalledPackageVersion,
   satisfiesDepRange, verifyManifestSignature, type ConnectorUpdateManifest,
 } from '../../src/connector-updater.js'
+import { formatConnectorUpdateFeedback, formatConnectorVersion } from '../../src/panel/connector-update-view.js'
 
 function sha256Hex(buf: Buffer): string {
   return createHash('sha256').update(buf).digest('hex')
@@ -275,4 +276,115 @@ test('defaultInstalledDeps resolves all external dependencies including exports-
     )
   }
   assert.equal(resolveInstalledPackageVersion('@anthropic-ai/claude-agent-sdk'), deps['@anthropic-ai/claude-agent-sdk'])
+})
+
+test('formatConnectorUpdateFeedback renders clear inline state and details across update check outcomes', () => {
+  assert.equal(formatConnectorVersion('3.0.0-beta.1'), '3.0.0-beta.1')
+  assert.equal(
+    formatConnectorVersion('3.0.0-beta.1', '8942f82e08d1b6615e01d1b10fce9b7e4a6323e9'),
+    '3.0.0-beta.1 (8942f82e)',
+  )
+
+  const base = {
+    autoUpdate: true,
+    source: 'bundled' as const,
+    version: '3.0.0-beta.1',
+    commit: '8942f82e08d1b6615e01d1b10fce9b7e4a6323e9',
+    bundledVersion: '3.0.0-beta.1',
+    bundledCommit: '8942f82e08d1b6615e01d1b10fce9b7e4a6323e9',
+    checking: false,
+  }
+
+  assert.equal(
+    formatConnectorUpdateFeedback(base, { checking: false, language: 'zh-CN' }),
+    undefined,
+  )
+
+  assert.deepEqual(
+    formatConnectorUpdateFeedback(base, { checking: true, language: 'zh-CN' }),
+    {
+      dotState: 'ongoing',
+      label: '检查中…',
+      title: '正在检查内置 Connector 更新…',
+    },
+  )
+  assert.deepEqual(
+    formatConnectorUpdateFeedback(base, { checking: true, language: 'en-US' }),
+    {
+      dotState: 'ongoing',
+      label: 'Checking…',
+      title: 'Checking for Connector updates…',
+    },
+  )
+
+  assert.deepEqual(
+    formatConnectorUpdateFeedback(base, { checking: false, checkError: 'HTTP 503', language: 'zh-CN' }),
+    {
+      dotState: 'error',
+      label: '检查失败',
+      title: 'HTTP 503',
+      detail: 'HTTP 503',
+      detailTone: 'error',
+    },
+  )
+
+  const upToDateZh = formatConnectorUpdateFeedback(
+    { ...base, lastResult: 'up-to-date', lastCheckedAt: '2026-12-09T03:05:34.000Z' },
+    { checking: false, language: 'zh-CN' },
+  )
+  assert.equal(upToDateZh?.dotState, 'done')
+  assert.equal(upToDateZh?.label, '已是最新')
+  assert.equal(upToDateZh?.detail, undefined)
+  assert.match(upToDateZh?.title ?? '', /^已是最新版本（\d{2}:\d{2}:\d{2} 检查）$/u)
+
+  const upToDateEn = formatConnectorUpdateFeedback(
+    { ...base, lastResult: 'up-to-date', lastCheckedAt: '2026-12-09T03:05:34.000Z' },
+    { checking: false, language: 'en-US' },
+  )
+  assert.equal(upToDateEn?.dotState, 'done')
+  assert.equal(upToDateEn?.label, 'Up to date')
+  assert.match(upToDateEn?.title ?? '', /^Up to date \(checked \d{2}:\d{2}:\d{2}\)$/u)
+
+  const skipped = formatConnectorUpdateFeedback(
+    { ...base, lastResult: 'up-to-date', lastMessage: 'Skipping previously failed connector build abcdef123456' },
+    { checking: false, language: 'zh-CN' },
+  )
+  assert.equal(skipped?.dotState, 'warning')
+  assert.equal(skipped?.label, '已跳过新版')
+  assert.equal(skipped?.detail, 'Skipping previously failed connector build abcdef123456')
+  assert.equal(skipped?.detailTone, 'warning')
+
+  const updated = formatConnectorUpdateFeedback(
+    {
+      ...base,
+      source: 'cached',
+      version: '3.0.0-beta.2',
+      commit: '4ca932ed34fa',
+      lastResult: 'updated',
+      lastCheckedAt: '2026-12-09T03:05:34.000Z',
+    },
+    { checking: false, language: 'zh-CN' },
+  )
+  assert.equal(updated?.dotState, 'done')
+  assert.equal(updated?.label, '已更新')
+  assert.equal(updated?.detail, undefined)
+  assert.match(updated?.title ?? '', /3\.0\.0-beta\.2 \(4ca932ed\)/u)
+
+  const incompatible = formatConnectorUpdateFeedback(
+    { ...base, lastResult: 'incompatible', lastMessage: 'Connector update requires protocol v2' },
+    { checking: false, language: 'zh-CN' },
+  )
+  assert.equal(incompatible?.dotState, 'warning')
+  assert.equal(incompatible?.label, '发现新版')
+  assert.equal(incompatible?.detail, '需升级插件：Connector update requires protocol v2')
+  assert.equal(incompatible?.detailTone, 'warning')
+
+  const failed = formatConnectorUpdateFeedback(
+    { ...base, lastResult: 'error', lastMessage: 'HTTP 504 from feed' },
+    { checking: false, language: 'zh-CN' },
+  )
+  assert.equal(failed?.dotState, 'error')
+  assert.equal(failed?.label, '检查失败')
+  assert.equal(failed?.detail, 'HTTP 504 from feed')
+  assert.equal(failed?.detailTone, 'error')
 })

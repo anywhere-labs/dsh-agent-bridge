@@ -5,9 +5,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Button, IconChevronDownOutlineRegular, IconChevronLeftOutlineRegular, IconDownloadOutlineRegular,
-  IconGlobeOutlineRegular, IconLinkOutlineRegular, IconLoadingOutlineRegular, IconUserOutlineRegular,
-  Input, Menu, Modal, StateDot, Switch, Tag, type StateDotState,
+  IconGlobeOutlineRegular, IconLinkOutlineRegular, IconLoadingOutlineRegular, IconRefreshOutlineRegular,
+  IconUserOutlineRegular, Input, Menu, Modal, StateDot, Switch, Tag, type StateDotState,
 } from '@deepseek-ai/dsh-client-ui-primitives'
+import { formatConnectorUpdateFeedback, formatConnectorVersion } from './connector-update-view.js'
 import {
   ControlRow, CopyActionButton, ExpandableRow, ExternalLink, FactRow, RefreshIconButton,
   SettingsGroup, ToggleRow,
@@ -130,6 +131,7 @@ export interface ConnectorController {
   readonly enabledChecked: boolean
   readonly autoUpdateChecked: boolean
   readonly error: string
+  readonly checkUpdateError: string
   readonly dotState: StateDotState
   readonly connectionText: string
   readonly modeText: string
@@ -157,6 +159,7 @@ export function useConnectorController(
   const [pendingEnabled, setPendingEnabled] = useState<boolean | undefined>(undefined)
   const [pendingAutoUpdate, setPendingAutoUpdate] = useState<boolean | undefined>(undefined)
   const [error, setError] = useState('')
+  const [checkUpdateError, setCheckUpdateError] = useState('')
   const [serverUrl, setServerUrl] = useState(connector?.settings.serverUrl ?? '')
   const [loginTarget, setLoginTarget] = useState<'cloud' | 'server'>('cloud')
   const [loginUrl, setLoginUrl] = useState<string | null>(null)
@@ -252,6 +255,7 @@ export function useConnectorController(
     actionEpoch.current++
     setBusyActions(new Set(inFlight.current))
     setError('')
+    if (label === 'checkUpdate') setCheckUpdateError('')
 
     const optimisticEnabled = body && 'enabled' in body && typeof (body as { enabled?: unknown }).enabled === 'boolean'
       ? (body as { enabled: boolean }).enabled
@@ -270,7 +274,11 @@ export function useConnectorController(
       onApplyState(next, 'action')
       onSuccess?.(next)
     } catch (cause) {
-      if (mounted.current) setError(managementErrorText(cause, language))
+      if (mounted.current) {
+        const msg = managementErrorText(cause, language)
+        setError(msg)
+        if (label === 'checkUpdate') setCheckUpdateError(msg)
+      }
     } finally {
       inFlight.current.delete(label)
       if (mounted.current) {
@@ -384,6 +392,7 @@ export function useConnectorController(
     enabledChecked: pendingEnabled ?? connector.settings.enabled,
     autoUpdateChecked: pendingAutoUpdate ?? Boolean(connector.update?.autoUpdate),
     error,
+    checkUpdateError,
     dotState,
     connectionText,
     modeText,
@@ -1037,9 +1046,13 @@ export function ConnectorSettingsGroup({ ctrl, language }: { ctrl: ConnectorCont
   const zh = language.startsWith('zh')
   const t = (chinese: string, english: string) => zh ? chinese : english
   const [detailsOpen, setDetailsOpen] = useState(false)
-  const { connector, connectionBusy, checkingUpdate, autoUpdateBusy, enabledChecked, autoUpdateChecked } = ctrl
+  const { connector, connectionBusy, checkingUpdate, checkUpdateError, autoUpdateBusy, enabledChecked, autoUpdateChecked } = ctrl
   const status = connector.status
   const update = connector.update
+  const versionText = update ? formatConnectorVersion(update.version, update.commit) : ''
+  const updateFeedback = update
+    ? formatConnectorUpdateFeedback(update, { checking: checkingUpdate, checkError: checkUpdateError, language })
+    : undefined
   const runtimeFacts = (
     <>
       {status?.deviceId && <FactRow label={t('设备 ID', 'Device ID')} value={status.deviceId} />}
@@ -1103,26 +1116,53 @@ export function ConnectorSettingsGroup({ ctrl, language }: { ctrl: ConnectorCont
           <ExpandableRow
             label={t('内置 Connector 版本', 'Bundled Connector version')}
             badge={update.source === 'cached' ? t('热更新', 'Hot-updated') : t('内置', 'Bundled')}
-            description={
-              update.lastMessage
-                ? `${update.version}${update.commit ? ` (${update.commit.slice(0, 8)})` : ''} · ${update.lastMessage}`
-                : `${update.version}${update.commit ? ` (${update.commit.slice(0, 8)})` : ''}`
-            }
+            description={updateFeedback?.detail ? (
+              <span className="aaBridgeUpdateDesc">
+                <span>{versionText}</span>
+                <span
+                  className={`aaBridgeUpdateDetail aaBridgeUpdateDetail_${updateFeedback.detailTone ?? 'warning'}`}
+                  role={updateFeedback.detailTone === 'error' ? 'alert' : 'status'}
+                >
+                  · {updateFeedback.detail}
+                </span>
+              </span>
+            ) : versionText}
             actions={(
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={checkingUpdate}
-                onClick={() => { void ctrl.runAction('checkUpdate', { action: 'connectorCheckUpdate' }) }}
-              >
-                {checkingUpdate ? t('检查中…', 'Checking…') : t('检查更新', 'Check for updates')}
-              </Button>
+              <>
+                {updateFeedback && (
+                  <span
+                    className="aaBridgeStatusInline"
+                    role={updateFeedback.dotState === 'error' ? 'alert' : 'status'}
+                    title={updateFeedback.title}
+                  >
+                    <StateDot state={updateFeedback.dotState} />
+                    {updateFeedback.label}
+                  </span>
+                )}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  icon={checkingUpdate
+                    ? <IconLoadingOutlineRegular size={13} className="aaBridgeSpin" />
+                    : <IconRefreshOutlineRegular size={13} />}
+                  disabled={checkingUpdate}
+                  onClick={() => { void ctrl.runAction('checkUpdate', { action: 'connectorCheckUpdate' }) }}
+                >
+                  {t('检查更新', 'Check for updates')}
+                </Button>
+              </>
             )}
             open={detailsOpen}
             onToggle={() => setDetailsOpen(current => !current)}
             expandLabel={t('展开 Connector 运行信息', 'Expand Connector runtime info')}
             collapseLabel={t('收起 Connector 运行信息', 'Collapse Connector runtime info')}
           >
+            {update.source === 'cached' && (
+              <FactRow
+                label={t('插件内置版本', 'Bundled baseline')}
+                value={formatConnectorVersion(update.bundledVersion, update.bundledCommit)}
+              />
+            )}
             {runtimeFacts}
           </ExpandableRow>
         </>

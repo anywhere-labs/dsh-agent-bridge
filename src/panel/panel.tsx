@@ -564,14 +564,14 @@ export function Panel({ language, frame = 'section', placement }: {
                 <div className="aaBridgeExpandCardBody">
                   {autoStartEnabled && (
                     <>
-                      <div className="aaBridgeSubsetSubHead">
-                        <span className={field.labelGroup}>
-                          <span className={field.label}>{t('启动配置', 'Startup configurations')}</span>
-                          {applications.length > 0 && (
-                            <Tag tone="neutral" className="aaBridgeStatusTag">{count(applications.length, '配置', 'config')}</Tag>
-                          )}
-                        </span>
-                        <div className="aaBridgeActions">
+                      <div className="aaBridgeAppGrid aaBridgeSubsetAppGrid" data-managing={managingApps ? '' : undefined}>
+                        <div className="aaBridgeSubsetSubHead">
+                          <span className={field.labelGroup}>
+                            <span className={field.label}>{t('启动配置', 'Startup configurations')}</span>
+                            {applications.length > 0 && (
+                              <Tag tone="neutral" className="aaBridgeStatusTag">{count(applications.length, '配置', 'config')}</Tag>
+                            )}
+                          </span>
                           <Button
                             variant="outline"
                             size="sm"
@@ -587,72 +587,76 @@ export function Panel({ language, frame = 'section', placement }: {
                             disabled={detectingApplications || removingApplication || applications.length === 0}
                             onClick={() => setManagingApps(current => !current)}
                           >
-                            {managingApps ? t('完成', 'Done') : t('管理', 'Manage')}
+                            <span className="aaBridgeStableLabel">
+                              <span>{managingApps ? t('完成', 'Done') : t('管理', 'Manage')}</span>
+                              <span className="aaBridgeStableLabelReserve" aria-hidden="true">{t('管理', 'Manage')}</span>
+                              <span className="aaBridgeStableLabelReserve" aria-hidden="true">{t('完成', 'Done')}</span>
+                            </span>
                           </Button>
                         </div>
+
+                        {applications.map(app => {
+                          const display = applicationDisplay(app, applications)
+                          const icon = applicationIcons[app.kind]
+                          const isDefault = activeDefaultAppId === app.id
+                          const isCurrent = state.currentApp === app.id
+                          const check = detectionById.get(app.id)
+                          return (
+                            <div key={app.id} className="aaBridgeAppRow">
+                              <span className={cua.application} style={{ minWidth: 0 }} title={applicationTooltip(app, language)}>
+                                {icon ? <img src={icon} width={32} height={32} alt="" draggable={false} /> : <span className={cua.iconPlaceholder} aria-hidden />}
+                                <span className="aaBridgeAppCopy">
+                                  <span className="aaBridgeAppTitleRow">
+                                    <span className={field.label}>{display.title}</span>
+                                    {isCurrent && <Tag tone="info" className={detail.statusTag}>{t('当前', 'Current')}</Tag>}
+                                    {check && (!check.ok
+                                      ? <Tag tone="danger" className={detail.statusTag}>{t('不可用', 'Unavailable')}</Tag>
+                                      : <Tag tone="success" className={detail.statusTag}>{check.running ? t('运行中', 'Running') : t('可用', 'Available')}</Tag>)}
+                                  </span>
+                                  {display.disambiguator && <span className={detail.subjectSpec}>{display.disambiguator}</span>}
+                                  {check && !check.ok && check.issues.length > 0 && (
+                                    <span className={detail.reason}>{check.issues.map(issue => formatApplicationIssue(issue, language)).join(zh ? '；' : '; ')}</span>
+                                  )}
+                                </span>
+                              </span>
+                              {managingApps ? (
+                                <Button
+                                  key="remove"
+                                  variant="outline"
+                                  size="sm"
+                                  className={detail.danger}
+                                  icon={<IconTrashOutlineRegular size={13} />}
+                                  disabled={removingApplication || detectingApplications || isCurrent}
+                                  title={isCurrent ? t('无法移除当前运行中的应用', 'Cannot remove the currently running application') : t('移除此启动配置', 'Remove this startup configuration')}
+                                  onClick={() => { void act('removeApplication', undefined, app.id) }}
+                                >
+                                  {removingId === app.id ? t('移除中…', 'Removing…') : t('移除', 'Remove')}
+                                </Button>
+                              ) : (
+                                <CopyActionButton key="copy" text={`--app ${app.id}`} label={t('复制参数', 'Copy args')} copiedLabel={t('已复制', 'Copied')} />
+                              )}
+                              <Switch
+                                className="aaBridgeAppDefault"
+                                label={isDefault
+                                  ? t(`${display.title}（默认启动配置）`, `${display.title} (default startup configuration)`)
+                                  : t(`将 ${display.title} 设为默认启动配置`, `Set ${display.title} as default startup configuration`)}
+                                title={isDefault
+                                  ? t('当前默认启动配置', 'Current default startup configuration')
+                                  : t('设为默认启动配置', 'Set as default startup configuration')}
+                                checked={isDefault}
+                                disabled={savingApplication || removingApplication}
+                                onChange={next => {
+                                  if (next && !isDefault) {
+                                    void act('application', { ...state.settings, defaultApp: app.id, mode: 'desktop', profile: '' })
+                                  }
+                                }}
+                              />
+                            </div>
+                          )
+                        })}
                       </div>
 
-                      {applications.length > 0 ? (
-                        <div className="aaBridgeAppGrid aaBridgeSubsetAppGrid" data-managing={managingApps ? '' : undefined}>
-                          {applications.map(app => {
-                            const display = applicationDisplay(app, applications)
-                            const icon = applicationIcons[app.kind]
-                            const isDefault = activeDefaultAppId === app.id
-                            const isCurrent = state.currentApp === app.id
-                            const check = detectionById.get(app.id)
-                            return (
-                              <div key={app.id} className="aaBridgeAppRow">
-                                <span className={cua.application} style={{ minWidth: 0 }} title={applicationTooltip(app, language)}>
-                                  {icon ? <img src={icon} width={32} height={32} alt="" draggable={false} /> : <span className={cua.iconPlaceholder} aria-hidden />}
-                                  <span className="aaBridgeAppCopy">
-                                    <span className="aaBridgeAppTitleRow">
-                                      <span className={field.label}>{display.title}</span>
-                                      {isCurrent && <Tag tone="info" className={detail.statusTag}>{t('当前', 'Current')}</Tag>}
-                                      {check && (!check.ok
-                                        ? <Tag tone="danger" className={detail.statusTag}>{t('不可用', 'Unavailable')}</Tag>
-                                        : <Tag tone="success" className={detail.statusTag}>{check.running ? t('运行中', 'Running') : t('可用', 'Available')}</Tag>)}
-                                    </span>
-                                    {display.disambiguator && <span className={detail.subjectSpec}>{display.disambiguator}</span>}
-                                    {check && !check.ok && check.issues.length > 0 && (
-                                      <span className={detail.reason}>{check.issues.map(issue => formatApplicationIssue(issue, language)).join(zh ? '；' : '; ')}</span>
-                                    )}
-                                  </span>
-                                </span>
-                                <CopyActionButton text={`--app ${app.id}`} label={t('复制参数', 'Copy args')} copiedLabel={t('已复制', 'Copied')} />
-                                <Switch
-                                  className="aaBridgeAppDefault"
-                                  label={isDefault
-                                    ? t(`${display.title}（默认启动配置）`, `${display.title} (default startup configuration)`)
-                                    : t(`将 ${display.title} 设为默认启动配置`, `Set ${display.title} as default startup configuration`)}
-                                  title={isDefault
-                                    ? t('当前默认启动配置', 'Current default startup configuration')
-                                    : t('设为默认启动配置', 'Set as default startup configuration')}
-                                  checked={isDefault}
-                                  disabled={savingApplication || removingApplication}
-                                  onChange={next => {
-                                    if (next && !isDefault) {
-                                      void act('application', { ...state.settings, defaultApp: app.id, mode: 'desktop', profile: '' })
-                                    }
-                                  }}
-                                />
-                                {managingApps && (
-                                  <Button
-                                    variant="outline"
-                                    size="sm"
-                                    className={detail.danger}
-                                    icon={<IconTrashOutlineRegular size={13} />}
-                                    disabled={removingApplication || detectingApplications || isCurrent}
-                                    title={isCurrent ? t('无法移除当前运行中的应用', 'Cannot remove the currently running application') : t('移除此启动配置', 'Remove this startup configuration')}
-                                    onClick={() => { void act('removeApplication', undefined, app.id) }}
-                                  >
-                                    {removingId === app.id ? t('移除中…', 'Removing…') : t('移除', 'Remove')}
-                                  </Button>
-                                )}
-                              </div>
-                            )
-                          })}
-                        </div>
-                      ) : (
+                      {applications.length === 0 && (
                         <div className="aaBridgeExpandCardRow">
                           <div className="aaBridgeExpandCardRowCopy">
                             <span className={field.label}>{t('默认应用', 'Default application')}</span>

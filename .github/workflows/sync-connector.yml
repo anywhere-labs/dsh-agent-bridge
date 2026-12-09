@@ -23,7 +23,6 @@ concurrency:
 
 permissions:
   contents: write
-  pull-requests: write
 
 jobs:
   sync:
@@ -32,6 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: main
           fetch-depth: 0
 
       - name: Check upstream Agents-Anywhere connector commit
@@ -103,28 +103,47 @@ jobs:
           pnpm install --no-frozen-lockfile
           pnpm run check
 
-      - name: Create or update PR
+      - name: Commit and push synced connector to main
+        id: commit
         if: steps.upstream.outputs.changed == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
           UPSTREAM_COMMIT: ${{ steps.upstream.outputs.commit }}
+          FORCE: ${{ inputs.force || github.event.client_payload.force || false }}
         run: |
-          if git diff --quiet && [ -z "$(git status --porcelain vendor/connector src/connector-bundled-meta.ts)" ]; then
+          git add vendor/connector src/connector-bundled-meta.ts package.json pnpm-lock.yaml
+          git checkout -- .
+          if git diff --cached --quiet; then
             echo "No changes after re-vendoring."
+            echo "publish=$FORCE" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           VERSION=$(node -e "console.log(JSON.parse(require('fs').readFileSync('vendor/connector/provenance.json','utf8')).version)")
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch origin chore/sync-connector || true
-          git checkout -B chore/sync-connector
-          git add vendor/connector src/connector-bundled-meta.ts package.json pnpm-lock.yaml
           git commit -m "chore(connector): sync @anywhere-labs/aa-connector-v3 ${VERSION} (${UPSTREAM_COMMIT:0:8})"
-          git push --force-with-lease origin HEAD:chore/sync-connector
-          BODY="Automated sync of \`@anywhere-labs/aa-connector-v3\` from \`anywhere-labs/Agents-Anywhere@main\` (\`${UPSTREAM_COMMIT}\`, version \`${VERSION}\`)."
-          EXISTING=$(gh pr list --base main --head chore/sync-connector --state open --json number --jq '.[0].number // empty')
-          if [ -n "$EXISTING" ]; then
-            gh pr edit "$EXISTING" --title "chore(connector): sync ${VERSION} (${UPSTREAM_COMMIT:0:8})" --body "$BODY"
-          else
-            gh pr create --base main --head chore/sync-connector --title "chore(connector): sync ${VERSION} (${UPSTREAM_COMMIT:0:8})" --body "$BODY"
+          PRE_REBASE_PARENT=$(git rev-parse HEAD~1)
+          git fetch origin main
+          ORIGIN_MAIN=$(git rev-parse origin/main)
+          if [ "$PRE_REBASE_PARENT" != "$ORIGIN_MAIN" ]; then
+            git rebase origin/main
+            pnpm install --frozen-lockfile
+            pnpm run check
           fi
+          git push origin HEAD:main
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+
+      - name: Publish connector-dist hot-update feed
+        if: steps.upstream.outputs.changed == 'true' && steps.commit.outputs.publish == 'true'
+        env:
+          CONNECTOR_SIGNING_PRIVATE_KEY: ${{ secrets.CONNECTOR_SIGNING_PRIVATE_KEY }}
+        run: |
+          rm -rf _connector_dist
+          node scripts/generate-connector-manifest.mjs --out _connector_dist
+          cd _connector_dist
+          git init -b connector-dist
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .
+          git commit -m "chore(connector-dist): publish $(node -e "const m=JSON.parse(require('fs').readFileSync('connector-manifest.json','utf8')); console.log(m.version + ' (' + m.sha256.slice(0,12) + ')')")"
+          git push --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:refs/heads/connector-dist
+          curl -fsS --max-time 15 "https://purge.jsdelivr.net/gh/${{ github.repository }}@connector-dist/connector-manifest.json" || true

@@ -479,6 +479,25 @@ const CSS = `
   white-space: nowrap;
 }
 
+.aaBridgeUpdateDesc {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+}
+
+.aaBridgeUpdateDetail {
+  overflow-wrap: anywhere;
+}
+
+.aaBridgeUpdateDetail_warning {
+  color: var(--dsw-alias-state-warning-primary, #d97706);
+}
+
+.aaBridgeUpdateDetail_error {
+  color: var(--dsw-alias-state-error-primary);
+}
+
 .aaBridgeExpandRow {
   min-width: 0;
 }
@@ -707,10 +726,10 @@ const CSS = `
 }
 
 .aaBridgeSubsetSubHead {
-  display: flex;
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
   padding: 12px 16px 12px 24px;
 }
 
@@ -740,13 +759,9 @@ const CSS = `
 
 .aaBridgeAppGrid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) max-content max-content;
-  column-gap: 12px;
+  grid-template-columns: minmax(0, 1fr) minmax(100px, max-content) max-content;
+  column-gap: 8px;
   align-items: center;
-}
-
-.aaBridgeAppGrid[data-managing] {
-  grid-template-columns: minmax(0, 1fr) max-content max-content max-content;
 }
 
 .aaBridgeAppRow {
@@ -758,8 +773,28 @@ const CSS = `
   border-top: .5px solid var(--dsw-alias-border-l2);
 }
 
+.aaBridgeSubsetSubHead > button,
 .aaBridgeAppRow > button:not([role="switch"]) {
   width: 100%;
+}
+
+.aaBridgeStableLabel {
+  display: inline-grid;
+  align-items: center;
+  justify-items: center;
+}
+
+.aaBridgeStableLabel > * {
+  grid-area: 1 / 1;
+  white-space: nowrap;
+}
+
+.aaBridgeStableLabelReserve {
+  visibility: hidden;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
 }
 
 .aaBridgeAppDefault {

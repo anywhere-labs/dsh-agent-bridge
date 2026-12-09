@@ -49,3 +49,4 @@ jobs:
           git add .
           git commit -m "chore(connector-dist): publish $(node -e "const m=JSON.parse(require('fs').readFileSync('connector-manifest.json','utf8')); console.log(m.version + ' (' + m.sha256.slice(0,12) + ')')")"
           git push --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:refs/heads/connector-dist
+          curl -fsS --max-time 15 "https://purge.jsdelivr.net/gh/${{ github.repository }}@connector-dist/connector-manifest.json" || true
