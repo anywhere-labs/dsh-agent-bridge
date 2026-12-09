@@ -13,6 +13,7 @@ const run = promisify(execFile)
 const HELPER_ARGUMENT = /(?:^|\s)--type(?:=|\s)/
 const BACKEND_ARGUMENT = /[\\/]backend[\\/]index\.js(?=["'\s]|$)/i
 const CONNECTOR_ARGUMENT = /(?:(?:^|[\s"'\\/])(?:desktop-entry\.mjs|connector\.js|aa-connector)(?:["'\s]|$)|(?:^|\s)--shutdown-on-stdin-close(?:\s|$))/i
+const CRASHPAD_ARGUMENT = /(?:^|\s)--(?:initial-client-data|crashpad-handler)(?:=|\s|$)|(?:^|\s)--monitor-self(?:[=\s-]|$)/i
 
 export interface DesktopProcessTarget {
   executablePath: string
@@ -33,10 +34,14 @@ function samePath(left: string, right: string, platform: string): boolean {
 }
 
 function isHelperOrSubprocess(candidate: DesktopProcessCandidate): boolean {
+  const crashpadDatabase = /(?:^|\s)--database=\S/i.test(candidate.commandLine)
+    && /(?:^|\s)--(?:no-rate-limit|metrics-dir=|annotation=|url=)/i.test(candidate.commandLine)
   return Boolean(
     HELPER_ARGUMENT.test(candidate.commandLine)
     || BACKEND_ARGUMENT.test(candidate.commandLine)
     || CONNECTOR_ARGUMENT.test(candidate.commandLine)
+    || CRASHPAD_ARGUMENT.test(candidate.commandLine)
+    || crashpadDatabase
     || candidate.electronRunAsNode,
   )
 }

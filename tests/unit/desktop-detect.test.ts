@@ -85,6 +85,15 @@ test('matchesDesktopProcess enforces main process vs helper, backend, and connec
   }, 'win32'), true)
 
   assert.equal(matchesDesktopProcess({
+    executablePath: 'C:\\Program Files\\Agents Anywhere\\Agents Anywhere.exe',
+    launchArgs: [],
+    packaged: true,
+  }, {
+    executablePath: 'C:\\Program Files\\Agents Anywhere\\Agents Anywhere.exe',
+    commandLine: '"C:\\Program Files\\Agents Anywhere\\Agents Anywhere.exe" --no-rate-limit --database=C:\\Crashpad --initial-client-data=0x1,0x2',
+  }, 'win32'), false)
+
+  assert.equal(matchesDesktopProcess({
     executablePath: '/home/user/Agents Anywhere.AppImage',
     launchArgs: [],
     packaged: true,

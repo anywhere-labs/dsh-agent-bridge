@@ -51,15 +51,57 @@ test('official launch does not force a second instance or pass Next flags; each 
       'Next/Beta start without a window by themselves')
   }
 })
-test('Windows process rows survive non-ASCII paths and a single process', async () => {
+test('Windows process rows survive non-ASCII paths, empty outputs, nulls, and executablePath fallback', async () => {
   const { windowsProcessRows, applicationsInProcesses } = await import('../../src/applications.js')
   const runtime = 'C:\\Users\\张三\\AppData\\Local\\Programs\\DeepSeek Harness\\DeepSeek Harness.exe'
   const encode = (value: unknown) => `${Buffer.from(JSON.stringify(value), 'utf8').toString('base64')}\r\n`
-  const rows = windowsProcessRows(encode([{ ProcessId: 7, CommandLine: `"${runtime}" ` }, { ProcessId: 8, CommandLine: null }]))
-  assert.deepEqual(rows, [{ pid: 7, command: `"${runtime}" ` }, { pid: 8, command: '' }])
+  const rows = windowsProcessRows(encode([
+    null,
+    { ProcessId: 'bad' },
+    { ProcessId: 7, ExecutablePath: runtime, CommandLine: `"${runtime}" ` },
+    { ProcessId: 8, CommandLine: null },
+  ]))
+  assert.deepEqual(rows, [
+    { pid: 7, executablePath: runtime, command: `"${runtime}" ` },
+    { pid: 8, command: '' },
+  ])
+  assert.deepEqual(windowsProcessRows(Buffer.from('', 'utf8').toString('base64')), [])
   const installed = { ...official, launcher: { ...official.launcher, runtime } }
   assert.deepEqual(applicationsInProcesses([installed], rows, 99).map(a => a.kind), ['official'])
   assert.deepEqual(windowsProcessRows(encode({ ProcessId: 9, CommandLine: runtime })), [{ pid: 9, command: runtime }])
+})
+
+test('Windows excludes orphan Crashpad handlers, helpers, and Node-mode children while matching real GUI apps', async () => {
+  const { applicationsInProcesses } = await import('../../src/applications.js')
+  const runtime = 'C:\\Program Files\\DSH NEXT\\DSH NEXT.exe'
+  const nextApp = { ...next, launcher: { ...next.launcher, runtime } }
+
+  // Orphan Crashpad handler / helper / Node-mode subprocesses must NOT count as a running DSH.
+  assert.deepEqual(applicationsInProcesses([nextApp], [
+    { pid: 101, command: `"${runtime}" --no-rate-limit --database=C:\\Users\\a\\Crashpad --initial-client-data=0x1,0x2` },
+    { pid: 102, command: `"${runtime}" --monitor-self-annotation=ptype=browser` },
+    { pid: 103, command: `"${runtime}" --database=C:\\Crashpad --metrics-dir=C:\\Crashpad` },
+    { pid: 104, command: `"${runtime}" --type renderer --no-sandbox` },
+    { pid: 105, command: `"${runtime}" --utility-sub-type=network.mojom.NetworkService` },
+    { pid: 106, command: `"${runtime}" --mojo-platform-channel-handle=42 --gpu-preferences=abc` },
+    { pid: 107, command: `"${runtime}" -e "setTimeout(() => {}, 9999)"` },
+    { pid: 108, command: `"${runtime}" --eval "1"` },
+    { pid: 109, command: `"${runtime}" --require ./preload.mts` },
+    { pid: 110, command: `"${runtime}" C:\\repo\\node_modules\\.bin\\dsh-agent-bridge` },
+    { pid: 111, command: `"${runtime}" "C:\\Users\\Alice\\aa-connector" serve` },
+    { pid: 112, executablePath: runtime, command: '' },
+  ], 99), [])
+
+  // Real main GUI invocations (bare, --next-background, --inspect, dsh://, case-insensitive, executablePath fallback) match.
+  for (const row of [
+    { pid: 201, command: `"${runtime}"` },
+    { pid: 202, command: `"c:\\program files\\dsh next\\dsh next.exe" --next-background` },
+    { pid: 203, command: `"${runtime}" --inspect=127.0.0.1:45678` },
+    { pid: 204, command: `"${runtime}" dsh://open/workspace` },
+    { pid: 205, executablePath: runtime.toLowerCase(), command: 'dsh-next.exe --next-background' },
+  ]) {
+    assert.deepEqual(applicationsInProcesses([nextApp], [row], 99).map(a => a.kind), ['next'], row.command)
+  }
 })
 test('Windows finds a registered executable by name then distinguishes its installation path', { skip: process.platform !== 'win32' }, async () => {
   const { runningApplications } = await import('../../src/applications.js')

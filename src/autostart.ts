@@ -18,7 +18,7 @@ import { execFile, spawn as nodeSpawn, type ChildProcess, type SpawnOptions } fr
 import { randomBytes } from 'node:crypto'
 import { watch, type FSWatcher } from 'node:fs'
 import { request as httpRequest } from 'node:http'
-import { createServer, type AddressInfo } from 'node:net'
+import { createConnection, createServer, type AddressInfo } from 'node:net'
 import { dirname, posix, win32 } from 'node:path'
 
 /** DSH Desktop's argument for a start with the tray only, no window; a running instance leaves its windows alone. */
@@ -578,7 +578,10 @@ async function startInspectorHidden(launch: DesktopLaunch, options: StartOptions
   const child = await startDirectly({ ...launch, args: withInspectArgument(launch.command, launch.args, port) }, options)
   const controller = launch.waitForExit ? undefined : new AbortController()
   const onExit = () => controller?.abort()
-  if (controller) child.once('exit', onExit)
+  if (controller) {
+    child.once('exit', onExit)
+    if (typeof child.exitCode === 'number' || typeof child.signalCode === 'string') controller.abort()
+  }
   try {
     const wsUrl = await pollInspectorWebSocketUrl(port, options.inspectTimeoutMs ?? 5_000, controller?.signal)
     const outcome = await evalInspectorExpression(wsUrl, INSPECTOR_HIDE_FIRST_SHOW_SCRIPT, 3_000) as { ok?: boolean, reason?: string } | undefined
@@ -697,28 +700,69 @@ function createDirectoryWakeup(dir: string, onEvent: () => void): { refresh(): v
   return { refresh, close: () => { closed = true; closeWatcher() } }
 }
 
-function waitForNextAttempt(intervalMs: number, wakeup: WakeupState): Promise<void> {
-  const coalesceMs = Math.min(intervalMs, 15)
-  if (wakeup.dirty) {
-    wakeup.dirty = false
-    return new Promise(resolve => setTimeout(resolve, coalesceMs))
-  }
+/** Whether a local Router TCP endpoint is currently accepting connections. */
+export function isEndpointReachable(routerUrl: string, timeoutMs = 500): Promise<boolean> {
+  let parsed: URL
+  try { parsed = new URL(routerUrl) } catch { return Promise.resolve(false) }
+  const host = parsed.hostname.replace(/^\[(.*)\]$/u, '$1')
+  const port = Number(parsed.port || (parsed.protocol === 'wss:' || parsed.protocol === 'https:' ? 443 : parsed.protocol === 'ws:' || parsed.protocol === 'http:' ? 80 : 0))
+  if (!host || !Number.isInteger(port) || port <= 0 || port > 65535) return Promise.resolve(false)
   return new Promise(resolve => {
     let settled = false
+    const socket = createConnection({ host, port })
+    const finish = (reachable: boolean) => {
+      if (settled) return
+      settled = true
+      socket.destroy()
+      resolve(reachable)
+    }
+    socket.setTimeout(timeoutMs)
+    socket.once('connect', () => finish(true))
+    socket.once('timeout', () => finish(false))
+    socket.once('error', () => finish(false))
+  })
+}
+
+function abortError(signal: AbortSignal): Error {
+  return signal.reason instanceof Error ? signal.reason : new Error('已取消启动等待')
+}
+
+function waitForNextAttempt(intervalMs: number, wakeup: WakeupState, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortError(signal))
+  const coalesceMs = Math.min(intervalMs, 15)
+  return new Promise((resolve, reject) => {
+    let settled = false
+    let coalesceTimer: ReturnType<typeof setTimeout> | undefined
+    let pollTimer: ReturnType<typeof setTimeout> | undefined
+    const cleanup = () => {
+      delete wakeup.wake
+      if (pollTimer !== undefined) clearTimeout(pollTimer)
+      if (coalesceTimer !== undefined) clearTimeout(coalesceTimer)
+      signal?.removeEventListener('abort', onAbort)
+    }
     const finish = () => {
       if (settled) return
       settled = true
-      delete wakeup.wake
-      clearTimeout(pollTimer)
-      if (coalesceTimer !== undefined) clearTimeout(coalesceTimer)
+      cleanup()
       resolve()
     }
-    let coalesceTimer: ReturnType<typeof setTimeout> | undefined
-    const pollTimer = setTimeout(finish, intervalMs)
+    const onAbort = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(abortError(signal!))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    if (wakeup.dirty) {
+      wakeup.dirty = false
+      coalesceTimer = setTimeout(finish, coalesceMs)
+      return
+    }
+    pollTimer = setTimeout(finish, intervalMs)
     wakeup.wake = () => {
       if (settled || coalesceTimer !== undefined) return
       wakeup.dirty = false
-      clearTimeout(pollTimer)
+      if (pollTimer !== undefined) clearTimeout(pollTimer)
       coalesceTimer = setTimeout(finish, coalesceMs)
     }
   })
@@ -730,7 +774,7 @@ function waitForNextAttempt(intervalMs: number, wakeup: WakeupState): Promise<vo
  * @throws the last failure when the time is up, or the first one `retryable` rejects.
  */
 export async function waitForDsh<T>(connect: () => Promise<T>, retryable: (error: unknown) => boolean,
-  options: { timeoutMs: number, intervalMs?: number, watchDir?: string }): Promise<T> {
+  options: { timeoutMs: number, intervalMs?: number, watchDir?: string, signal?: AbortSignal }): Promise<T> {
   const intervalMs = options.intervalMs ?? 500
   const deadline = Date.now() + options.timeoutMs
   const wakeup: WakeupState = { dirty: false }
@@ -740,7 +784,7 @@ export async function waitForDsh<T>(connect: () => Promise<T>, retryable: (error
   }) : undefined
   try {
     for (;;) {
-      await waitForNextAttempt(intervalMs, wakeup)
+      await waitForNextAttempt(intervalMs, wakeup, options.signal)
       dirWatch?.refresh()
       try {
         return await connect()
@@ -761,7 +805,7 @@ export async function waitForDsh<T>(connect: () => Promise<T>, retryable: (error
  * @throws the last failure when the time is up while a DSH still runs, or the first one `retryable` rejects.
  */
 export async function waitWhileRunning<T>(connect: () => Promise<T>, retryable: (error: unknown) => boolean, running: () => Promise<boolean>,
-  options: { timeoutMs: number, intervalMs?: number, checkMs?: number, watchDir?: string }): Promise<T | undefined> {
+  options: { timeoutMs: number, intervalMs?: number, checkMs?: number, watchDir?: string, signal?: AbortSignal }): Promise<T | undefined> {
   const intervalMs = options.intervalMs ?? 500
   const deadline = Date.now() + options.timeoutMs
   const checkMs = options.checkMs ?? 2_000
@@ -773,7 +817,7 @@ export async function waitWhileRunning<T>(connect: () => Promise<T>, retryable: 
   }) : undefined
   try {
     for (;;) {
-      await waitForNextAttempt(intervalMs, wakeup)
+      await waitForNextAttempt(intervalMs, wakeup, options.signal)
       dirWatch?.refresh()
       try {
         return await connect()

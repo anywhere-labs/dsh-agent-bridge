@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import vm from 'node:vm'
 import test from 'node:test'
-import { appBundle, BACKGROUND_ARGUMENT, desktopLaunch, INSPECTOR_HIDE_FIRST_SHOW_SCRIPT, launchEnvironment, startDesktop,
+import { appBundle, BACKGROUND_ARGUMENT, desktopLaunch, INSPECTOR_HIDE_FIRST_SHOW_SCRIPT, isEndpointReachable, launchEnvironment, startDesktop,
   waitForDsh, waitWhileRunning, windowsPowerShell, windowsTasklist, withInspectArgument,
   type DesktopLaunch, type RunPowerShell, type ScriptResult, type Spawn } from '../../src/autostart.js'
 
@@ -596,4 +596,49 @@ test('startInspectorHidden keeps a standalone process alive across polling sleep
   assert.equal(requests.length, 1)
   assert.equal(requests[0]?.method, 'Runtime.evaluate')
   assert.equal(requests[0]?.params?.expression, INSPECTOR_HIDE_FIRST_SHOW_SCRIPT)
+})
+
+test('isEndpointReachable checks TCP reachability, and waitForDsh / waitWhileRunning / startInspectorHidden handle aborts and pre-exited children', async (t) => {
+  const srv = createNetServer()
+  await new Promise<void>(resolve => srv.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise<void>(resolve => srv.close(() => resolve())))
+  const openPort = (srv.address() as AddressInfo).port
+  const closedPort = await new Promise<number>(resolve => {
+    const s = createNetServer()
+    s.listen(0, '127.0.0.1', () => { const p = (s.address() as AddressInfo).port; s.close(() => resolve(p)) })
+  })
+
+  assert.equal(await isEndpointReachable(`ws://127.0.0.1:${openPort}`), true)
+  assert.equal(await isEndpointReachable(`ws://127.0.0.1:${closedPort}`, 100), false)
+  assert.equal(await isEndpointReachable('not-a-url'), false)
+
+  const ac1 = new AbortController()
+  setTimeout(() => ac1.abort(new Error('cancelled-waitForDsh')), 20)
+  await assert.rejects(
+    waitForDsh(async () => { throw new Error('not-ready') }, () => true, { timeoutMs: 10_000, intervalMs: 5_000, signal: ac1.signal }),
+    /cancelled-waitForDsh/u,
+  )
+
+  const ac2 = new AbortController()
+  setTimeout(() => ac2.abort(new Error('cancelled-waitWhileRunning')), 20)
+  await assert.rejects(
+    waitWhileRunning(async () => { throw new Error('not-ready') }, () => true, async () => true, { timeoutMs: 10_000, intervalMs: 5_000, signal: ac2.signal }),
+    /cancelled-waitWhileRunning/u,
+  )
+
+  // Already-exited child (exitCode set before listener attached) aborts inspector polling immediately.
+  const preExitedSpawn = fakeSpawn(child => {
+    (child as unknown as { exitCode: number | null }).exitCode = 1
+    child.emit('spawn')
+  })
+  const t0 = Date.now()
+  const preExited = await startDesktop({
+    name: 'DSH NEXT',
+    command: 'C:\\DSH NEXT\\DSH NEXT.exe',
+    args: [],
+    waitForExit: false,
+    inspectorHiddenStart: true,
+  }, { spawn: preExitedSpawn.spawn, env: {}, inspectPort: async () => closedPort, inspectTimeoutMs: 5_000 })
+  assert.ok(Date.now() - t0 < 1_000)
+  assert.match(preExited.notHidden ?? '', /提前退出/u)
 })

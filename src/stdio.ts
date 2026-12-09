@@ -16,10 +16,11 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Readable } from 'node:stream'
 import type { LogContext, LogLevel, RpcLogger } from 'meshcall'
-import { applicationId, applications, applicationLaunch, applicationSupportsBackground, runningApplications, selectApplication } from './applications.js'
-import { desktopLaunch, startDesktop, waitForDsh, waitWhileRunning, type DesktopLaunch, type StartedDesktop } from './autostart.js'
+import { applicationId, applications, applicationLaunch, applicationSupportsBackground, runningApplications, selectApplication, type Application } from './applications.js'
+import { desktopLaunch, isEndpointReachable, startDesktop, waitForDsh, waitWhileRunning, type DesktopLaunch, type StartedDesktop } from './autostart.js'
 import { connectDsh, DshBridgeError, listInstances, type AcpMessage, type DshConnection } from './client.js'
 import { cliLaunch } from './cli-launch.js'
+import type { EndpointRecord } from './endpoint.js'
 import { defaultHome, endpointsDirectory } from './paths.js'
 import { withStartupLock } from './startup-lock.js'
 import { readStartup, writePrivateJson } from './startup-settings.js'
@@ -121,8 +122,22 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+async function reachableInstances(home: string): Promise<EndpointRecord[]> {
+  const records = await listInstances({ home })
+  if (records.length === 0) return []
+  const checks = await Promise.all(records.map(record => isEndpointReachable(record.router_url)))
+  return records.filter((_, index) => checks[index])
+}
+
+async function isStartableConnectError(error: unknown, home: string): Promise<boolean> {
+  if (!(error instanceof DshBridgeError)) return false
+  if (error.code === 'no-instance') return true
+  if (error.code === 'unreachable') return (await reachableInstances(home)).length === 0
+  return false
+}
+
 /** The newest live instance that answers and matches; the reason in Chinese when there is none. */
-async function connect(options: Options): Promise<DshConnection> {
+async function connect(options: Options, signal?: AbortSignal): Promise<DshConnection> {
   const [settings, apps] = await Promise.all([readStartup(options.home), applications(options.home)])
   const target = selectApplication(apps, options.app, settings.defaultApp)
   const scoped = target ? settings.applications?.[target.id] : undefined
@@ -138,24 +153,33 @@ async function connect(options: Options): Promise<DshConnection> {
     ...(profileDirectory ? { profileDirectory } : {}) })
   try { return await attempt() } catch (error) {
     if (!options.start || options.check || options.instance !== undefined || !settings.enabled
-      || !(error instanceof DshBridgeError) || error.code !== 'no-instance') failConnect(error, options)
+      || !(await isStartableConnectError(error, options.home))) failConnect(error, options)
   }
   return withStartupLock(options.home, options.startTimeout * 1000, async () => {
     try { return await attempt() } catch (error) {
-      if (!(error instanceof DshBridgeError) || error.code !== 'no-instance') throw error
+      if (!(await isStartableConnectError(error, options.home))) throw error
     }
     // Even a pinned editor must not open a second DSH beside another running application.
-    const live = await listInstances({ home: options.home })
-    if (live.length || (await runningApplications(apps)).length) {
-      process.stderr.write('dsh-agent-bridge: DSH 已运行，等待目标插件就绪；不会启动第二个应用。\n')
+    const [live, runningApps] = await Promise.all([reachableInstances(options.home), runningApplications(apps)])
+    if (live.length || runningApps.length) {
+      process.stderr.write(runningApps.length
+        ? `dsh-agent-bridge: DSH（${runningApps.map(a => a.name).join('、')}）已运行，等待目标插件就绪；不会启动第二个应用。\n`
+        : 'dsh-agent-bridge: DSH 已运行，等待目标插件就绪；不会启动第二个应用。\n')
       // An app that was still quitting counted as running: once no DSH runs, start one rather than wait out the timeout.
+      let queryFailures = 0
       const stillRunning = async () => {
-        if ((await listInstances({ home: options.home })).length) return true
-        // Processes that cannot be listed may include a DSH: keep waiting rather than start a second one.
-        try { return (await runningApplications(apps)).length > 0 } catch { return true }
+        if ((await reachableInstances(options.home)).length) return true
+        try {
+          const matches = await runningApplications(apps)
+          queryFailures = 0
+          return matches.length > 0
+        } catch {
+          // Tolerate transient query failures without hanging forever on persistent permission/OS errors.
+          return ++queryFailures < 3
+        }
       }
       const connection = await waitWhileRunning(attempt, error => error instanceof DshBridgeError, stillRunning,
-        { timeoutMs: options.startTimeout * 1000, watchDir: endpointsDirectory(options.home) })
+        { timeoutMs: options.startTimeout * 1000, watchDir: endpointsDirectory(options.home), ...(signal ? { signal } : {}) })
       if (connection) return connection
       process.stderr.write('dsh-agent-bridge: 运行中的 DSH 已退出，改为启动。\n')
     }
@@ -170,12 +194,13 @@ async function connect(options: Options): Promise<DshConnection> {
     strict = Boolean(target)
     if (target && scoped?.mode === 'cli') profileDirectory = await realpath(join(scoped.dshHome, 'profiles', scoped.profile))
     if (target && !applicationSupportsBackground(target) && scoped?.mode !== 'cli' && !launch.hiddenStart && !launch.inspectorHiddenStart) process.stderr.write(`dsh-agent-bridge: ${launch.name} 启动时可能显示窗口。\n`)
-    return startAndConnect(options, launch, attempt)
-  })
+    return startAndConnect(options, launch, apps, attempt, signal)
+  }, 'startup.lock', undefined, signal)
 }
 
 /** Start DSH Desktop in the background and connect once the plugin in it is ready. */
-async function startAndConnect(options: Options, launch: DesktopLaunch, attempt: () => Promise<DshConnection>): Promise<DshConnection> {
+async function startAndConnect(options: Options, launch: DesktopLaunch, apps: Application[],
+  attempt: () => Promise<DshConnection>, signal?: AbortSignal): Promise<DshConnection> {
   const record = (ok: boolean, message: string) => writePrivateJson(options.home, 'last-start.json', { at: new Date().toISOString(), ok, message }).catch(() => {})
   process.stderr.write(`dsh-agent-bridge: 没有正在运行的 DSH，正在后台启动 ${launch.name}，最多等待 ${options.startTimeout} 秒…\n`)
   let started: StartedDesktop
@@ -186,13 +211,39 @@ async function startAndConnect(options: Options, launch: DesktopLaunch, attempt:
     throw new Error(`无法启动 ${launch.name}：${errorText(error)}。请手动打开 DSH，并在 DSH 中启用插件 ${PLUGIN}。`)
   }
   if (started.notHidden !== undefined) process.stderr.write(`dsh-agent-bridge: 无法隐藏启动 ${launch.name}（${started.notHidden}），应用可能显示窗口。\n`)
+  let exited: { at: number; code: number | null; signal: NodeJS.Signals | null } | undefined
+  const child = !launch.waitForExit ? started.child : undefined
+  if (child) {
+    if (typeof child.exitCode === 'number' || typeof child.signalCode === 'string') {
+      exited = { at: Date.now(), code: child.exitCode, signal: child.signalCode }
+    } else {
+      child.once('exit', (code, exitSignal) => {
+        exited = { at: Date.now(), code, signal: exitSignal }
+      })
+    }
+  }
   try {
-    const connection = await waitForDsh(attempt, error => error instanceof DshBridgeError,
-      { timeoutMs: options.startTimeout * 1_000, watchDir: endpointsDirectory(options.home) })
+    const connection = child
+      ? await waitWhileRunning(attempt, error => error instanceof DshBridgeError, async () => {
+          if (!exited) return true
+          // Brief grace window when process exits cleanly (e.g., Windows elevation / single-instance handoff).
+          if (exited.code === 0 && exited.signal === null && Date.now() - exited.at < 1_000) return true
+          return (await reachableInstances(options.home)).length > 0
+            || (await runningApplications(apps).catch(() => [])).length > 0
+        }, { timeoutMs: options.startTimeout * 1_000, checkMs: 500, watchDir: endpointsDirectory(options.home), ...(signal ? { signal } : {}) })
+      : await waitForDsh(attempt, error => error instanceof DshBridgeError,
+        { timeoutMs: options.startTimeout * 1_000, watchDir: endpointsDirectory(options.home), ...(signal ? { signal } : {}) })
+    if (!connection) {
+      const reason = exited?.signal ? `信号 ${exited.signal}` : `退出码 ${exited?.code ?? '未知'}`
+      await record(false, `${launch.name}: Exited early (${reason})`)
+      throw new Error(`${launch.name} 启动后提前退出（${reason}），未能就绪。请手动打开 ${launch.name} 查看并确认已启用插件 ${PLUGIN}。`)
+    }
     await record(true, `${launch.name}: Bridge connected`)
     return connection
   } catch (error) {
     if (launch.environment?.ELECTRON_RUN_AS_NODE === '1') started.child?.kill('SIGTERM')
+    if (signal?.aborted) throw error
+    if (error instanceof Error && /提前退出/u.test(error.message)) throw error
     await record(false, `${launch.name}: Bridge did not become ready within ${options.startTimeout}s`)
     if (error instanceof DshBridgeError && error.code === 'no-instance') {
       throw new Error(`已启动 ${launch.name}，但 ${options.startTimeout} 秒内没有等到插件就绪。请打开 ${launch.name} 查看：`
@@ -324,7 +375,21 @@ async function forwardAap(connection: DshConnection, input: Readable, onCleanup:
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2))
   if (options.list) { await list(options); return }
-  const connection = await connect(options)
+  const connectAbort = new AbortController()
+  const onConnectSignal = () => connectAbort.abort(new Error('启动已取消'))
+  process.once('SIGINT', onConnectSignal)
+  process.once('SIGTERM', onConnectSignal)
+  let connection: DshConnection
+  try {
+    connection = await connect(options, connectAbort.signal)
+  } finally {
+    process.off('SIGINT', onConnectSignal)
+    process.off('SIGTERM', onConnectSignal)
+  }
+  if (connectAbort.signal.aborted) {
+    await connection.close().catch(() => undefined)
+    process.exit(0)
+  }
   if (options.check || options.ensureStarted) {
     process.stdout.write(`${JSON.stringify({ instanceId: connection.record.instance_id, ...connection.info }, null, 2)}\n`)
     await connection.close()

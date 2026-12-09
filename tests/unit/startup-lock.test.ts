@@ -87,3 +87,18 @@ test('waiters that find the same leftover run one at a time', { timeout: 10_000 
     assert.equal(existsSync(lock), false)
   })
 })
+
+test('waiting for a held lock aborts promptly when AbortSignal fires', { timeout: 10_000 }, async () => {
+  await withHome(async (home, lock) => {
+    await writeFile(lock, live)
+    const ac = new AbortController()
+    setTimeout(() => ac.abort(new Error('aborted-lock-wait')), 30)
+    const started = Date.now()
+    await assert.rejects(
+      withStartupLock(home, 10_000, never, 'startup.lock', TEST_OWNERLESS_MS, ac.signal),
+      /aborted-lock-wait/u,
+    )
+    assert.ok(Date.now() - started < 1_500)
+    assert.equal(await readFile(lock, 'utf8'), live)
+  })
+})

@@ -389,21 +389,42 @@ $ErrorActionPreference = 'Stop'
 $names = ConvertFrom-Json $env:DSH_BRIDGE_PROCESS_NAMES
 $ids = @(foreach ($name in $names) {
   foreach ($p in [Diagnostics.Process]::GetProcessesByName($name)) {
-    if ($p.Id -ne [int]$env:DSH_BRIDGE_LAUNCHER_PID) { $p.Id }
+    if ($p.Id -eq [int]$env:DSH_BRIDGE_LAUNCHER_PID) { continue }
+    try { if ($p.HasExited) { continue } } catch {}
+    $p.Id
   }
 })
 $rows = @()
 if ($ids.Count) {
   $filter = ($ids | ForEach-Object { "ProcessId = $_" }) -join " OR "
-  $rows = @(Get-CimInstance Win32_Process -Filter $filter -Property ProcessId,CommandLine | Select-Object ProcessId,CommandLine)
+  $rows = @(Get-CimInstance Win32_Process -Filter $filter -Property ProcessId,ExecutablePath,CommandLine | Select-Object ProcessId,ExecutablePath,CommandLine)
 }
 $json = ConvertTo-Json -InputObject $rows -Compress
 [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
 `
+export interface ProcessRow {
+  pid: number
+  command: string
+  executablePath?: string
+}
 /** The rows in WINDOWS_PROCESSES' output; a single process comes as an object instead of an array. */
-export function windowsProcessRows(output: string): { pid: number; command: string }[] {
-  const listed = JSON.parse(Buffer.from(output.trim(), 'base64').toString('utf8')) as { ProcessId: number; CommandLine: string | null } | { ProcessId: number; CommandLine: string | null }[]
-  return [listed].flat().map(p => ({ pid: p.ProcessId, command: p.CommandLine ?? '' }))
+export function windowsProcessRows(output: string): ProcessRow[] {
+  const trimmed = Buffer.from(output.trim(), 'base64').toString('utf8').trim()
+  if (!trimmed) return []
+  const listed = JSON.parse(trimmed) as unknown
+  const entries = Array.isArray(listed) ? listed : listed ? [listed] : []
+  const rows: ProcessRow[] = []
+  for (const item of entries) {
+    if (!item || typeof item !== 'object') continue
+    const p = item as { ProcessId?: unknown; CommandLine?: unknown; ExecutablePath?: unknown }
+    if (typeof p.ProcessId !== 'number' || !Number.isSafeInteger(p.ProcessId)) continue
+    rows.push({
+      pid: p.ProcessId,
+      command: typeof p.CommandLine === 'string' ? p.CommandLine : '',
+      ...(typeof p.ExecutablePath === 'string' && p.ExecutablePath ? { executablePath: p.ExecutablePath } : {}),
+    })
+  }
+  return rows
 }
 /** Parse `tasklist /NH /FO CSV` output into lower-cased image names and PIDs. */
 export function parseTasklistCsv(output: string): { image: string, pid: number }[] {
@@ -436,7 +457,7 @@ export async function runningApplications(apps: Application[], options: RunningA
   const platform = options.platform ?? process.platform
   const env = options.env ?? process.env
   const ownPid = options.ownPid ?? process.pid
-  let rows: { pid: number; command: string }[]
+  let rows: ProcessRow[]
   if (platform === 'win32') {
     const basenames = apps.map(app => win32.basename(app.launcher.runtime))
     if (basenames.every(name => /^[\x20-\x7e]+$/u.test(name))) {
@@ -458,13 +479,42 @@ export async function runningApplications(apps: Application[], options: RunningA
   return applicationsInProcesses(apps, rows, ownPid)
 }
 
-export function applicationsInProcesses(apps: Application[], rows: { pid: number; command: string }[], ownPid = process.pid): Application[] {
-  return apps.filter(app => rows.some(row => {
-    if (row.pid === ownPid) return false
-    const command = row.command.replace(/^"([^"\n]+)"/u, '$1')
-    if (!command.startsWith(app.launcher.runtime)) return false
-    const rest = command.slice(app.launcher.runtime.length)
-    // The Windows launcher (`dsh-agent-bridge.cmd`) quotes its script path, so a closing quote may follow the extension.
-    return (rest === '' || /^\s/u.test(rest)) && !/\.(?:[cm]?js|ts)"?(?:\s|$)|--type=|--expose-internals/u.test(rest)
-  }))
+function isAuxiliaryProcessArgs(rest: string): boolean {
+  // Electron crashpad_handler on Windows spawns the main executable itself without `--type=`.
+  if (/(?:^|\s)--(?:initial-client-data|crashpad-handler)(?:=|\s|$)/iu.test(rest)) return true
+  if (/(?:^|\s)--monitor-self(?:[=\s-]|$)/iu.test(rest)) return true
+  if (/(?:^|\s)--database=\S/iu.test(rest) && /(?:^|\s)--(?:no-rate-limit|metrics-dir=|annotation=|url=)/iu.test(rest)) return true
+  // Chromium / Electron subprocesses.
+  if (/(?:^|\s)--type(?:=|\s)/iu.test(rest)) return true
+  if (/(?:^|\s)--(?:utility-sub-type|service-sandbox-type|mojo-platform-channel-handle|field-trial-handle|renderer-client-id|gpu-preferences)=/iu.test(rest)) return true
+  // Electron in Node mode (launchers, CLI helpers, bundled Node scripts, workers).
+  if (/(?:^|\s)--expose-internals(?:\s|$)/iu.test(rest)) return true
+  if (/\.(?:[cm]?[jt]sx?|node)"?(?:\s|$)/iu.test(rest)) return true
+  if (/(?:^|\s)(?:-[epcrv]|--eval|--print|--check|--require|--import|--loader|--experimental-loader|--input-type|--run|--test|--no-warnings|--max-old-space-size|--inspect-brk)(?:=|\s|$)/u.test(rest)) return true
+  if (/(?:^|[\s"'\\/])(?:desktop-entry\.mjs|aa-connector|dsh-agent-bridge)(?:["'\s]|$)|[\\/]node_modules[\\/]\.bin[\\/]/iu.test(rest)) return true
+  return false
+}
+
+export function applicationsInProcesses(apps: Application[], rows: ProcessRow[], ownPid = process.pid): Application[] {
+  const isWinPath = (path: string) => /^[A-Za-z]:[\\/]|^\\\\/u.test(path)
+  const normalize = (path: string, win: boolean) => win ? path.toLowerCase() : path
+  return apps.filter(app => {
+    const win = isWinPath(app.launcher.runtime)
+    const runtime = normalize(app.launcher.runtime, win)
+    return rows.some(row => {
+      if (row.pid === ownPid) return false
+      if (!row.command.trim()) return false
+      const command = row.command.replace(/^"([^"\n]+)"/u, '$1')
+      let rest: string | undefined
+      if (normalize(command, win).startsWith(runtime)) {
+        const after = command.slice(app.launcher.runtime.length)
+        if (after === '' || /^\s/u.test(after)) rest = after
+      } else if (row.executablePath && normalize(row.executablePath, win) === runtime) {
+        rest = row.command.replace(/^(?:"[^"\n]+"|\S+)/u, '')
+      }
+      if (rest === undefined) return false
+      // The Windows launcher (`dsh-agent-bridge.cmd`) quotes its script path, so a closing quote may follow the extension.
+      return !isAuxiliaryProcessArgs(rest)
+    })
+  })
 }

@@ -29,7 +29,9 @@ export async function withStartupLock<T>(
   run: () => Promise<T>,
   name = 'startup.lock',
   ownerlessMs = OWNERLESS_MS,
+  signal?: AbortSignal,
 ): Promise<T> {
+  if (signal?.aborted) throw (signal.reason instanceof Error ? signal.reason : new Error('已取消启动等待'))
   await mkdir(home, { recursive: true, mode: 0o700 })
   const path = join(home, name)
   const owner = JSON.stringify({ pid: process.pid, id: randomUUID() })
@@ -37,6 +39,7 @@ export async function withStartupLock<T>(
   const pollMs = Math.min(100, Math.max(10, Math.floor(ownerlessMs / 5)))
   let ownerless: { id: string, since: number } | undefined
   for (;;) {
+    if (signal?.aborted) throw (signal.reason instanceof Error ? signal.reason : new Error('已取消启动等待'))
     try { await writeFile(path, owner, { flag: 'wx', mode: 0o600 }); break }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
     const lock = await readLock(path)
@@ -48,7 +51,11 @@ export async function withStartupLock<T>(
       if (abandoned && (await readLock(path))?.id === lock.id) await rm(path, { force: true }).catch(() => undefined)
     }
     if (Date.now() >= deadline) throw new Error('Another editor is still starting DSH. Wait and reconnect.')
-    await delay(pollMs)
+    try { await delay(pollMs, undefined, signal ? { signal } : undefined) }
+    catch (error) {
+      if (signal?.aborted) throw (signal.reason instanceof Error ? signal.reason : error)
+      throw error
+    }
   }
   try { return await run() }
   finally { if (await readFile(path, 'utf8').catch(() => '') === owner) await rm(path, { force: true }) }
