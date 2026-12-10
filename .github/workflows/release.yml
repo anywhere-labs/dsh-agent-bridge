@@ -1,0 +1,181 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to verify/publish (defaults to v<package.json version>)'
+        required: false
+        default: ''
+      publish_npm:
+        description: 'Publish package to npmjs.org'
+        type: boolean
+        default: true
+      dry_run:
+        description: 'Run full verification and packing without publishing to npm or GitHub Release'
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  release:
+    name: Verify, pack, and release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Resolve and validate release metadata
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const version = String(pkg.version || "").trim();
+            if (!version) throw new Error("package.json version is empty");
+            const expectedTag = `v${version}`;
+            const tag = process.env.EVENT_NAME === "push"
+              ? process.env.REF_NAME
+              : (process.env.INPUT_TAG?.trim() || expectedTag);
+            if (tag !== expectedTag) {
+              throw new Error(`Release tag "${tag}" does not match package.json version "${version}" (expected "${expectedTag}")`);
+            }
+            const prerelease = version.includes("-");
+            const npmTag = prerelease ? "next" : "latest";
+            const tarball = `agents-anywhere-dsh-agent-bridge-${version}.tgz`;
+            const out = process.env.GITHUB_OUTPUT;
+            fs.appendFileSync(out, `name=${pkg.name}\n`);
+            fs.appendFileSync(out, `version=${version}\n`);
+            fs.appendFileSync(out, `tag=${tag}\n`);
+            fs.appendFileSync(out, `prerelease=${prerelease}\n`);
+            fs.appendFileSync(out, `npm_tag=${npmTag}\n`);
+            fs.appendFileSync(out, `tarball=${tarball}\n`);
+          '
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run full checks
+        run: pnpm run check:full
+
+      - name: Pack release archive and checksums
+        id: pack
+        env:
+          TARBALL: ${{ steps.meta.outputs.tarball }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        run: |
+          rm -rf _release
+          mkdir -p _release
+          pnpm pack --pack-destination _release
+          test -f "_release/${TARBALL}"
+          if [ "${PRERELEASE}" != "true" ]; then
+            cp "_release/${TARBALL}" "_release/agents-anywhere-dsh-agent-bridge-latest.tgz"
+          fi
+          (cd _release && sha256sum "${TARBALL}" > SHA256SUMS.txt)
+          SHA=$(awk '{print $1}' _release/SHA256SUMS.txt)
+          echo "sha256=${SHA}" >> "$GITHUB_OUTPUT"
+          ls -la _release
+
+      - name: Publish to npm
+        if: ${{ inputs.dry_run != true && inputs.publish_npm != false }}
+        env:
+          PKG_NAME: ${{ steps.meta.outputs.name }}
+          PKG_VERSION: ${{ steps.meta.outputs.version }}
+          NPM_TAG: ${{ steps.meta.outputs.npm_tag }}
+          TARBALL: _release/${{ steps.meta.outputs.tarball }}
+          NPM_TOKEN_SECRET: ${{ secrets.NPM_TOKEN }}
+        run: |
+          # Ensure npm >= 11.5.1 for OIDC Trusted Publishing when publishing without a token.
+          if [ -z "${NPM_TOKEN_SECRET}" ]; then
+            node -e '
+              const { execFileSync } = require("node:child_process");
+              const v = execFileSync("npm", ["--version"], { encoding: "utf8" }).trim();
+              const [maj, min, pat] = v.split(".").map(Number);
+              const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
+              if (!ok) {
+                console.log(`Upgrading npm from ${v} to latest for OIDC Trusted Publishing...`);
+                execFileSync("npm", ["install", "-g", "npm@latest"], { stdio: "inherit" });
+              } else {
+                console.log(`Using npm ${v} (supports OIDC Trusted Publishing).`);
+              }
+            '
+          fi
+
+          if npm view "${PKG_NAME}@${PKG_VERSION}" version >/dev/null 2>&1; then
+            echo "${PKG_NAME}@${PKG_VERSION} is already published on npm; skipping publish."
+            exit 0
+          fi
+
+          if [ -n "${NPM_TOKEN_SECRET}" ]; then
+            printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > _release/.npmrc
+            NODE_AUTH_TOKEN="${NPM_TOKEN_SECRET}" npm publish "${TARBALL}" --userconfig _release/.npmrc --access public --tag "${NPM_TAG}" --provenance
+            rm -f _release/.npmrc
+          else
+            # No token configured: rely on npm OIDC Trusted Publishing (requires npm >= 11.5.1).
+            npm publish "${TARBALL}" --access public --tag "${NPM_TAG}" --provenance
+          fi
+
+      - name: Create or update GitHub Release
+        if: ${{ inputs.dry_run != true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          TARBALL: ${{ steps.meta.outputs.tarball }}
+          SHA256: ${{ steps.pack.outputs.sha256 }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        run: |
+          cat > _release/NOTES.md <<EOF
+          ## Agents Anywhere Agent Bridge for DSH \`${TAG}\`
+
+          ### 安装方式 / Installation
+
+          在 DSH Desktop 左侧边栏打开「插件」→「添加插件」并粘贴下方包名或链接，安装并启用后重启（CLI 使用 \`dsh plugin --profile desktop add <包名或地址>\`）：
+
+          - **npm 包（推荐）**：\`@agents-anywhere/dsh-agent-bridge\`
+          - **预编译 \`.tgz\` 直链**：\`https://github.com/${REPO}/releases/download/${TAG}/${TARBALL}\`
+          - **GitHub 仓库地址**：\`https://github.com/${REPO}\`
+
+          SHA-256 (\`${TARBALL}\`): \`${SHA256}\`
+          EOF
+
+          ASSETS=("_release/${TARBALL}" "_release/SHA256SUMS.txt")
+          if [ -f "_release/agents-anywhere-dsh-agent-bridge-latest.tgz" ]; then
+            ASSETS+=("_release/agents-anywhere-dsh-agent-bridge-latest.tgz")
+          fi
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${ASSETS[@]}" --clobber
+            gh release edit "${TAG}" --title "${TAG}" --notes-file _release/NOTES.md
+          else
+            FLAGS=(--target "${GITHUB_SHA}" --title "${TAG}" --notes-file _release/NOTES.md --generate-notes)
+            if [ "${PRERELEASE}" = "true" ]; then
+              FLAGS+=(--prerelease)
+            else
+              FLAGS+=(--latest)
+            fi
+            gh release create "${TAG}" "${ASSETS[@]}" "${FLAGS[@]}"
+          fi
