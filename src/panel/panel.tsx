@@ -848,22 +848,13 @@ function PlacementSection({ placement, t }: { placement: BridgePlacement; t: Tra
       {!value ? (
         <p className="aaBridgeCardEmpty" role="status">{t('正在读取…', 'Loading…')}</p>
       ) : (
-        <>
-          <ToggleRow
-            label={t('在左侧边栏显示', 'Show in the left sidebar')}
-            description={t('左侧边栏加一个 Agent Bridge 入口，点开直接进入这个页面。', 'Adds an Agent Bridge entry to the left sidebar that opens this page.')}
-            checked={pending.sidebar ?? value.sidebar}
-            disabled={pending.sidebar !== undefined}
-            onChange={next => { void update('sidebar', next) }}
-          />
-          <ToggleRow
-            label={t('在会话区显示', 'Show in conversations')}
-            description={t('会话的视图标签里加一个 Agent Bridge，不离开会话就能查看与管理连接。', 'Adds an Agent Bridge tab beside each conversation to manage connections without leaving it.')}
-            checked={pending.conversation ?? value.conversation}
-            disabled={pending.conversation !== undefined}
-            onChange={next => { void update('conversation', next) }}
-          />
-        </>
+        <ToggleRow
+          label={t('在会话区显示', 'Show in conversations')}
+          description={t('会话的视图标签里加一个 Agent Bridge，不离开会话就能查看与管理连接。', 'Adds an Agent Bridge tab beside each conversation to manage connections without leaving it.')}
+          checked={pending.conversation ?? value.conversation}
+          disabled={pending.conversation !== undefined}
+          onChange={next => { void update('conversation', next) }}
+        />
       )}
     </SettingsGroup>
   )

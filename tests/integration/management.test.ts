@@ -262,9 +262,9 @@ test('management reads and persists UI entry placement settings', { timeout: 60_
 
     const updated = await request({ conversation: false })
     assert.equal(updated.status, 200)
-    assert.deepEqual(await updated.json() as PlacementSettings, { sidebar: true, conversation: false })
+    assert.deepEqual(await updated.json() as PlacementSettings, { sidebar: false, conversation: false })
     assert.deepEqual(JSON.parse(await readFile(join(host.acpHome, 'placement.json'), 'utf8')), {
-      sidebar: true,
+      sidebar: false,
       conversation: false,
     })
 

@@ -1,5 +1,5 @@
 /**
- * Slot registration helper for Agent Bridge's left-sidebar entry, main-column page, and conversation view tab.
+ * Slot registration helper for Agent Bridge's main-column page, Plugins detail section, and conversation view tab.
  * Kept JSX-free so both browser bundles and Node unit tests import it cleanly.
  */
 import type { Context } from '@deepseek-ai/cordis'
@@ -15,7 +15,7 @@ export interface BridgeEntryFace {
 }
 
 export interface BridgeEntryComponents {
-  Glyph: ComponentType<{ size: number; active: boolean }>
+  Glyph?: ComponentType<{ size: number; active: boolean }>
   Page: ComponentType<never>
   View: ComponentType<never>
   Section?: ComponentType<never>
@@ -27,8 +27,8 @@ interface DynamicSlotRegistry {
 }
 
 /**
- * Keep Agent Bridge's main-column page registered (so a page being read survives hiding its sidebar icon) and toggle
- * its left-sidebar and conversation-view entries according to placement preferences.
+ * Keep Agent Bridge's main-column page and Plugins detail section registered and toggle
+ * its conversation-view tab according to placement preferences (left-sidebar entry is intentionally omitted).
  */
 export function registerBridgeEntrySlots(
   ctx: Context,
@@ -44,14 +44,11 @@ export function registerBridgeEntrySlots(
   }, components.Page))
 
   let configSection: (() => void) | undefined
-  let sidebar: (() => void) | undefined
   let view: (() => void) | undefined
   const disposeDynamic = (): void => {
     configSection?.()
-    sidebar?.()
     view?.()
     configSection = undefined
-    sidebar = undefined
     view = undefined
   }
   const sync = (): void => {
@@ -68,18 +65,6 @@ export function registerBridgeEntrySlots(
         locale: 'agent-bridge',
         inject: () => face,
       }, Section))
-    }
-    if (current.sidebar && sidebar === undefined) {
-      sidebar = slots.inject('sidebar.panellist', () => slots.register({
-        name: 'sidebar.panellist',
-        id: BRIDGE_PANEL_ID,
-        order: 25,
-        locale: 'agent-bridge',
-        label,
-      }, components.Glyph as ComponentType<never>))
-    } else if (!current.sidebar && sidebar !== undefined) {
-      sidebar()
-      sidebar = undefined
     }
     if (current.conversation && view === undefined) {
       view = slots.inject('conversation.view', () => slots.register({

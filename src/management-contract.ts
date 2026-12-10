@@ -81,7 +81,7 @@ export interface PlacementSettings {
   conversation: boolean
 }
 export const DEFAULT_PLACEMENT_SETTINGS: PlacementSettings = {
-  sidebar: true,
+  sidebar: false,
   conversation: true,
 }
 export interface ConnectionDetails {

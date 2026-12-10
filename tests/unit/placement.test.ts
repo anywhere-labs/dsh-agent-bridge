@@ -27,11 +27,11 @@ test('placement-settings defaults missing file, merges partial patches, and reje
     assert.throws(() => parsePlacementSettings(['bad']), /Invalid placement settings/u)
 
     const saved = await writePlacementSettings(dir, { conversation: false })
-    assert.deepEqual(saved, { sidebar: true, conversation: false })
-    assert.deepEqual(await readPlacementSettings(dir), { sidebar: true, conversation: false })
+    assert.deepEqual(saved, { sidebar: false, conversation: false })
+    assert.deepEqual(await readPlacementSettings(dir), { sidebar: false, conversation: false })
 
-    const updated = await writePlacementSettings(dir, { sidebar: false })
-    assert.deepEqual(updated, { sidebar: false, conversation: false })
+    const updated = await writePlacementSettings(dir, { sidebar: true })
+    assert.deepEqual(updated, { sidebar: true, conversation: false })
 
     await writeFile(join(dir, 'placement.json'), '{not-json')
     await assert.rejects(readPlacementSettings(dir), /Cannot read placement settings/u)
@@ -107,7 +107,7 @@ test('createBridgePlacement clears snapshot on 404 while preserving snapshot on 
   off()
 })
 
-test('registerBridgeEntries registers main and dynamically toggles sidebar.panellist and conversation.view', async t => {
+test('registerBridgeEntries registers main and conversation.view while never registering sidebar.panellist', async t => {
   let current: PlacementSettings = { sidebar: true, conversation: false }
   t.mock.method(globalThis, 'fetch', async (_input: string | URL | Request, init?: RequestInit) => {
     if (init?.method === 'POST') {
@@ -160,13 +160,11 @@ test('registerBridgeEntries registers main and dynamically toggles sidebar.panel
   const sectionEntry = active.find(e => e.slot === 'plugins.bundle.config')
   assert.ok(sectionEntry)
   assert.equal(sectionEntry.options.key, BRIDGE_PACKAGE_NAME)
-  const sidebarEntry = active.find(e => e.slot === 'sidebar.panellist')
-  assert.ok(sidebarEntry)
-  assert.equal(sidebarEntry.options.id, BRIDGE_PANEL_ID)
-  assert.equal(sidebarEntry.options.order, 25)
+  // Even when a legacy placement.json has sidebar: true, sidebar.panellist is never registered.
+  assert.equal(active.some(e => e.slot === 'sidebar.panellist'), false)
   assert.equal(active.some(e => e.slot === 'conversation.view'), false)
 
-  await placement.set({ sidebar: false, conversation: true })
+  await placement.set({ conversation: true })
   assert.equal(active.some(e => e.slot === 'plugins.bundle.config' && e.options.key === BRIDGE_PACKAGE_NAME), true)
   assert.equal(active.some(e => e.slot === 'sidebar.panellist'), false)
   assert.equal(active.some(e => e.slot === 'main' && e.options.key === BRIDGE_PANEL_ID), true)
@@ -182,6 +180,7 @@ test('registerBridgeEntries registers main and dynamically toggles sidebar.panel
 
   await placement.load()
   assert.equal(active.some(e => e.slot === 'plugins.bundle.config' && e.options.key === BRIDGE_PACKAGE_NAME), true)
+  assert.equal(active.some(e => e.slot === 'sidebar.panellist'), false)
   assert.equal(active.some(e => e.slot === 'conversation.view'), true)
 
   for (const cleanup of cleanups) cleanup()
