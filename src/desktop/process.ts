@@ -164,7 +164,7 @@ async function isWindowsDesktopRunning(target: DesktopProcessTarget, deps: Deskt
 
   const rows = await queryWindowsProcesses([imageName], {
     env,
-    timeoutMs: 5_000,
+    timeoutMs: 15_000,
     skipTasklist: tasklistAttempted,
     ...(deps.powershell ? { powershell: deps.powershell } : {}),
   })

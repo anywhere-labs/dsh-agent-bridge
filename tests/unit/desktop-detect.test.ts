@@ -412,7 +412,7 @@ test('buildDesktopLaunchCommands constructs platform-safe silent and foreground 
   )
 })
 
-test('stopped packaged v3 desktop-v3.json returns installed with real OS process inspection', { timeout: 12_000 }, async (t) => {
+test('stopped packaged v3 desktop-v3.json returns installed with real OS process inspection', { timeout: 30_000 }, async (t) => {
   if (!['darwin', 'linux', 'win32'].includes(process.platform)) {
     t.skip('process inspection is not supported on this platform')
     return
@@ -437,7 +437,7 @@ test('stopped packaged v3 desktop-v3.json returns installed with real OS process
   assert.equal(detected.status, 'installed', detected.message)
 })
 
-test('recorded Desktop transitions absent -> running -> absent with real OS process lifecycle', { timeout: 12_000 }, async (t) => {
+test('recorded Desktop transitions absent -> running -> absent with real OS process lifecycle', { timeout: 30_000 }, async (t) => {
   if (!['darwin', 'linux', 'win32'].includes(process.platform)) {
     t.skip('process inspection is not supported on this platform')
     return
