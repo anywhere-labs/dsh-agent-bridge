@@ -28,6 +28,10 @@ export type LocalState = Record<string, unknown> & {
 export const localRuntimePath = (home = userInfo().homedir): string =>
   path.join(home, '.agents-anywhere', 'connector-runtime.json')
 
+/** Standalone v3 Desktop installation discovery record (`contracts/aa-v3/desktop-install.md`). */
+export const desktopV3InstallPath = (home = userInfo().homedir): string =>
+  path.join(home, '.agents-anywhere', 'desktop-v3.json')
+
 function object(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
@@ -105,4 +109,24 @@ export function readMachineStateFile(file: string): LocalState {
 
 export async function readMachineState(home = userInfo().homedir): Promise<Record<string, unknown>> {
   return readMachineStateFile(localRuntimePath(home))
+}
+
+/**
+ * Read-only load of `~/.agents-anywhere/desktop-v3.json` (`v: 1`).
+ * Returns `undefined` when the file does not exist (`ENOENT`); throws on malformed JSON or
+ * unsupported schema version so callers surface corruption explicitly.
+ */
+export async function readDesktopV3Install(home = userInfo().homedir): Promise<Record<string, unknown> | undefined> {
+  const file = desktopV3InstallPath(home)
+  let raw: unknown
+  try {
+    raw = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/u, ''))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw new Error('无法读取 Agents Anywhere v3 桌面端安装记录，请检查文件格式与访问权限。', { cause: error })
+  }
+  if (!object(raw) || raw.v !== 1) {
+    throw new Error('不支持的 Agents Anywhere v3 桌面端安装记录格式。')
+  }
+  return raw
 }

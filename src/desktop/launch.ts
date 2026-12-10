@@ -1,5 +1,5 @@
 /**
- * Focus or open an already-running Agents Anywhere Desktop (v3 or v2) instance.
+ * Focus, cold-start, or silently background-launch Agents Anywhere Desktop (v3 or v2).
  * Derived from `Agents-Anywhere/dsh-bridge-next/src/host/desktop/launch.ts`.
  */
 import { execFile, spawn } from 'node:child_process'
@@ -11,7 +11,20 @@ import type { DesktopLaunchTarget, DesktopScheme } from './detect.js'
 export const V3_DESKTOP_PROTOCOL = 'dev.agentsanywhere.desktop.v3'
 export const V2_DESKTOP_PROTOCOL = 'agents-anywhere-desktop'
 
-export type DesktopLauncher = (target: DesktopLaunchTarget, url: string) => Promise<void>
+export interface DesktopLaunchOptions {
+  /** Launch silently to system tray using `target.silentLaunchArgs` (e.g. `["--hidden"]`). */
+  readonly silent?: boolean
+}
+
+export type DesktopLauncher = (target: DesktopLaunchTarget, url: string, options?: DesktopLaunchOptions) => Promise<void>
+
+export interface ResolvedDesktopCommand {
+  readonly kind: 'open' | 'spawn'
+  readonly command: string
+  readonly args: readonly string[]
+  /** Never set `windowsHide: true` on GUI Desktop spawns so Windows does not swallow the first tray click window. */
+  readonly windowsHide: boolean
+}
 
 /** 24 base64url characters, matching Desktop onboarding flow validation. */
 export function newDesktopFlowId(): string {
@@ -26,20 +39,101 @@ export function desktopLaunchUrl(scheme: DesktopScheme, flowId = newDesktopFlowI
   return `${V2_DESKTOP_PROTOCOL}://onboarding?${params.toString()}`
 }
 
-async function openWithHandler(command: string, args: string[]): Promise<void> {
-  await promisify(execFile)(command, args, {
+/**
+ * Pure platform command builder for launching Agents Anywhere Desktop silently (`--hidden`)
+ * or interactively in the foreground.
+ */
+export function buildDesktopLaunchCommands(
+  target: DesktopLaunchTarget,
+  url: string,
+  platform: NodeJS.Platform = process.platform,
+  options: DesktopLaunchOptions = {},
+): ResolvedDesktopCommand[] {
+  if (options.silent) {
+    const silentArgs = target.silentLaunchArgs?.filter(arg => arg.trim().length > 0) ?? []
+    if (silentArgs.length === 0) {
+      throw new Error('Installed Agents Anywhere Desktop does not declare silent launch arguments.')
+    }
+    if (target.packaged && platform === 'darwin') {
+      const bundle = target.appPath?.endsWith('.app') ? target.appPath : appBundle(target.executablePath)
+      const commands: ResolvedDesktopCommand[] = []
+      if (bundle) {
+        commands.push({
+          kind: 'open',
+          command: '/usr/bin/open',
+          args: ['-g', '-a', bundle, '--args', ...target.launchArgs, ...silentArgs],
+          windowsHide: true,
+        })
+      }
+      commands.push({
+        kind: 'spawn',
+        command: target.executablePath,
+        args: [...target.launchArgs, ...silentArgs],
+        windowsHide: false,
+      })
+      return commands
+    }
+    return [{
+      kind: 'spawn',
+      command: target.executablePath,
+      args: [...target.launchArgs, ...silentArgs],
+      windowsHide: false,
+    }]
+  }
+
+  if (target.packaged) {
+    if (platform === 'darwin') {
+      const bundle = target.appPath?.endsWith('.app') ? target.appPath : appBundle(target.executablePath)
+      if (target.scheme === V3_DESKTOP_PROTOCOL) {
+        return [
+          ...(bundle ? [{ kind: 'open' as const, command: '/usr/bin/open', args: ['-a', bundle], windowsHide: true }] : []),
+          { kind: 'open', command: '/usr/bin/open', args: [url], windowsHide: true },
+          { kind: 'spawn', command: target.executablePath, args: [...target.launchArgs, url], windowsHide: false },
+        ]
+      }
+      return [
+        { kind: 'open', command: '/usr/bin/open', args: [url], windowsHide: true },
+        ...(bundle ? [{ kind: 'open' as const, command: '/usr/bin/open', args: ['-a', bundle], windowsHide: true }] : []),
+        { kind: 'spawn', command: target.executablePath, args: [...target.launchArgs, url], windowsHide: false },
+      ]
+    }
+    if (platform === 'win32') {
+      if (target.scheme === V3_DESKTOP_PROTOCOL) {
+        return [{ kind: 'spawn', command: target.executablePath, args: [...target.launchArgs], windowsHide: false }]
+      }
+      return [{ kind: 'spawn', command: target.executablePath, args: [...target.launchArgs, url], windowsHide: false }]
+    }
+    if (platform === 'linux') {
+      if (target.scheme === V3_DESKTOP_PROTOCOL) {
+        return [
+          { kind: 'spawn', command: target.executablePath, args: [...target.launchArgs], windowsHide: false },
+          { kind: 'open', command: 'xdg-open', args: [url], windowsHide: true },
+          { kind: 'spawn', command: target.executablePath, args: [...target.launchArgs, url], windowsHide: false },
+        ]
+      }
+      return [
+        { kind: 'open', command: 'xdg-open', args: [url], windowsHide: true },
+        { kind: 'spawn', command: target.executablePath, args: [...target.launchArgs, url], windowsHide: false },
+      ]
+    }
+  }
+  return [{ kind: 'spawn', command: target.executablePath, args: [...target.launchArgs, url], windowsHide: false }]
+}
+
+async function openWithHandler(command: string, args: readonly string[]): Promise<void> {
+  await promisify(execFile)(command, [...args], {
     timeout: 5_000,
     windowsHide: true,
     env: launchEnvironment(process.env),
   })
 }
 
-async function spawnDetached(executablePath: string, args: string[]): Promise<void> {
+async function spawnDetached(executablePath: string, args: readonly string[], windowsHide: boolean): Promise<void> {
   await new Promise<void>((resolve, reject) => {
-    const child = spawn(executablePath, args, {
+    const child = spawn(executablePath, [...args], {
       detached: true,
       stdio: 'ignore',
-      windowsHide: true,
+      windowsHide,
       env: launchEnvironment(process.env),
     })
     child.once('error', reject)
@@ -48,62 +142,22 @@ async function spawnDetached(executablePath: string, args: string[]): Promise<vo
 }
 
 /**
- * Launch or focus Agents Anywhere Desktop (v3 or v2).
- * Packaged v3 builds prefer native app activation (`open -a` on macOS, direct executable spawn on
- * Windows/Linux so Electron's `activate` / `second-instance` handler focuses or cold-starts reliably),
- * with URL protocol dispatch (`open` / `xdg-open`) as fallback; v2 preserves URL onboarding params.
+ * Launch, silently background-start, or focus Agents Anywhere Desktop (v3 or v2).
  */
-export const launchDesktop: DesktopLauncher = async (target, url) => {
-  if (target.packaged) {
-    if (process.platform === 'darwin') {
-      const bundle = appBundle(target.executablePath)
-      if (target.scheme === V3_DESKTOP_PROTOCOL) {
-        if (bundle) {
-          try {
-            await openWithHandler('/usr/bin/open', ['-a', bundle])
-            return
-          } catch { /* Fall back to URL protocol or direct executable launch. */ }
-        }
-        try {
-          await openWithHandler('/usr/bin/open', [url])
-          return
-        } catch { /* Fall back to spawning the executable directly. */ }
+export const launchDesktop: DesktopLauncher = async (target, url, options = {}) => {
+  const commands = buildDesktopLaunchCommands(target, url, process.platform, options)
+  let lastError: unknown
+  for (const step of commands) {
+    try {
+      if (step.kind === 'open') {
+        await openWithHandler(step.command, step.args)
       } else {
-        try {
-          await openWithHandler('/usr/bin/open', [url])
-          return
-        } catch {
-          if (bundle) {
-            try {
-              await openWithHandler('/usr/bin/open', ['-a', bundle])
-              return
-            } catch { /* Fall back to spawning the executable directly. */ }
-          }
-        }
+        await spawnDetached(step.command, step.args, step.windowsHide)
       }
-    } else if (process.platform === 'win32') {
-      if (target.scheme === V3_DESKTOP_PROTOCOL) {
-        await spawnDetached(target.executablePath, [...target.launchArgs])
-        return
-      }
-    } else if (process.platform === 'linux') {
-      if (target.scheme === V3_DESKTOP_PROTOCOL) {
-        try {
-          await spawnDetached(target.executablePath, [...target.launchArgs])
-          return
-        } catch {
-          try {
-            await openWithHandler('xdg-open', [url])
-            return
-          } catch { /* Fall through to spawn with URL below. */ }
-        }
-      } else {
-        try {
-          await openWithHandler('xdg-open', [url])
-          return
-        } catch { /* Fall back to spawning the executable directly. */ }
-      }
+      return
+    } catch (error) {
+      lastError = error
     }
   }
-  await spawnDetached(target.executablePath, [...target.launchArgs, url])
+  throw lastError instanceof Error ? lastError : new Error(String(lastError ?? 'Failed to launch Agents Anywhere Desktop'))
 }

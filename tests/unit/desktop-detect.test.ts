@@ -5,15 +5,21 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { detectDesktop } from '../../src/desktop/detect.js'
-import { desktopLaunchUrl, V2_DESKTOP_PROTOCOL, V3_DESKTOP_PROTOCOL } from '../../src/desktop/launch.js'
-import { localRuntimePath } from '../../src/desktop/local-runtime.js'
+import { detectDesktop, type DesktopLaunchTarget } from '../../src/desktop/detect.js'
+import { buildDesktopLaunchCommands, desktopLaunchUrl, V2_DESKTOP_PROTOCOL, V3_DESKTOP_PROTOCOL } from '../../src/desktop/launch.js'
+import { desktopV3InstallPath, localRuntimePath } from '../../src/desktop/local-runtime.js'
 import { clearWindowsDesktopCache, isDesktopRunning, matchesDesktopProcess, parseWindowsProcesses } from '../../src/desktop/process.js'
 
 async function writeRuntimeRecord(home: string, desktop: Record<string, unknown>): Promise<void> {
   const file = localRuntimePath(home)
   await mkdir(dirname(file), { recursive: true })
   await writeFile(file, JSON.stringify({ version: 2, connectorIds: [], legacyMachineMigrated: true, desktop }))
+}
+
+async function writeDesktopV3Record(home: string, record: Record<string, unknown>): Promise<void> {
+  const file = desktopV3InstallPath(home)
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, JSON.stringify(record))
 }
 
 test('matchesDesktopProcess enforces main process vs helper, backend, and connector children', () => {
@@ -156,16 +162,16 @@ test('detectDesktop validates connector-runtime.json records, yields only when r
   assert.equal(devStopped.status, 'absent')
   assert.match(devStopped.message, /未运行/u)
 
-  // Stopped packaged record -> absent (installation alone must NOT hand off plugin)
+  // Stopped legacy/non-v3 packaged record -> absent (only packaged v3 hands off while stopped)
   await writeRuntimeRecord(home, {
     platform: process.platform,
     executablePath: process.execPath,
     launchArgs: [],
     packaged: true,
   })
-  const packagedStopped = await detectDesktop(home, process.platform, async () => false)
-  assert.equal(packagedStopped.status, 'absent')
-  assert.match(packagedStopped.message, /未运行/u)
+  const legacyPackagedStopped = await detectDesktop(home, process.platform, async () => false)
+  assert.equal(legacyPackagedStopped.status, 'absent')
+  assert.match(legacyPackagedStopped.message, /未运行/u)
 
   // Running v3 dev (`desktop-v3`) -> running with V3_DESKTOP_PROTOCOL
   const v3DevDir = join(home, 'desktop-v3')
@@ -196,6 +202,11 @@ test('detectDesktop validates connector-runtime.json records, yields only when r
     launchArgs: [],
     packaged: true,
   })
+  const v3PackagedStopped = await detectDesktop(home, process.platform, async () => false)
+  assert.equal(v3PackagedStopped.status, 'installed')
+  if (v3PackagedStopped.status === 'installed') {
+    assert.equal(v3PackagedStopped.scheme, V3_DESKTOP_PROTOCOL)
+  }
   const v3PackagedRunning = await detectDesktop(home, process.platform, async () => true)
   assert.equal(v3PackagedRunning.status, 'running')
   if (v3PackagedRunning.status === 'running') {
@@ -265,7 +276,143 @@ test('detectDesktop validates connector-runtime.json records, yields only when r
   assert.equal((await detectDesktop(home, process.platform)).status, 'error')
 })
 
-test('stopped packaged Desktop record returns absent with real OS process inspection', { timeout: 12_000 }, async (t) => {
+test('detectDesktop prefers desktop-v3.json, exposes silentLaunchArgs, and falls back when uninstalled', async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-bridge-desktop-v3-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+
+  const appRoot = process.platform === 'darwin'
+    ? join(home, 'Applications', 'Agents Anywhere.app')
+    : join(home, 'ProgramFiles', 'Agents Anywhere')
+  const exe = process.platform === 'darwin'
+    ? join(appRoot, 'Contents', 'MacOS', 'Agents Anywhere')
+    : join(appRoot, process.platform === 'win32' ? 'Agents Anywhere.exe' : 'agents-anywhere')
+  await mkdir(dirname(exe), { recursive: true })
+  await writeFile(exe, '#!/bin/sh\nexit 0\n')
+  if (process.platform !== 'win32') await chmod(exe, 0o755)
+
+  await writeDesktopV3Record(home, {
+    v: 1,
+    appId: V3_DESKTOP_PROTOCOL,
+    scheme: V3_DESKTOP_PROTOCOL,
+    version: '3.0.0-beta.3',
+    platform: process.platform,
+    packaged: true,
+    appPath: appRoot,
+    executablePath: exe,
+    launchArgs: [],
+    silentLaunchArgs: ['--hidden'],
+    dataDir: join(home, '.agents-anywhere', 'connector-v3'),
+    updatedAt: new Date().toISOString(),
+  })
+
+  // Stopped packaged v3 -> installed with silentLaunchArgs
+  const installed = await detectDesktop(home, process.platform, async () => false)
+  assert.equal(installed.status, 'installed')
+  if (installed.status === 'installed') {
+    assert.equal(installed.scheme, V3_DESKTOP_PROTOCOL)
+    assert.equal(installed.version, '3.0.0-beta.3')
+    assert.equal(installed.appPath, appRoot)
+    assert.deepEqual(installed.silentLaunchArgs, ['--hidden'])
+  }
+
+  // Running packaged v3 -> running with silentLaunchArgs
+  const running = await detectDesktop(home, process.platform, async () => true)
+  assert.equal(running.status, 'running')
+  if (running.status === 'running') {
+    assert.equal(running.version, '3.0.0-beta.3')
+    assert.deepEqual(running.silentLaunchArgs, ['--hidden'])
+  }
+
+  // Unpackaged dev record in desktop-v3.json -> absent when stopped, running when alive
+  const devDir = join(home, 'dev-v3')
+  await mkdir(devDir, { recursive: true })
+  await writeDesktopV3Record(home, {
+    v: 1,
+    appId: V3_DESKTOP_PROTOCOL,
+    scheme: V3_DESKTOP_PROTOCOL,
+    version: '3.0.0-beta.3',
+    platform: process.platform,
+    packaged: false,
+    appPath: devDir,
+    executablePath: process.execPath,
+    launchArgs: [devDir],
+    silentLaunchArgs: ['--hidden'],
+    dataDir: join(home, '.agents-anywhere', 'connector-v3'),
+    updatedAt: new Date().toISOString(),
+  })
+  assert.equal((await detectDesktop(home, process.platform, async () => false)).status, 'absent')
+  assert.equal((await detectDesktop(home, process.platform, async () => true)).status, 'running')
+
+  // Uninstalled packaged executable -> absent
+  await writeDesktopV3Record(home, {
+    v: 1,
+    appId: V3_DESKTOP_PROTOCOL,
+    scheme: V3_DESKTOP_PROTOCOL,
+    version: '3.0.0-beta.3',
+    platform: process.platform,
+    packaged: true,
+    appPath: appRoot,
+    executablePath: join(home, 'removed-binary'),
+    launchArgs: [],
+    silentLaunchArgs: ['--hidden'],
+  })
+  assert.equal((await detectDesktop(home, process.platform, async () => false)).status, 'absent')
+
+  // Corrupt desktop-v3.json -> error
+  await writeFile(desktopV3InstallPath(home), '{broken json')
+  assert.equal((await detectDesktop(home, process.platform, async () => false)).status, 'error')
+})
+
+test('buildDesktopLaunchCommands constructs platform-safe silent and foreground commands', () => {
+  const macTarget: DesktopLaunchTarget = {
+    executablePath: '/Applications/Agents Anywhere.app/Contents/MacOS/Agents Anywhere',
+    appPath: '/Applications/Agents Anywhere.app',
+    launchArgs: [],
+    silentLaunchArgs: ['--hidden'],
+    packaged: true,
+    scheme: V3_DESKTOP_PROTOCOL,
+  }
+  const macSilent = buildDesktopLaunchCommands(macTarget, `${V3_DESKTOP_PROTOCOL}://`, 'darwin', { silent: true })
+  assert.equal(macSilent[0]?.kind, 'open')
+  assert.equal(macSilent[0]?.command, '/usr/bin/open')
+  assert.deepEqual(macSilent[0]?.args, ['-g', '-a', '/Applications/Agents Anywhere.app', '--args', '--hidden'])
+  assert.equal(macSilent[1]?.kind, 'spawn')
+  assert.equal(macSilent[1]?.windowsHide, false)
+
+  const macFg = buildDesktopLaunchCommands(macTarget, `${V3_DESKTOP_PROTOCOL}://`, 'darwin', { silent: false })
+  assert.deepEqual(macFg[0]?.args, ['-a', '/Applications/Agents Anywhere.app'])
+
+  const winTarget: DesktopLaunchTarget = {
+    executablePath: 'C:\\Program Files\\Agents Anywhere\\Agents Anywhere.exe',
+    launchArgs: [],
+    silentLaunchArgs: ['--hidden'],
+    packaged: true,
+    scheme: V3_DESKTOP_PROTOCOL,
+  }
+  const winSilent = buildDesktopLaunchCommands(winTarget, `${V3_DESKTOP_PROTOCOL}://`, 'win32', { silent: true })
+  assert.equal(winSilent.length, 1)
+  assert.equal(winSilent[0]?.kind, 'spawn')
+  assert.equal(winSilent[0]?.command, winTarget.executablePath)
+  assert.deepEqual(winSilent[0]?.args, ['--hidden'])
+  assert.equal(winSilent[0]?.windowsHide, false, 'GUI Desktop spawn must not set windowsHide=true on Windows')
+
+  const linuxTarget: DesktopLaunchTarget = {
+    executablePath: '/opt/AgentsAnywhere/agents-anywhere',
+    launchArgs: [],
+    silentLaunchArgs: ['--hidden'],
+    packaged: true,
+    scheme: V3_DESKTOP_PROTOCOL,
+  }
+  const linuxSilent = buildDesktopLaunchCommands(linuxTarget, `${V3_DESKTOP_PROTOCOL}://`, 'linux', { silent: true })
+  assert.deepEqual(linuxSilent[0]?.args, ['--hidden'])
+
+  assert.throws(
+    () => buildDesktopLaunchCommands({ ...winTarget, silentLaunchArgs: [] }, `${V3_DESKTOP_PROTOCOL}://`, 'win32', { silent: true }),
+    /silent launch arguments/i,
+  )
+})
+
+test('stopped packaged v3 desktop-v3.json returns installed with real OS process inspection', { timeout: 12_000 }, async (t) => {
   if (!['darwin', 'linux', 'win32'].includes(process.platform)) {
     t.skip('process inspection is not supported on this platform')
     return
@@ -274,13 +421,20 @@ test('stopped packaged Desktop record returns absent with real OS process inspec
   t.after(() => rm(home, { recursive: true, force: true }))
   const executablePath = join(home, `aa-desktop-stopped-${process.pid}-${Date.now()}${process.platform === 'win32' ? '.exe' : ''}`)
   await writeFile(executablePath, '', { mode: 0o755 })
-  await writeRuntimeRecord(home, {
+  await writeDesktopV3Record(home, {
+    v: 1,
+    appId: V3_DESKTOP_PROTOCOL,
+    scheme: V3_DESKTOP_PROTOCOL,
+    version: '3.0.0-beta.3',
     platform: process.platform,
-    executablePath,
     packaged: true,
+    appPath: home,
+    executablePath,
+    launchArgs: [],
+    silentLaunchArgs: ['--hidden'],
   })
   const detected = await detectDesktop(home)
-  assert.equal(detected.status, 'absent', detected.message)
+  assert.equal(detected.status, 'installed', detected.message)
 })
 
 test('recorded Desktop transitions absent -> running -> absent with real OS process lifecycle', { timeout: 12_000 }, async (t) => {

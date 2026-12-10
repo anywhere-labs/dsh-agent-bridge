@@ -88,8 +88,9 @@ export function apply(ctx: Context, config: Config): void {
     logsDir: bridgeLogsDir,
     connectorLogsDir: join(connectorDataDir, 'logs'),
     isConnectorAvailable: () => {
-      const ownership = connector?.snapshot().ownership
-      return ownership === 'managed' || ownership === 'delegated'
+      const snap = connector?.snapshot()
+      return snap?.ownership === 'managed'
+        || (snap?.ownership === 'delegated' && snap.desktop?.status !== 'installed')
     },
   })
   const baseLog = fromCordis(ctx.logger)

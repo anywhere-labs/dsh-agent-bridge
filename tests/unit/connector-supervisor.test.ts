@@ -758,3 +758,152 @@ test('ConnectorSupervisor syncs Web user avatar & name via LocalAdmin get_access
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('ConnectorSupervisor silently auto-launches installed Desktop v3 once, never falls back when user quits it, and opens foreground on demand', { timeout: 30_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-conn-desktop-silent-'))
+  const bridgeHome = join(dir, 'bridge')
+  const dataDir = join(dir, 'connector-v3')
+  await mkdir(bridgeHome, { recursive: true })
+  await mkdir(dataDir, { recursive: true })
+
+  let desktopState: 'installed' | 'running' = 'installed'
+  const launchCalls: Array<{ silent: boolean | undefined; args: string[] | undefined; url: string }> = []
+  const baseTarget: DesktopLaunchTarget = {
+    executablePath: '/Applications/Agents Anywhere.app/Contents/MacOS/Agents Anywhere',
+    appPath: '/Applications/Agents Anywhere.app',
+    launchArgs: [],
+    silentLaunchArgs: ['--hidden'],
+    packaged: true,
+    scheme: V3_DESKTOP_PROTOCOL,
+    version: '3.0.0-beta.3',
+  }
+
+  const supervisor = new ConnectorSupervisor({
+    dataDir,
+    bridgeHome,
+    entryPath: fileURLToPath(new URL('../../lib/connector.js', import.meta.url)),
+    desktopPollMs: 80,
+    desktopAutoStartSettleMs: 300,
+    openDesktopSettleMs: 300,
+    detectDesktop: async () => desktopState === 'running'
+      ? { status: 'running', message: 'running', ...baseTarget }
+      : { status: 'installed', message: 'installed', ...baseTarget },
+    launchDesktop: async (target, url, options) => {
+      launchCalls.push({ silent: options?.silent, args: target.silentLaunchArgs, url })
+      desktopState = 'running'
+    },
+  })
+
+  try {
+    // 1. Startup sees installed Desktop with silentLaunchArgs -> launches once with silent: true, no embedded Connector.
+    const started = await supervisor.start()
+    assert.equal(started.ownership, 'delegated')
+    assert.equal(started.delegatedKind, 'desktop')
+    assert.equal(started.desktop?.status, 'running')
+    assert.equal(launchCalls.length, 1)
+    assert.equal(launchCalls[0]?.silent, true)
+    assert.deepEqual(launchCalls[0]?.args, ['--hidden'])
+    assert.equal(existsSync(join(dataDir, 'local-admin.json')), false, 'must never spawn embedded connector when Desktop is installed')
+
+    // 2. User manually quits AA Desktop -> roleTimer flips to `installed` without relaunching Desktop or spawning embedded Connector.
+    desktopState = 'installed'
+    await untilCondition(() => supervisor.snapshot().desktop?.status === 'installed')
+    await delay(250)
+    const afterQuit = supervisor.snapshot()
+    assert.equal(afterQuit.ownership, 'delegated')
+    assert.equal(afterQuit.delegatedKind, 'desktop')
+    assert.equal(afterQuit.desktop?.status, 'installed')
+    assert.equal(afterQuit.desktop?.canOpen, true)
+    assert.equal(afterQuit.status, undefined)
+    assert.equal(launchCalls.length, 1, 'must NOT zombie-relaunch Desktop after user quits it')
+    assert.equal(existsSync(join(dataDir, 'local-admin.json')), false, 'must NOT fall back to embedded connector while Desktop stays installed')
+
+    // 3. Explicit user click "Open Agents Anywhere" cold-starts Desktop in foreground (silent: false).
+    await supervisor.openDesktop()
+    assert.equal(launchCalls.length, 2)
+    assert.equal(launchCalls[1]?.silent, false)
+    assert.equal(supervisor.snapshot().desktop?.status, 'running')
+  } finally {
+    await supervisor.close().catch(() => undefined)
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('ConnectorSupervisor yields without launching when installed Desktop lacks silentLaunchArgs or when connector auto-start is disabled', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-conn-desktop-nosilent-'))
+  const bridgeHome = join(dir, 'bridge')
+  const dataDir = join(dir, 'connector-v3')
+  await mkdir(bridgeHome, { recursive: true })
+  await mkdir(dataDir, { recursive: true })
+
+  const launchCalls: number[] = []
+  const legacyTarget: DesktopLaunchTarget = {
+    executablePath: '/Applications/Agents Anywhere.app/Contents/MacOS/Agents Anywhere',
+    launchArgs: [],
+    packaged: true,
+    scheme: V3_DESKTOP_PROTOCOL,
+  }
+
+  const supervisor = new ConnectorSupervisor({
+    dataDir,
+    bridgeHome,
+    entryPath: fileURLToPath(new URL('../../lib/connector.js', import.meta.url)),
+    desktopPollMs: 0,
+    desktopAutoStartSettleMs: 100,
+    detectDesktop: async () => ({ status: 'installed', message: 'installed', ...legacyTarget }),
+    launchDesktop: async () => { launchCalls.push(1) },
+  })
+
+  try {
+    const state = await supervisor.start()
+    assert.equal(state.ownership, 'delegated')
+    assert.equal(state.delegatedKind, 'desktop')
+    assert.equal(state.desktop?.status, 'installed')
+    assert.equal(state.desktop?.canOpen, true)
+    assert.equal(launchCalls.length, 0, 'must not blindly launch a Desktop build without silentLaunchArgs')
+    assert.equal(existsSync(join(dataDir, 'local-admin.json')), false)
+  } finally {
+    await supervisor.close().catch(() => undefined)
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('ConnectorSupervisor falls back to installed state (not embedded Connector) when silent Desktop launch throws', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-conn-desktop-launchfail-'))
+  const bridgeHome = join(dir, 'bridge')
+  const dataDir = join(dir, 'connector-v3')
+  await mkdir(bridgeHome, { recursive: true })
+  await mkdir(dataDir, { recursive: true })
+
+  const target: DesktopLaunchTarget = {
+    executablePath: '/Applications/Agents Anywhere.app/Contents/MacOS/Agents Anywhere',
+    appPath: '/Applications/Agents Anywhere.app',
+    launchArgs: [],
+    silentLaunchArgs: ['--hidden'],
+    packaged: true,
+    scheme: V3_DESKTOP_PROTOCOL,
+  }
+
+  const supervisor = new ConnectorSupervisor({
+    dataDir,
+    bridgeHome,
+    entryPath: fileURLToPath(new URL('../../lib/connector.js', import.meta.url)),
+    desktopPollMs: 0,
+    desktopAutoStartSettleMs: 100,
+    detectDesktop: async () => ({ status: 'installed', message: 'installed', ...target }),
+    launchDesktop: async () => { throw new Error('spawn EACCES') },
+  })
+
+  try {
+    const state = await supervisor.start()
+    assert.equal(state.ownership, 'delegated')
+    assert.equal(state.delegatedKind, 'desktop')
+    assert.equal(state.desktop?.status, 'installed')
+    assert.equal(state.desktop?.canOpen, true)
+    assert.match(state.lastError ?? '', /spawn EACCES/u)
+    assert.equal(existsSync(join(dataDir, 'local-admin.json')), false)
+  } finally {
+    await supervisor.close().catch(() => undefined)
+    await rm(dir, { recursive: true, force: true })
+  }
+})

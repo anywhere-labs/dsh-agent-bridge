@@ -400,6 +400,8 @@ export function OrchesTab({
   const orchesEnabled = orches?.enabled ?? true
   const bindings = orches?.bindings ?? []
   const ownership = connector?.ownership ?? 'none'
+  const connectorActive = ownership === 'managed'
+    || (ownership === 'delegated' && connector?.desktop?.status !== 'installed')
   const otherAgents = [...(connector?.agents ?? [])]
     .filter(agent => agent.agentId !== 'dsh')
   const installedAgents = otherAgents
@@ -419,11 +421,11 @@ export function OrchesTab({
     <>
       <div className="aaBridgeOrchesToolbar">
         <p className="aaBridgeOrchesSummary">
-          {ownership === 'managed' || ownership === 'delegated'
+          {connectorActive
             ? t('orches.summaryActive', { installedCount, readyCount })
             : t('orches.summaryInactive')}
         </p>
-        {connectorCtrl && (ownership === 'managed' || ownership === 'delegated') && (
+        {connectorCtrl && connectorActive && (
           <Button
             variant="outline"
             size="sm"
@@ -453,7 +455,7 @@ export function OrchesTab({
 
       {error && <p className={detail.reason}>{error}</p>}
 
-      {(ownership === 'managed' || ownership === 'delegated') && otherAgents.length > 0 ? (
+      {connectorActive && otherAgents.length > 0 ? (
         <div className="aaBridgeAccordionList" role="region" aria-label={t('orches.agentsRegion')}>
           {installedAgents.map((agent: ConnectorAgentSummary) => {
             const expanded = Boolean(expandedAgents[agent.agentId])
@@ -652,7 +654,7 @@ export function OrchesTab({
           <div className="aaBridgeRowCopy">
             <span className="aaBridgeName">{t('orches.emptyTitle')}</span>
             <span className="aaBridgeSecondary">
-              {ownership === 'managed' || ownership === 'delegated'
+              {connectorActive
                 ? t('orches.emptyRescanDesc')
                 : t('orches.emptySignInDesc')}
             </span>

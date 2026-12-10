@@ -325,11 +325,15 @@ export function useConnectorController(
   const pending = connector.pendingLogin
   const verifyUrl = pending ? (pending.verificationUriComplete || pending.verificationUri) : loginUrl
 
+  const isDesktopInstalled = connector.ownership === 'delegated'
+    && connector.delegatedKind === 'desktop'
+    && connector.desktop?.status === 'installed'
+
   const dotState: StateDotState = connector.ownership === 'error' || connector.ownership === 'conflict' || status?.connection === 'error'
     ? 'error'
     : connector.ownership === 'starting' || Boolean(pending) || status?.connection === 'connecting' || transitioning
       ? 'ongoing'
-      : status?.online || (connector.ownership === 'delegated' && connector.delegatedKind === 'desktop' && !status)
+      : status?.online || (connector.ownership === 'delegated' && connector.delegatedKind === 'desktop' && !status && !isDesktopInstalled)
         ? 'done'
         : 'warning'
 
@@ -338,13 +342,15 @@ export function useConnectorController(
       ? t('connector.status.starting')
       : connector.ownership === 'conflict'
         ? t('connector.status.conflict')
-        : connector.ownership === 'delegated' && connector.delegatedKind === 'desktop'
-          ? t('connector.status.managedDesktop')
-          : connector.ownership === 'delegated' && connector.delegatedKind === 'external'
-            ? t('connector.status.managedOtherInstance')
-            : connector.ownership === 'delegated'
-              ? t('connector.status.managedExternal')
-              : t('connector.status.stopped'))
+        : isDesktopInstalled
+          ? t('connector.status.desktopStopped')
+          : connector.ownership === 'delegated' && connector.delegatedKind === 'desktop'
+            ? t('connector.status.managedDesktop')
+            : connector.ownership === 'delegated' && connector.delegatedKind === 'external'
+              ? t('connector.status.managedOtherInstance')
+              : connector.ownership === 'delegated'
+                ? t('connector.status.managedExternal')
+                : t('connector.status.stopped'))
     : pending
       ? t('connector.status.waitingSignIn')
       : status.needsEnrollmentChoice
@@ -740,18 +746,23 @@ export function ConnectorHeroCard({ ctrl }: { ctrl: ConnectorController }) {
 
   if (connector.ownership === 'delegated') {
     const isDesktop = connector.delegatedKind === 'desktop'
-    const delegatedLabel = isDesktop
-      ? t('connector.delegated.desktop')
-      : connector.delegatedKind === 'external'
-        ? t('connector.delegated.otherInstance')
-        : t('connector.delegated.external')
+    const isDesktopInstalled = isDesktop && connector.desktop?.status === 'installed'
+    const delegatedLabel = isDesktopInstalled
+      ? t('connector.delegated.desktopStopped')
+      : isDesktop
+        ? t('connector.delegated.desktop')
+        : connector.delegatedKind === 'external'
+          ? t('connector.delegated.otherInstance')
+          : t('connector.delegated.external')
     const subtitle = status?.loggedIn
       ? [userText, status.deviceName, modeText].filter(Boolean).join(' · ')
-      : isDesktop
-        ? t('connector.delegated.desktopDesc')
-        : connector.delegatedKind === 'external'
-          ? t('connector.delegated.otherInstanceDesc')
-          : t('connector.delegated.externalDesc')
+      : isDesktopInstalled
+        ? t('connector.delegated.desktopStoppedDesc')
+        : isDesktop
+          ? t('connector.delegated.desktopDesc')
+          : connector.delegatedKind === 'external'
+            ? t('connector.delegated.otherInstanceDesc')
+            : t('connector.delegated.externalDesc')
     return (
       <>
         <div className="aaBridgeHeroCard">
@@ -761,7 +772,7 @@ export function ConnectorHeroCard({ ctrl }: { ctrl: ConnectorController }) {
               <span className="aaBridgeIdentityCopy">
                 <span className="aaBridgeName">
                   <span>Agents Anywhere</span>
-                  <Tag className="aaBridgeStatusTag" tone="info">{delegatedLabel}</Tag>
+                  <Tag className="aaBridgeStatusTag" tone={isDesktopInstalled ? 'warning' : 'info'}>{delegatedLabel}</Tag>
                 </span>
                 <span className="aaBridgeSecondary">{subtitle}</span>
               </span>
@@ -790,7 +801,9 @@ export function ConnectorHeroCard({ ctrl }: { ctrl: ConnectorController }) {
                   )}
                   <Button variant="primary" size="sm" disabled={openingDesktop}
                     onClick={() => { void ctrl.runAction('openDesktop', { action: 'connectorOpenDesktop' }) }}>
-                    {openingDesktop ? t('connector.opening') : t('connector.openDesktop')}
+                    {isDesktopInstalled
+                      ? (openingDesktop ? t('connector.launching') : t('connector.launchDesktop'))
+                      : (openingDesktop ? t('connector.opening') : t('connector.openDesktop'))}
                   </Button>
                 </>
               ) : status?.loggedIn && (
@@ -1024,11 +1037,13 @@ export function ConnectorSettingsGroup({ ctrl }: { ctrl: ConnectorController }) 
   if (connector.ownership === 'delegated') {
     const summary = status
       ? `v${status.connectorVersion} · PID ${status.pid}`
-      : connector.delegatedKind === 'desktop'
-        ? t('connector.runtime.desktopRunning')
-        : connector.delegatedKind === 'external'
-          ? t('connector.runtime.otherInstance')
-          : t('connector.runtime.externalProcess')
+      : connector.delegatedKind === 'desktop' && connector.desktop?.status === 'installed'
+        ? t('connector.runtime.desktopStopped')
+        : connector.delegatedKind === 'desktop'
+          ? t('connector.runtime.desktopRunning')
+          : connector.delegatedKind === 'external'
+            ? t('connector.runtime.otherInstance')
+            : t('connector.runtime.externalProcess')
     return (
       <SettingsGroup title="Connector">
         <ExpandableRow
