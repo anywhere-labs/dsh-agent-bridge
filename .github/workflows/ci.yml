@@ -28,8 +28,9 @@ jobs:
       - run: pnpm pack --dry-run
 
   windows-unit:
-    name: Unit tests (windows-latest)
+    name: Windows desktop & process tests (windows-latest)
     runs-on: windows-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -40,4 +41,4 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run typecheck
       - run: pnpm run build
-      - run: pnpm run test:unit
+      - run: pnpm exec tsx --test tests/unit/desktop-detect.test.ts tests/unit/connector-supervisor.test.ts tests/unit/autostart.test.ts tests/unit/windows-process.test.ts tests/unit/launcher.test.ts
