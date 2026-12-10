@@ -128,8 +128,8 @@ async function replaceFile(path: string, content: string, mode: number, platform
 export async function writeLauncher(home: string, target: LauncherTarget, platform: NodeJS.Platform = process.platform): Promise<string> {
   const path = launcherPath(home, platform)
   await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-  await replaceFile(path, launcherScript(target, platform), 0o700, platform)
   await replaceFile(launchInfoPath(home), `${JSON.stringify(launchInfo(target), null, 2)}\n`, 0o600, platform)
+  await replaceFile(path, launcherScript(target, platform), 0o700, platform)
   return path
 }
 
