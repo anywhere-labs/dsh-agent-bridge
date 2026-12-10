@@ -1,103 +1,37 @@
 /** Persistent application identities. The shared launcher is only a transport, never the selection. */
-import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { mkdir, open, readdir, readFile, realpath, rm, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, join, win32 } from 'node:path'
+import {
+  applicationId,
+  applicationKind,
+  applicationSupportsBackground,
+  isBareElectronApplication,
+  orderedInstances,
+  parseApplication,
+  supportsBackgroundVersion,
+  type Application,
+} from './application-record.js'
 import { appBundle, desktopLaunch, type DesktopLaunch } from './autostart.js'
 import { isChromiumHelperArgs, isCrashpadArgs, parseTasklistCsv, queryWindowsProcesses, windowsProcessRows, type ProcessRow, type RunPowerShell, type RunTasklist } from './windows-process.js'
 import { bundledCli, checkProfile, exists } from './cli-launch.js'
+import { writePrivateJson } from './json-store.js'
 import type { LauncherTarget } from './launcher.js'
 import type { EndpointRecord } from './endpoint.js'
 import type { ApplicationCheck, ApplicationDetectionSummary, ApplicationIssue } from './management-contract.js'
-import { readStartup, writePrivateJson, writeStartup } from './startup-settings.js'
+import { readStartup, writeStartup } from './startup-settings.js'
 import { withStartupLock } from './startup-lock.js'
 const exec = promisify(execFile)
-export interface Application {
-  id: string
-  kind: 'next' | 'beta' | 'official' | 'other'
-  bundleId: string
-  name: string
-  version: string
-  bridgeVersion: string
-  dshHome: string
-  profileDirectory: string
-  profile: string
-  background: boolean
-  registeredAt: string
-  launcher: LauncherTarget
-}
-/** Ignore malformed additive metadata or bare dev Electron binaries that cannot launch DSH standalone. */
-export function parseApplication(value: unknown): Application | undefined {
-  if (!value || typeof value !== 'object') return undefined
-  const a = value as Application
-  if (typeof a.id !== 'string' || !/^[a-f0-9]{24}$/u.test(a.id)
-    || !['next', 'beta', 'official', 'other'].includes(a.kind) || typeof a.background !== 'boolean'
-    || !['bundleId', 'name', 'version', 'bridgeVersion', 'dshHome', 'profileDirectory', 'profile', 'registeredAt']
-      .every(key => typeof (value as Record<string, unknown>)[key] === 'string')
-    || typeof a.launcher?.runtime !== 'string' || typeof a.launcher.script !== 'string'
-    || typeof a.launcher.electron !== 'boolean') return undefined
-  if (isBareElectronApplication(a)) return undefined
-  return { ...a, background: applicationSupportsBackground(a) }
-}
-/** Bare dev Electron binaries (`electron` / `electron.exe` without packaged app metadata) open `default_app.asar` when launched standalone. */
-export function isBareElectronApplication(app: Pick<Application, 'kind' | 'bundleId' | 'version' | 'launcher'>): boolean {
-  const base = win32.basename(app.launcher.runtime).toLowerCase()
-  if (base !== 'electron' && base !== 'electron.exe') return false
-  if (app.kind !== 'other') return false
-  if (app.bundleId.toLowerCase() === 'com.github.electron') return true
-  return app.bundleId === '' && app.version === ''
-}
-interface ParsedSemver {
-  readonly major: number
-  readonly minor: number
-  readonly patch: number
-  readonly prerelease: readonly (number | string)[]
-}
-function parseSemver(version: string): ParsedSemver | undefined {
-  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/u.exec(version.trim())
-  if (!match) return undefined
-  const prerelease = match[4]
-    ? match[4].split('.').map(part => (/^\d+$/u.test(part) ? Number(part) : part))
-    : []
-  return { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]), prerelease }
-}
-function compareSemver(a: ParsedSemver, b: ParsedSemver): number {
-  if (a.major !== b.major) return a.major - b.major
-  if (a.minor !== b.minor) return a.minor - b.minor
-  if (a.patch !== b.patch) return a.patch - b.patch
-  if (a.prerelease.length === 0 && b.prerelease.length === 0) return 0
-  if (a.prerelease.length === 0) return 1
-  if (b.prerelease.length === 0) return -1
-  const len = Math.min(a.prerelease.length, b.prerelease.length)
-  for (let i = 0; i < len; i++) {
-    const left = a.prerelease[i]!
-    const right = b.prerelease[i]!
-    if (left === right) continue
-    if (typeof left === 'number' && typeof right === 'number') return left - right
-    if (typeof left === 'number') return -1
-    if (typeof right === 'number') return 1
-    return left < right ? -1 : 1
-  }
-  return a.prerelease.length - b.prerelease.length
-}
-const MIN_BACKGROUND_VERSION: Record<'next' | 'beta', ParsedSemver> = {
-  next: { major: 2, minor: 0, patch: 24, prerelease: ['next', 1] },
-  beta: { major: 2, minor: 0, patch: 24, prerelease: ['beta', 2] },
-}
-/** Whether `version` of a Next/Beta package supports `--next-background`, or `undefined` when unparseable. */
-export function supportsBackgroundVersion(kind: Application['kind'], version: string): boolean | undefined {
-  if (kind !== 'next' && kind !== 'beta') return false
-  const parsed = parseSemver(version)
-  if (!parsed) return undefined
-  return compareSemver(parsed, MIN_BACKGROUND_VERSION[kind]) >= 0
-}
-/** Whether the registered application supports native `--next-background`, re-evaluating known SemVer strings. */
-export function applicationSupportsBackground(app: Pick<Application, 'kind' | 'version' | 'background'>): boolean {
-  const byVersion = supportsBackgroundVersion(app.kind, app.version)
-  if (byVersion !== undefined) return byVersion
-  if ((app.kind === 'next' || app.kind === 'beta') && app.version.trim() === '') return false
-  return app.background
+export {
+  applicationId,
+  applicationKind,
+  applicationSupportsBackground,
+  isBareElectronApplication,
+  orderedInstances,
+  parseApplication,
+  supportsBackgroundVersion,
+  type Application,
 }
 function asPlainObject(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
@@ -154,15 +88,6 @@ export async function readPackagedMetadata(runtime: string): Promise<Record<stri
     } catch { /* Try next metadata source. */ }
   }
   return undefined
-}
-export function applicationId(runtime: string, home: string, profile: string): string {
-  return createHash('sha256').update(JSON.stringify([runtime, home, profile])).digest('hex').slice(0, 24)
-}
-export function applicationKind(identity: string): Application['kind'] {
-  if (/next/iu.test(identity)) return 'next'
-  if (/beta/iu.test(identity)) return 'beta'
-  if (/deepseek|dsh/iu.test(identity)) return 'official'
-  return 'other'
 }
 export async function identifyApplication(launcher: LauncherTarget, profileDirectory: string, bridgeVersion: string): Promise<Application | undefined> {
   if (!launcher.electron || !launcher.dshHome) return undefined
@@ -343,14 +268,6 @@ export function selectApplication(apps: Application[], selector?: string, prefer
   const matches = apps.filter(a => a.id === selector || a.kind === selector)
   if (matches.length !== 1) throw new Error(`Application ${selector}: ${matches.length ? 'multiple installations; use the application ID shown in the panel' : 'not registered; open it and enable ACP first'}`)
   return matches[0]
-}
-export function orderedInstances(records: EndpointRecord[], preferred?: Application, strict = false): EndpointRecord[] {
-  const matching = (r: EndpointRecord) => r.application?.id === preferred?.id
-    || (preferred !== undefined && r.launcher?.runtime === preferred.launcher.runtime && r.profile_directory === preferred.profileDirectory)
-  return records.filter(r => !strict || matching(r)).sort((a, b) => {
-    const rank = (r: EndpointRecord) => matching(r) ? 0 : preferred && r.profile_directory === preferred.profileDirectory ? 1 : 2
-    return rank(a) - rank(b) || (a.application?.id ?? a.instance_id).localeCompare(b.application?.id ?? b.instance_id)
-  })
 }
 function envBridgePort(env: NodeJS.ProcessEnv): number | undefined {
   const raw = env.DSH_AGENT_BRIDGE_PORT?.trim()

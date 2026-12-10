@@ -1,5 +1,6 @@
 /** Management reads may precede Host route registration during first activation. */
 import { MANAGEMENT_PATH, type ManagementState } from '../management-contract.js'
+import { resolvePanelTranslator, type PanelTranslate } from './i18n.js'
 
 export class ManagementError extends Error {
   constructor(readonly kind: 'unavailable' | 'http' | 'invalid', readonly status: number) {
@@ -7,12 +8,12 @@ export class ManagementError extends Error {
   }
 }
 
-export function managementErrorText(cause: unknown, language: string): string {
+export function managementErrorText(cause: unknown, languageOrT: string | PanelTranslate): string {
   if (!(cause instanceof ManagementError)) return cause instanceof Error ? cause.message : String(cause)
-  const zh = language.startsWith('zh')
-  if (cause.kind === 'unavailable') return zh ? '插件管理服务尚未就绪，请确认插件已启用后重试。' : 'The plugin management service is not ready. Enable the plugin and retry.'
-  if (cause.kind === 'invalid') return zh ? '插件管理服务返回了无效数据，请重试。' : 'The plugin management service returned invalid data. Please retry.'
-  return zh ? `读取插件管理信息失败（HTTP ${cause.status}）。` : `Could not read plugin management information (HTTP ${cause.status}).`
+  const t = resolvePanelTranslator(languageOrT)
+  if (cause.kind === 'unavailable') return t('error.unavailable')
+  if (cause.kind === 'invalid') return t('error.invalid')
+  return t('error.http', { status: cause.status })
 }
 
 export async function callManagement(body?: object, signal?: AbortSignal): Promise<ManagementState> {

@@ -9,8 +9,14 @@ import type {
 } from '@anywhere-labs/aap'
 import type { SessionAssistantStreamFrame, SessionHistoryRecord, SessionWireEvent } from '@deepseek-ai/dsh-api-session-controller'
 import type { ToolCallView, ToolResultView } from '@deepseek-ai/dsh-tools'
-import { blockText, clip, expandStreamRecords, parseArguments, planEntries } from '../acp/convert.js'
+import {
+  blockText, dshBlocksToAapParts as convertDshBlocksToAapParts, dshToolDiffsToAap, dshToolLocationsToAap,
+  expandStreamRecords, formatSearchResultView, mapDshToolKindToAap, parseArguments, planEntries,
+} from '../host/dsh-codecs.js'
 import { record, type Fields } from '../host/types.js'
+import { clipText } from '../shared/aap-codecs.js'
+
+const clip = clipText
 
 export type ResolveAttachmentPath = (kind: 'image' | 'file', attachment: Fields) => string | undefined
 
@@ -95,73 +101,19 @@ function replaced(event: SessionWireEvent): boolean {
 }
 
 export function mapToolKind(name: string, view: ToolCallView | undefined): ToolKind {
-  const lower = name.toLowerCase()
-  if (lower.startsWith('mcp__')) return 'mcp'
-  if (view) {
-    if (view.card === 'diff') return 'edit'
-    if (view.card === 'terminal') return 'execute'
-    const kind = record(view).kind
-    switch (kind) {
-      case 'read': return 'read'
-      case 'edit': return 'edit'
-      case 'delete': return 'delete'
-      case 'execute': return 'execute'
-      case 'search': return 'search'
-      case 'fetch': return 'fetch'
-      default: break
-    }
-  }
-  if (/read|view|cat|list|ls/u.test(lower)) return 'read'
-  if (/write|create/u.test(lower)) return 'write'
-  if (/edit|patch|replace/u.test(lower)) return 'edit'
-  if (/delete|remove|rm/u.test(lower)) return 'delete'
-  if (/bash|shell|exec|run|terminal/u.test(lower)) return 'execute'
-  if (/search|grep|find|glob/u.test(lower)) return 'search'
-  if (/fetch|http|web/u.test(lower)) return 'fetch'
-  return 'other'
+  return mapDshToolKindToAap(name, view)
 }
 
-function toolLocations(view: ToolCallView | undefined): ToolItem['locations'] {
-  const raw = record(view).locations
-  if (!Array.isArray(raw)) return undefined
-  const locations: NonNullable<ToolItem['locations']> = []
-  for (const entry of raw) {
-    const item = record(entry)
-    if (typeof item.path !== 'string' || !item.path) continue
-    const line = typeof item.line === 'number' && Number.isInteger(item.line) && item.line > 0 ? item.line : undefined
-    locations.push({ path: item.path, ...(line ? { start_line: line } : {}) })
-  }
-  return locations.length > 0 ? locations : undefined
-}
-
-function toolDiffs(view: ToolResultView | ToolCallView | undefined): ToolItem['diffs'] {
-  const raw = record(view).diffs
-  if (!Array.isArray(raw)) return undefined
-  const diffs: NonNullable<ToolItem['diffs']> = []
-  for (const entry of raw) {
-    const item = record(entry)
-    if (typeof item.path !== 'string' || !item.path || typeof item.newText !== 'string') continue
-    diffs.push({
-      path: item.path,
-      ...(typeof item.oldText === 'string' ? { old_text: item.oldText } : {}),
-      new_text: item.newText,
-    })
-  }
-  return diffs.length > 0 ? diffs : undefined
-}
+const toolLocations = dshToolLocationsToAap
+const toolDiffs = dshToolDiffsToAap
 
 function formatToolResultView(view: ToolResultView | undefined): string | undefined {
   if (!view) return undefined
   switch (view.card) {
     case 'terminal':
       return typeof view.output === 'string' && view.output ? view.output : undefined
-    case 'search': {
-      const lines = view.shape === 'paths'
-        ? view.paths
-        : view.files.flatMap(file => file.matches.map(match => `${file.path}:${match.lineNumber}: ${match.line}`))
-      if (lines.length === 0 && !view.truncated) return undefined
-      return `${lines.join('\n')}${view.truncated ? `\n…（共 ${view.total} 项，只列出一部分）` : ''}`
-    }
+    case 'search':
+      return formatSearchResultView(view) || undefined
     case 'generic':
     case 'read':
       if (Array.isArray(view.content)) {
@@ -195,57 +147,18 @@ export function dshBlocksToAapParts(
   blocks: readonly unknown[],
   resolveAttachmentPath?: ResolveAttachmentPath,
 ): ContentPart[] {
-  const parts: ContentPart[] = []
-  let text = ''
-  const flush = () => {
-    if (text) {
-      parts.push({ type: 'text', text })
-      text = ''
-    }
-  }
-  for (const raw of blocks) {
-    const block = record(raw)
-    if (block.type === 'text' && typeof block.text === 'string') {
-      text += block.text
-    } else if (block.type === 'image' || block.type === 'file') {
-      flush()
-      const attachment = record(block.attachment)
-      const resolved = resolveAttachmentPath?.(block.type, attachment)
-      const directPath = typeof attachment.path === 'string' && attachment.path
-        ? attachment.path
-        : typeof attachment.filePath === 'string' && attachment.filePath
-          ? attachment.filePath
-          : undefined
+  return convertDshBlocksToAapParts(blocks, {
+    resolveAttachmentPath,
+    coalesceText: true,
+    fallbackAttachmentPath: (_kind, attachment) => {
       const id = typeof attachment.attachmentId === 'string' && attachment.attachmentId
         ? attachment.attachmentId
         : typeof attachment.id === 'string' && attachment.id
           ? attachment.id
           : 'unknown'
-      const path = resolved ?? directPath ?? `dsh://attachments/${sessionId}/${id}`
-      const mediaType = typeof attachment.mediaType === 'string' && attachment.mediaType
-        ? attachment.mediaType
-        : typeof attachment.mimeType === 'string' && attachment.mimeType
-          ? attachment.mimeType
-          : undefined
-      const name = typeof attachment.name === 'string' && attachment.name ? attachment.name : undefined
-      const sizeBytes = typeof attachment.bytes === 'number' && Number.isInteger(attachment.bytes) && attachment.bytes >= 0
-        ? attachment.bytes
-        : typeof attachment.size === 'number' && Number.isInteger(attachment.size) && attachment.size >= 0
-          ? attachment.size
-          : typeof attachment.byteLength === 'number' && Number.isInteger(attachment.byteLength) && attachment.byteLength >= 0
-            ? attachment.byteLength
-            : undefined
-      parts.push({
-        type: 'attachment',
-        path,
-        ...(mediaType ? { media_type: mediaType } : {}),
-        ...(name ? { name } : {}),
-        ...(sizeBytes !== undefined ? { size_bytes: sizeBytes } : {}),
-      })
-    }
-  }
-  flush()
-  return parts
+      return `dsh://attachments/${sessionId}/${id}`
+    },
+  })
 }
 
 export function dshInboxToQueued(

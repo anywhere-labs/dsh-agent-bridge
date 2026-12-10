@@ -15,16 +15,25 @@
 import type { AnyMessage, Stream } from '@agentclientprotocol/sdk'
 import { AapClient, AapError } from '@anywhere-labs/aap'
 import { connectMeshCall } from '@anywhere-labs/aap/meshcall'
+import { Mesh, Router, type RpcLogger } from 'meshcall'
 import {
-  Mesh, Router, type CallOptions as MeshCallOptions, type DuplexCallOptions, type MeshCallRpc,
-  type RpcDuplex, type RpcLogger, type RpcStream,
-} from 'meshcall'
+  connectConnector, ConnectorConnectionError, ensureAgentReady, SharedMeshCallRpc,
+  type ConnectorAgentSummary, type ConnectorConnectOptions, type ConnectorConnectionErrorCode,
+  type ConnectorLocalConnection, type EnsureAgentReadyOptions,
+} from './connector-client.js'
+import { orderedInstances, type Application } from './application-record.js'
 import { CONTRACT_VERSION, parseInfo, PROTOCOL, RPC_SERVICE, type AapEndpointInfo, type BridgeInfo } from './contract.js'
 import { processAlive, readRecords, type EndpointRecord } from './endpoint.js'
 import { defaultHome } from './paths.js'
 
-export { AapError, CONTRACT_VERSION, defaultHome, PROTOCOL, RPC_SERVICE }
-export type { AapClient, AapEndpointInfo, BridgeInfo, EndpointRecord }
+export {
+  AapError, connectConnector, ConnectorConnectionError, CONTRACT_VERSION, defaultHome, ensureAgentReady, PROTOCOL,
+  RPC_SERVICE,
+}
+export type {
+  AapClient, AapEndpointInfo, BridgeInfo, ConnectorAgentSummary, ConnectorConnectOptions,
+  ConnectorConnectionErrorCode, ConnectorLocalConnection, EndpointRecord, EnsureAgentReadyOptions,
+}
 
 /** One ACP JSON-RPC message as the RPC carries it: a JSON object, never rewritten. */
 export type AcpMessage = Record<string, unknown>
@@ -74,7 +83,7 @@ export interface ConnectOptions extends FindOptions {
   /** An instance ID or a prefix of it. Without it, the newest instance that answers and matches is used. */
   instance?: string
   /** Restrict a background launch to the selected Profile directory. */
-  application?: import('./applications.js').Application
+  application?: Application
   strictApplication?: boolean
   profileDirectory?: string
   /** How long `info` may take per instance, in milliseconds; 5000 by default. */
@@ -135,47 +144,6 @@ export function acpStream(call: AcpCall): Stream {
   }
 }
 
-/** Non-owning MeshCallRpc view over a shared Mesh so `AapClient.close()` does not close the underlying connection. */
-class SharedMeshCallRpc implements MeshCallRpc {
-  constructor(private readonly rpc: MeshCallRpc) {}
-
-  unary<Request, Response>(service: string, method: string, request: Request, options?: MeshCallOptions): Promise<Response> {
-    return this.rpc.unary<Request, Response>(service, method, request, options)
-  }
-
-  serverStream<Request, Item>(service: string, method: string, request: Request, options?: MeshCallOptions): RpcStream<Item> {
-    return this.rpc.serverStream<Request, Item>(service, method, request, options)
-  }
-
-  clientStream<Request, Item, Response>(
-    service: string,
-    method: string,
-    request: Request,
-    items: AsyncIterable<Item>,
-    options?: MeshCallOptions,
-  ): Promise<Response> {
-    return this.rpc.clientStream<Request, Item, Response>(service, method, request, items, options)
-  }
-
-  duplex<Request, InputItem, OutputItem>(
-    service: string,
-    method: string,
-    request: Request,
-    options?: DuplexCallOptions,
-  ): RpcDuplex<InputItem, OutputItem> {
-    if (!this.rpc.duplex) throw new Error('Underlying MeshCall client does not support duplex calls.')
-    return this.rpc.duplex<Request, InputItem, OutputItem>(service, method, request, options)
-  }
-
-  withOptions(options: MeshCallOptions): this {
-    return new SharedMeshCallRpc(this.rpc.withOptions(options)) as this
-  }
-
-  async close(): Promise<void> {
-    // Intentionally a no-op: DshConnection.close() owns the underlying Mesh.
-  }
-}
-
 class Connection implements DshConnection {
   constructor(readonly record: EndpointRecord, readonly info: BridgeInfo, private readonly mesh: Mesh, private readonly timeoutMs: number) {}
 
@@ -216,7 +184,6 @@ function requireInfo(record: EndpointRecord, value: unknown): BridgeInfo {
  * then older ones when it does not answer or its identity does not match its record.
  */
 export async function connectDsh(options: ConnectOptions = {}): Promise<DshConnection> {
-  const { orderedInstances } = await import('./applications.js')
   const candidates = await listInstances(options)
   const records = (options.application ? orderedInstances(candidates, options.application, options.strictApplication) : candidates)
     .filter(record => options.instance === undefined || record.instance_id.startsWith(options.instance))

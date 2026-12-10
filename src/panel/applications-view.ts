@@ -1,6 +1,7 @@
 /** Pure browser-safe display and formatting helpers for registered startup applications. */
 import type { Application } from '../applications.js'
 import type { ApplicationDetectionSummary, ApplicationIssue } from '../management-contract.js'
+import { resolvePanelTranslator, type PanelTranslate } from './i18n.js'
 
 export function applicationInstallPath(runtime: string): string {
   const match = /^(.*\.app)[/\\]Contents[/\\]MacOS[/\\][^/\\]+$/u.exec(runtime)
@@ -27,27 +28,30 @@ export function applicationDisplay(app: Application, all: readonly Application[]
   return { title, disambiguator: `${app.profileDirectory} (${app.id.slice(0, 8)})` }
 }
 
-export function applicationTooltip(app: Application, language: string): string {
-  const zh = language.startsWith('zh')
-  return zh
-    ? `ID：${app.id}\n程序：${app.launcher.runtime}\n数据目录：${app.dshHome}\nProfile 目录：${app.profileDirectory}`
-    : `ID: ${app.id}\nExecutable: ${app.launcher.runtime}\nData dir: ${app.dshHome}\nProfile dir: ${app.profileDirectory}`
+export function applicationTooltip(app: Application, languageOrT: string | PanelTranslate): string {
+  const t = resolvePanelTranslator(languageOrT)
+  return t('app.tooltip', {
+    id: app.id,
+    runtime: app.launcher.runtime,
+    dshHome: app.dshHome,
+    profileDirectory: app.profileDirectory,
+  })
 }
 
-export function formatApplicationIssue(issue: ApplicationIssue, language: string): string {
-  const zh = language.startsWith('zh')
+export function formatApplicationIssue(issue: ApplicationIssue, languageOrT: string | PanelTranslate): string {
+  const t = resolvePanelTranslator(languageOrT)
   switch (issue.code) {
     case 'missing-profile':
-      return zh ? `Profile 目录不存在：${issue.path}` : `Profile directory missing: ${issue.path}`
+      return t('app.issue.missingProfile', { path: issue.path })
     case 'invalid-launch':
-      return zh ? '无法确定该应用的启动方式' : 'Cannot determine how to launch this application'
+      return t('app.issue.invalidLaunch')
     case 'invalid-cli-profile':
-      return zh ? `CLI Profile 不可用：${issue.reason}` : `CLI Profile unavailable: ${issue.reason}`
+      return t('app.issue.invalidCliProfile', { reason: issue.reason })
   }
 }
 
-export function formatDetectionSummary(summary: ApplicationDetectionSummary, language: string): { ok: boolean; text: string } {
-  const zh = language.startsWith('zh')
+export function formatDetectionSummary(summary: ApplicationDetectionSummary, languageOrT: string | PanelTranslate): { ok: boolean; text: string } {
+  const t = resolvePanelTranslator(languageOrT)
   const total = summary.results.length
   const okCount = summary.results.filter(result => result.ok).length
   const issueCount = total - okCount
@@ -56,25 +60,14 @@ export function formatDetectionSummary(summary: ApplicationDetectionSummary, lan
   if (total === 0) {
     return {
       ok: true,
-      text: zh
-        ? summary.pruned > 0
-          ? `已清理 ${summary.pruned} 条失效配置；当前暂无可用配置。`
-          : '当前暂无可用配置。'
-        : summary.pruned > 0
-          ? `Removed ${summary.pruned} stale configuration(s); no configurations available.`
-          : 'No configurations available.',
+      text: summary.pruned > 0
+        ? t('app.detect.emptyWithPruned', { pruned: summary.pruned })
+        : t('app.detect.empty'),
     }
   }
 
-  if (zh) {
-    const parts = [`共检测 ${total} 项：${okCount} 项可用`]
-    if (issueCount > 0) parts.push(`${issueCount} 项异常`)
-    if (summary.pruned > 0) parts.push(`已清理 ${summary.pruned} 条失效残留`)
-    return { ok, text: parts.join('，') }
-  }
-
-  const parts = [`Checked ${total}: ${okCount} available`]
-  if (issueCount > 0) parts.push(`${issueCount} with issues`)
-  if (summary.pruned > 0) parts.push(`removed ${summary.pruned} stale`)
-  return { ok, text: parts.join(', ') }
+  const parts = [t('app.detect.summaryBase', { total, okCount })]
+  if (issueCount > 0) parts.push(t('app.detect.summaryIssues', { issueCount }))
+  if (summary.pruned > 0) parts.push(t('app.detect.summaryPruned', { pruned: summary.pruned }))
+  return { ok, text: parts.join(t('app.detect.joiner')) }
 }

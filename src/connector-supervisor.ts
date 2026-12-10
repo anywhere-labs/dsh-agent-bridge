@@ -20,10 +20,11 @@ import {
 } from './connector-settings.js'
 import { ConnectorUpdater, type ResolvedConnectorLaunch } from './connector-updater.js'
 import {
-  DEFAULT_CONNECTOR_SETTINGS, type ConnectorDelegatedKind, type ConnectorDesktopState, type ConnectorManagementState,
+  DEFAULT_CONNECTOR_SETTINGS, type ConnectorAgentSummary, type ConnectorDelegatedKind, type ConnectorDesktopState, type ConnectorManagementState,
   type ConnectorOwnership, type ConnectorPairingSummary, type ConnectorPendingLogin,
   type ConnectorSettings, type ConnectorStatusSummary, type StartupFailureDiagnostic,
 } from './management-contract.js'
+import { mapAgentInfo } from './connector-client.js'
 import { terminateProcessTree } from './windows-process.js'
 
 async function waitWithTimeout(promise: Promise<void>, timeoutMs: number): Promise<boolean> {
@@ -58,6 +59,7 @@ export function resolveLoginServerUrl(input: {
 }
 
 const LOCAL_ADMIN_SERVICE = 'aa.v3.LocalAdmin'
+const AGENTS_SERVICE = 'aa.v3.Agents'
 const PROBE_TIMEOUT_MS = 1_500
 const READY_TIMEOUT_MS = 20_000
 const RPC_TIMEOUT_MS = 10_000
@@ -345,6 +347,9 @@ export class ConnectorSupervisor {
   private status: ConnectorStatusSummary | undefined
   private pendingLogin: ConnectorPendingLogin | undefined
   private pairings = new Map<string, ConnectorPairingSummary>()
+  private agents: ConnectorAgentSummary[] = []
+  private lastAgentsJson = '[]'
+  private readonly agentListeners = new Set<(agents: ConnectorAgentSummary[]) => void>()
   private lastError: string | undefined
   private startupFailure: StartupFailureDiagnostic | null = null
   private child: ChildProcess | undefined
@@ -451,6 +456,32 @@ export class ConnectorSupervisor {
     return this.startupFailure ? { ...this.startupFailure } : null
   }
 
+  currentAgents(): ConnectorAgentSummary[] {
+    return this.agents.map(item => ({ ...item }))
+  }
+
+  subscribeAgents(listener: (agents: ConnectorAgentSummary[]) => void): () => void {
+    this.agentListeners.add(listener)
+    return () => {
+      this.agentListeners.delete(listener)
+    }
+  }
+
+  private setAgents(next: ConnectorAgentSummary[]): void {
+    this.agents = next
+    const json = JSON.stringify(next)
+    if (json === this.lastAgentsJson) return
+    this.lastAgentsJson = json
+    const copy = next.map(item => ({ ...item }))
+    for (const listener of this.agentListeners) {
+      try {
+        listener(copy)
+      } catch {
+        // Listener errors must never destabilize the supervisor.
+      }
+    }
+  }
+
   private setStartupFailure(error: unknown | null, event = 'connector.start_failed'): void {
     if (error === null) {
       if (this.startupFailure === null) return
@@ -478,15 +509,40 @@ export class ConnectorSupervisor {
     return this.settings
   }
 
+  private async fetchAgentsFromMesh(
+    mesh: Mesh,
+    refresh: boolean,
+    timeoutMs: number,
+  ): Promise<ConnectorAgentSummary[] | undefined> {
+    try {
+      const tunnel = await mesh.unary<{ scopes: string[]; ttl_seconds: number; principal: string }, { device_id: string }>(
+        LOCAL_ADMIN_SERVICE,
+        'open_local_tunnel',
+        { scopes: [AGENTS_SERVICE], ttl_seconds: 300, principal: 'dsh-agent-bridge-panel' },
+        { timeoutMs },
+      )
+      if (!tunnel?.device_id) return undefined
+      const res = await mesh.unary<Record<string, never>, { agents: Parameters<typeof mapAgentInfo>[0][] }>(
+        AGENTS_SERVICE,
+        refresh ? 'refresh_scan' : 'list',
+        {},
+        { instance: tunnel.device_id, timeoutMs },
+      )
+      return res.agents.map(mapAgentInfo)
+    } catch {
+      return undefined
+    }
+  }
+
   private async probeExternal(options?: {
     syncProfile?: boolean
     forceProfile?: boolean
-  }): Promise<{ status: RawLocalAdminStatus; accessToken?: string } | undefined> {
+  }): Promise<{ status: RawLocalAdminStatus; accessToken?: string; agents?: ConnectorAgentSummary[] } | undefined> {
     const discovery = await readDiscovery(this.dataDir)
     if (!discovery) return undefined
     let mesh: Mesh | undefined
     let timer: NodeJS.Timeout | undefined
-    const work = (async (): Promise<{ status: RawLocalAdminStatus; accessToken?: string }> => {
+    const work = (async (): Promise<{ status: RawLocalAdminStatus; accessToken?: string; agents?: ConnectorAgentSummary[] }> => {
       mesh = await Mesh.connect(new Router(discovery.router_url), {
         token: discovery.admin_token,
         retry: false,
@@ -497,25 +553,34 @@ export class ConnectorSupervisor {
         {},
         { timeoutMs: PROBE_TIMEOUT_MS },
       )
-      let accessToken: string | undefined
-      if (
-        options?.syncProfile
-        && status.logged_in
-        && status.user
-        && status.server_url
-        && this.shouldSyncProfile(status.server_url, status.user.id, Boolean(options.forceProfile))
-      ) {
-        const tokenRes = await mesh.unary<{ min_validity_seconds?: number }, { access_token?: string }>(
-          LOCAL_ADMIN_SERVICE,
-          'get_access_token',
-          { min_validity_seconds: 30 },
-          { timeoutMs: PROBE_TIMEOUT_MS },
-        ).catch(() => undefined)
-        if (typeof tokenRes?.access_token === 'string' && tokenRes.access_token) {
-          accessToken = tokenRes.access_token
-        }
+      const [accessToken, agents] = await Promise.all([
+        (async (): Promise<string | undefined> => {
+          if (
+            options?.syncProfile
+            && status.logged_in
+            && status.user
+            && status.server_url
+            && this.shouldSyncProfile(status.server_url, status.user.id, Boolean(options.forceProfile))
+          ) {
+            const tokenRes = await mesh!.unary<{ min_validity_seconds?: number }, { access_token?: string }>(
+              LOCAL_ADMIN_SERVICE,
+              'get_access_token',
+              { min_validity_seconds: 30 },
+              { timeoutMs: PROBE_TIMEOUT_MS },
+            ).catch(() => undefined)
+            if (typeof tokenRes?.access_token === 'string' && tokenRes.access_token) {
+              return tokenRes.access_token
+            }
+          }
+          return undefined
+        })(),
+        this.fetchAgentsFromMesh(mesh, false, PROBE_TIMEOUT_MS),
+      ])
+      return {
+        status,
+        ...(accessToken ? { accessToken } : {}),
+        ...(agents ? { agents } : {}),
       }
-      return accessToken ? { status, accessToken } : { status }
     })()
     const timeout = new Promise<undefined>(resolve => {
       timer = setTimeout(() => resolve(undefined), PROBE_TIMEOUT_MS)
@@ -650,6 +715,7 @@ export class ConnectorSupervisor {
     this.status = external ? toStatusSummary(external.status) : undefined
     this.pendingLogin = undefined
     this.pairings.clear()
+    this.setAgents(external?.agents ?? [])
     this.lastError = undefined
     this.setStartupFailure(null)
     if (!external) this.clearProfileCache()
@@ -669,12 +735,13 @@ export class ConnectorSupervisor {
     this.clearProfileCache()
     this.pendingLogin = undefined
     this.pairings.clear()
+    this.setAgents([])
     this.lastError = detected.message
     this.setStartupFailure(new Error(detected.message), 'desktop.detect_failed')
     this.ensureRoleWatch()
   }
 
-  private setDelegated(raw: RawLocalAdminStatus): void {
+  private setDelegated(raw: RawLocalAdminStatus, agents?: ConnectorAgentSummary[]): void {
     const nextKind: ConnectorDelegatedKind = raw.host_mode === 'cli'
       ? 'cli'
       : this.desktopHandoffEnabled
@@ -686,6 +753,7 @@ export class ConnectorSupervisor {
     this.status = toStatusSummary(raw)
     this.pendingLogin = undefined
     this.pairings.clear()
+    this.setAgents(agents ?? [])
     this.lastError = undefined
     this.setStartupFailure(null)
     if (changed) {
@@ -704,7 +772,7 @@ export class ConnectorSupervisor {
       ...(options?.forceProfile ? { forceProfile: true } : {}),
     })
     if (external) {
-      this.setDelegated(external.status)
+      this.setDelegated(external.status, external.agents)
       await this.syncExternalProfile(external, options)
       return true
     }
@@ -718,6 +786,7 @@ export class ConnectorSupervisor {
       this.status = undefined
       this.pendingLogin = undefined
       this.pairings.clear()
+      this.setAgents([])
       this.lastError = `Another Connector process (PID ${lock.pid}) holds connector.lock but did not respond to LocalAdmin probe`
       return true
     }
@@ -849,7 +918,7 @@ export class ConnectorSupervisor {
   }
 
   private async syncManagedDetails(mesh: Mesh, forceProfile = false): Promise<void> {
-    const [statusRaw, authRaw, pairingList] = await Promise.all([
+    const [statusRaw, authRaw, pairingList, agents] = await Promise.all([
       mesh.unary<Record<string, never>, RawLocalAdminStatus>(LOCAL_ADMIN_SERVICE, 'status', {}, { timeoutMs: RPC_TIMEOUT_MS }),
       mesh.unary<Record<string, never>, RawAuthStatus>(LOCAL_ADMIN_SERVICE, 'auth_status', {}, { timeoutMs: RPC_TIMEOUT_MS }).catch(() => undefined),
       mesh.unary<{ include_terminal: boolean }, { pairings: RawPairing[] }>(
@@ -858,6 +927,7 @@ export class ConnectorSupervisor {
         { include_terminal: false },
         { timeoutMs: RPC_TIMEOUT_MS },
       ).catch(() => undefined),
+      this.fetchAgentsFromMesh(mesh, false, RPC_TIMEOUT_MS),
     ])
     this.status = toStatusSummary(statusRaw)
     if (authRaw) {
@@ -893,6 +963,9 @@ export class ConnectorSupervisor {
       }
     } else {
       this.clearProfileCache()
+    }
+    if (agents) {
+      this.setAgents(agents)
     }
   }
 
@@ -1123,6 +1196,7 @@ export class ConnectorSupervisor {
       this.status = undefined
       this.pendingLogin = undefined
       this.pairings.clear()
+      this.setAgents([])
       this.lastError = message
       this.setStartupFailure(new Error(message), 'connector.exited')
       this.log.warn(`agent-bridge: connector exited unexpectedly: ${message}`)
@@ -1187,6 +1261,7 @@ export class ConnectorSupervisor {
           this.status = undefined
           this.pendingLogin = undefined
           this.pairings.clear()
+          this.setAgents([])
           this.lastError = error instanceof Error ? error.message : String(error)
           this.setStartupFailure(error, 'connector.start_failed')
           this.log.warn('agent-bridge: failed to take over embedded connector', error)
@@ -1202,6 +1277,7 @@ export class ConnectorSupervisor {
       this.status = undefined
       this.pendingLogin = undefined
       this.pairings.clear()
+      this.setAgents([])
       this.lastError = undefined
     }
     this.ensureRoleWatch()
@@ -1279,6 +1355,7 @@ export class ConnectorSupervisor {
         this.status = undefined
         this.pendingLogin = undefined
         this.pairings.clear()
+        this.setAgents([])
         this.lastError = undefined
         this.setStartupFailure(null)
         this.log.info('agent-bridge: connector.stopped')
@@ -1323,6 +1400,7 @@ export class ConnectorSupervisor {
           this.status = undefined
           this.pendingLogin = undefined
           this.pairings.clear()
+          this.setAgents([])
           this.lastError = error instanceof Error ? error.message : String(error)
           this.setStartupFailure(error, 'connector.update_failed')
           this.log.warn('agent-bridge: failed to restart connector after update', error)
@@ -1528,6 +1606,55 @@ export class ConnectorSupervisor {
     })
   }
 
+  async refreshAgents(): Promise<ConnectorManagementState> {
+    return this.exclusive(async () => {
+      if (this.ownership === 'managed' && this.adminMesh && this.child) {
+        const agents = await this.fetchAgentsFromMesh(this.adminMesh, true, RPC_TIMEOUT_MS)
+        if (agents) this.setAgents(agents)
+        return this.snapshot()
+      }
+      if (this.ownership === 'delegated') {
+        const discovery = await readDiscovery(this.dataDir)
+        if (discovery) {
+          let mesh: Mesh | undefined
+          try {
+            mesh = await Mesh.connect(new Router(discovery.router_url), {
+              token: discovery.admin_token,
+              retry: false,
+            })
+            const agents = await this.fetchAgentsFromMesh(mesh, true, RPC_TIMEOUT_MS)
+            if (agents) this.setAgents(agents)
+          } finally {
+            await mesh?.close().catch(() => undefined)
+          }
+        }
+        return this.snapshot()
+      }
+      throw new Error('Connector is not running')
+    })
+  }
+
+  async setAgentEnabled(agentId: string, enabled: boolean): Promise<ConnectorManagementState> {
+    return this.exclusive(async () => {
+      const mesh = await this.requireStandaloneManagedMesh()
+      const tunnel = await mesh.unary<{ scopes: string[]; ttl_seconds: number; principal: string }, { device_id: string }>(
+        LOCAL_ADMIN_SERVICE,
+        'open_local_tunnel',
+        { scopes: [AGENTS_SERVICE], ttl_seconds: 300, principal: 'dsh-agent-bridge-panel' },
+        { timeoutMs: RPC_TIMEOUT_MS },
+      )
+      await mesh.unary<{ agent_id: string }, unknown>(
+        AGENTS_SERVICE,
+        enabled ? 'enable' : 'disable',
+        { agent_id: agentId },
+        { instance: tunnel.device_id, timeoutMs: RPC_TIMEOUT_MS },
+      )
+      const agents = await this.fetchAgentsFromMesh(mesh, false, RPC_TIMEOUT_MS)
+      if (agents) this.setAgents(agents)
+      return this.snapshot()
+    })
+  }
+
   snapshot(): ConnectorManagementState {
     let userSnapshot: ConnectorStatusSummary['user'] = null
     if (this.status?.user) {
@@ -1556,6 +1683,7 @@ export class ConnectorSupervisor {
       ...(this.status ? { status: { ...this.status, user: userSnapshot } } : {}),
       ...(this.pendingLogin ? { pendingLogin: { ...this.pendingLogin } } : {}),
       pairings: [...this.pairings.values()].map(item => ({ ...item })),
+      ...(this.agents.length > 0 ? { agents: this.agents.map(item => ({ ...item })) } : {}),
       ...(this.lastError ? { lastError: this.lastError } : {}),
       update: this.updater.snapshot(this.settings.autoUpdate !== false),
     }

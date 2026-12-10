@@ -10,11 +10,11 @@ import type { ComponentType } from 'react'
 import {
   BRIDGE_PANEL_ID, BRIDGE_VIEW_ID, registerBridgeEntrySlots, type BridgeEntryFace,
 } from './entry-registry.js'
+import type {} from './i18n-context.js'
 import { Panel } from './panel.js'
 import type { BridgePlacement } from './placement.js'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
-  interface LocaleNamespaceMap { 'agent-bridge': 'title' | 'language' }
   interface SlotMap {
     'main': { kind: 'keyed'; scope: 'root' }
     'sidebar.panellist': { kind: 'list'; scope: 'root'; owner: { size: number; active: boolean } }
@@ -39,7 +39,7 @@ function AgentBridgePage({ t, placement }: PropsLocale<'agent-bridge'> & BridgeE
   return (
     <div className="aaBridgeStandalone">
       <div className="aaBridgeStandaloneScroll">
-        <Panel language={t('language')} frame="page" placement={placement} />
+        <Panel t={t} language={t('language')} frame="page" placement={placement} />
       </div>
     </div>
   )
@@ -49,14 +49,14 @@ function AgentBridgeView({ t, placement }: PropsLocale<'agent-bridge'> & BridgeE
   return (
     <div className="aaBridgeStandalone">
       <div className="aaBridgeStandaloneScroll">
-        <Panel language={t('language')} frame="view" placement={placement} />
+        <Panel t={t} language={t('language')} frame="view" placement={placement} />
       </div>
     </div>
   )
 }
 
 function AgentBridgeSection({ t, placement }: PropsLocale<'agent-bridge'> & BridgeEntryFace) {
-  return <Panel language={t('language')} frame="section" placement={placement} />
+  return <Panel t={t} language={t('language')} frame="section" placement={placement} />
 }
 
 export function registerBridgeEntries(

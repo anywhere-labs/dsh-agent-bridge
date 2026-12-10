@@ -8,7 +8,7 @@
 import { randomUUID } from 'node:crypto'
 import { chmod, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { parseApplication, type Application } from './applications.js'
+import { parseApplication, type Application } from './application-record.js'
 import { CONTRACT_VERSION } from './contract.js'
 import type { LauncherTarget } from './launcher.js'
 import { endpointsDirectory } from './paths.js'

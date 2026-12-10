@@ -12,6 +12,7 @@ import {
 } from '../../src/management-contract.js'
 import { interactionPeer } from '../../src/host/interaction-stream.js'
 import { launcherPath } from '../../src/paths.js'
+import { ConnectorProxyStore } from '../../src/proxy/store.js'
 import { readRecords } from '../../src/endpoint.js'
 import { startHost } from '../fixtures/host.js'
 import { connect, until } from '../fixtures/client.js'
@@ -351,5 +352,94 @@ test('management serves owner-only runtime logs, connector bootstrap logs, and s
     assert.equal((await get(CONNECTOR_LOGS_PATH)).status, 404)
     assert.equal((await get(STARTUP_DIAGNOSTICS_PATH)).status, 404)
     assert.equal((await post(OPEN_LOGS_DIR_PATH, JSON.stringify({ target: 'bridge' }))).status, 404)
+  } finally { await host.close() }
+})
+
+test('management exposes orches orchestration state, toggles runtime, and manages session bindings', { timeout: 60_000 }, async () => {
+  const host = await startHost({ subagents: true })
+  try {
+    const handler = host.ctx.connection.createSharedFetchHandler('/api')
+    const request = (body?: unknown) => handler.fetch(new Request(`http://localhost${MANAGEMENT_PATH}`, body === undefined
+      ? {}
+      : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+    interactionPeer(host.ctx.connection))
+
+    const store = new ConnectorProxyStore(host.acpHome)
+    await store.set('dsh-test-1', {
+      agentId: 'pi',
+      connectorSessionId: 'pi-ext-1',
+      cwd: host.workspace,
+      title: 'Inspect local repo',
+      name: 'inspector',
+    })
+
+    const initialRes = await request()
+    assert.equal(initialRes.status, 200)
+    const initial = await initialRes.json() as ManagementState
+    assert.equal(initial.orches?.enabled, true)
+    assert.equal(initial.orches?.active, true)
+    assert.equal(initial.orches?.providerId, 'connector')
+    assert.ok(initial.orches?.tools.includes('connector_subagent'))
+    assert.equal(initial.orches?.bindings.length, 1)
+    assert.equal(initial.orches?.bindings[0]?.agentId, 'pi')
+    assert.equal(initial.orches?.bindings[0]?.title, 'Inspect local repo')
+    assert.equal(initial.orches?.bindings[0]?.name, 'inspector')
+
+    // Save per-agent model policy and verify persistence across orchesToggle
+    const savePolicyRes = await request({
+      action: 'orchesSaveAgentPolicy',
+      agentId: 'pi',
+      policy: {
+        defaultModel: 'pi-pro',
+        defaultReasoningEffort: 'high',
+        allowModelSelection: true,
+        allowedModels: ['pi-fast', 'pi-pro'],
+      },
+    })
+    assert.equal(savePolicyRes.status, 200)
+    const afterSavePolicy = await savePolicyRes.json() as ManagementState
+    assert.deepEqual(afterSavePolicy.orches?.agentPolicies?.pi, {
+      defaultModel: 'pi-pro',
+      defaultReasoningEffort: 'high',
+      allowModelSelection: true,
+      allowedModels: ['pi-fast', 'pi-pro'],
+    })
+
+    // Invalid policies must fail cleanly (400)
+    assert.equal((await request({
+      action: 'orchesSaveAgentPolicy',
+      agentId: 'pi',
+      policy: { allowModelSelection: true, allowedModels: [] },
+    })).status, 400)
+    assert.equal((await request({
+      action: 'orchesSaveAgentPolicy',
+      agentId: 'dsh',
+      policy: { allowModelSelection: false, allowedModels: [] },
+    })).status, 400)
+
+    // Disable Orches -> adapter & tools unmount immediately AND agentPolicies remain preserved
+    const disableRes = await request({ action: 'orchesToggle', enabled: false })
+    assert.equal(disableRes.status, 200)
+    const disabled = await disableRes.json() as ManagementState
+    assert.equal(disabled.orches?.enabled, false)
+    assert.equal(disabled.orches?.active, false)
+    assert.deepEqual(disabled.orches?.tools, [])
+    assert.ok(!host.ctx.llm.listProviders().some(p => p.id === 'connector'))
+    assert.equal(disabled.orches?.agentPolicies?.pi?.defaultModel, 'pi-pro')
+
+    // Re-enable Orches -> adapter & tools re-mount dynamically
+    const enableRes = await request({ action: 'orchesToggle', enabled: true })
+    assert.equal(enableRes.status, 200)
+    const enabled = await enableRes.json() as ManagementState
+    assert.equal(enabled.orches?.enabled, true)
+    assert.equal(enabled.orches?.active, true)
+    assert.ok(enabled.orches?.tools.includes('connector_subagent'))
+    assert.ok(host.ctx.llm.listProviders().some(p => p.id === 'connector'))
+
+    // Remove & clear session bindings
+    const removeRes = await request({ action: 'orchesRemoveBinding', dshSessionId: 'dsh-test-1' })
+    assert.equal(removeRes.status, 200)
+    const afterRemove = await removeRes.json() as ManagementState
+    assert.deepEqual(afterRemove.orches?.bindings, [])
   } finally { await host.close() }
 })

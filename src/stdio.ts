@@ -15,32 +15,59 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Readable } from 'node:stream'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { LogContext, LogLevel, RpcLogger } from 'meshcall'
+import { AapAcpConnection, createStdioAcpStream } from './aap-acp/index.js'
 import { applicationId, applications, applicationLaunch, applicationSupportsBackground, runningApplications, selectApplication, type Application } from './applications.js'
 import { desktopLaunch, isEndpointReachable, startDesktop, waitForDsh, waitWhileRunning, type DesktopLaunch, type StartedDesktop } from './autostart.js'
-import { connectDsh, DshBridgeError, listInstances, type AcpMessage, type DshConnection } from './client.js'
+import {
+  connectConnector, connectDsh, ConnectorConnectionError, DshBridgeError, ensureAgentReady, listInstances,
+  type AcpMessage, type ConnectorLocalConnection, type DshConnection,
+} from './client.js'
 import { cliLaunch } from './cli-launch.js'
+import { defaultConnectorDataDir } from './connector-settings.js'
 import type { EndpointRecord } from './endpoint.js'
+import { describe as describeError, type Log } from './host/log.js'
+import { writePrivateJson } from './json-store.js'
 import { defaultHome, endpointsDirectory } from './paths.js'
 import { withStartupLock } from './startup-lock.js'
-import { readStartup, writePrivateJson } from './startup-settings.js'
+import { readStartup } from './startup-settings.js'
 import { peekStdioProtocol, type ProtocolMode } from './stdio-protocol.js'
 import { terminateProcessTree } from './windows-process.js'
 
-interface Options { app?: string, home: string, instance?: string, protocol: ProtocolMode, check: boolean, ensureStarted: boolean, list: boolean, start: boolean, startTimeout: number }
+interface Options {
+  app?: string
+  home: string
+  instance?: string
+  agent?: string
+  listAgents: boolean
+  connectorDataDir: string
+  autoEnable: boolean
+  protocol: ProtocolMode
+  check: boolean
+  ensureStarted: boolean
+  list: boolean
+  start: boolean
+  startTimeout: number
+}
 
 const PLUGIN = '@agents-anywhere/dsh-agent-bridge'
 const DEFAULT_START_TIMEOUT = 90
 
 const USAGE = `用法：dsh-agent-bridge [选项]
 
-通过 stdio 将 ACP 或 AAP v0.1 应用、脚本和自动化工具连接到 DeepSeek Harness。
+通过 stdio 将 ACP 或 AAP v0.1 应用、脚本和自动化工具连接到 DeepSeek Harness，
+或通过内置 Agents Anywhere Connector 连接本机其他 Agent（如 pi、claude、codex）。
 DSH 需要已启用插件 ${PLUGIN}。DSH Desktop 没有运行时，
 根据面板的默认应用设置启动，等插件就绪后再连接。官方应用在 Windows 与 macOS 上
 默认隐藏窗口启动。
 
 选项：
   --protocol <auto|acp|aap>  选择 stdio 协议：auto（默认，按首帧自动识别 ACP / AAP）、acp 或 aap
+  --agent <id>               通过 Connector 连接指定的本机 Agent（如 pi、claude、codex）
+  --list-agents              列出 Connector 发现的本机 Agent
+  --connector-data-dir <目录> 指定 Connector 数据目录（默认 ~/.agents-anywhere/connector-v3）
+  --no-enable                连接 --agent 时不自动启用已禁用的 Agent
   --app <应用>               固定应用：next、beta、official 或面板中的应用 ID
   --instance <id>        连接指定的 DSH 实例（实例 ID 或其前缀）
   --list                 列出可以连接的 DSH 实例
@@ -64,7 +91,18 @@ function fail(message: string): never {
 }
 
 function parseArgs(argv: readonly string[]): Options {
-  const options: Options = { home: defaultHome(), protocol: 'auto', check: false, ensureStarted: false, list: false, start: true, startTimeout: DEFAULT_START_TIMEOUT }
+  const options: Options = {
+    home: defaultHome(),
+    listAgents: false,
+    connectorDataDir: defaultConnectorDataDir(),
+    autoEnable: true,
+    protocol: 'auto',
+    check: false,
+    ensureStarted: false,
+    list: false,
+    start: true,
+    startTimeout: DEFAULT_START_TIMEOUT,
+  }
   for (let index = 0; index < argv.length; index++) {
     const argument = argv[index]!
     const value = () => {
@@ -80,6 +118,10 @@ function parseArgs(argv: readonly string[]): Options {
       if (mode !== 'auto' && mode !== 'acp' && mode !== 'aap') fail(`未知协议 ${mode}，仅支持 auto、acp 或 aap`)
       options.protocol = mode
     }
+    else if (argument === '--agent') options.agent = value()
+    else if (argument === '--list-agents') options.listAgents = true
+    else if (argument === '--connector-data-dir') options.connectorDataDir = value()
+    else if (argument === '--no-enable') options.autoEnable = false
     else if (argument === '--check') options.check = true
     else if (argument === '--ensure-started') options.ensureStarted = true
     else if (argument === '--list') options.list = true
@@ -112,6 +154,13 @@ class StderrLogger implements RpcLogger {
 }
 
 const logger = new StderrLogger(Boolean(process.env.DSH_AGENT_BRIDGE_DEBUG))
+const debugEnabled = Boolean(process.env.DSH_AGENT_BRIDGE_DEBUG)
+const bridgeLog: Log = {
+  debug(message, error) { if (debugEnabled) process.stderr.write(`dsh-agent-bridge [debug] ${message}${error === undefined ? '' : `: ${describeError(error)}`}\n`) },
+  info(message, error) { if (debugEnabled) process.stderr.write(`dsh-agent-bridge [info] ${message}${error === undefined ? '' : `: ${describeError(error)}`}\n`) },
+  warn(message, error) { process.stderr.write(`dsh-agent-bridge [warn] ${message}${error === undefined ? '' : `: ${describeError(error)}`}\n`) },
+  error(message, error) { process.stderr.write(`dsh-agent-bridge [error] ${message}${error === undefined ? '' : `: ${describeError(error)}`}\n`) },
+}
 
 // Guard against any late unhandled rejection ending the editor's agent process (meshcall 0.5.0
 // fixed #1574 upstream, kept here as a process-level safety net since every path awaits its errors).
@@ -355,16 +404,7 @@ function clientAsAapHandler(client: AapClient): AapHandler {
   }
 }
 
-/**
- * Forward AAP v0.1 NDJSON frames on stdin/stdout to the running DSH over MeshCall.
- * Closing stdin or cancelling a stream only detaches local watchers and never interrupts running DSH turns.
- */
-async function forwardAap(connection: DshConnection, input: Readable, onCleanup: (fn: () => Promise<void>) => void): Promise<number> {
-  if (!connection.info.aap) {
-    process.stderr.write(`dsh-agent-bridge: 当前连接的 DSH 插件（${connection.info.bridgeVersion}）不支持 AAP 协议。\n`)
-    return 1
-  }
-  const aapClient = connection.openAapClient()
+async function serveAapClient(aapClient: AapClient, input: Readable, onCleanup: (fn: () => Promise<void>) => void): Promise<number> {
   const peer = createNdjsonFramePeer(input, process.stdout)
   let resolveClosed!: () => void
   const closed = new Promise<void>(resolve => { resolveClosed = resolve })
@@ -380,8 +420,163 @@ async function forwardAap(connection: DshConnection, input: Readable, onCleanup:
   return 0
 }
 
+/**
+ * Forward AAP v0.1 NDJSON frames on stdin/stdout to the running DSH over MeshCall.
+ * Closing stdin or cancelling a stream only detaches local watchers and never interrupts running DSH turns.
+ */
+async function forwardAap(connection: DshConnection, input: Readable, onCleanup: (fn: () => Promise<void>) => void): Promise<number> {
+  if (!connection.info.aap) {
+    process.stderr.write(`dsh-agent-bridge: 当前连接的 DSH 插件（${connection.info.bridgeVersion}）不支持 AAP 协议。\n`)
+    return 1
+  }
+  return serveAapClient(connection.openAapClient(), input, onCleanup)
+}
+
+async function connectToConnector(options: Options): Promise<ConnectorLocalConnection> {
+  const attempt = () => connectConnector({
+    dataDir: options.connectorDataDir,
+    peerId: `dsh-agent-bridge-connector-${process.pid}`,
+    logger,
+  })
+  try {
+    return await attempt()
+  } catch (error) {
+    if (
+      !options.start
+      || options.check
+      || !(error instanceof ConnectorConnectionError)
+      || error.code !== 'not-running'
+    ) {
+      if (error instanceof ConnectorConnectionError && error.code === 'not-running') {
+        fail(`未检测到正在运行的 Agents Anywhere Connector（${options.connectorDataDir}）。请先启动 DSH（并在插件面板开启 Connector），或打开 Agents Anywhere Desktop。`)
+      }
+      fail(`无法连接本机 Connector：${errorText(error)}`)
+    }
+  }
+
+  const dsh = await connect(options)
+  await dsh.close().catch(() => undefined)
+
+  const deadline = Date.now() + options.startTimeout * 1000
+  for (;;) {
+    try {
+      return await attempt()
+    } catch {
+      if (Date.now() >= deadline) {
+        fail(`已启动 DSH，但 ${options.startTimeout} 秒内未能连接本机 Connector（${options.connectorDataDir}）。请检查 DSH 插件面板中的 Connector 开关是否开启。`)
+      }
+      await delay(500)
+    }
+  }
+}
+
+async function runListAgents(options: Options): Promise<void> {
+  const conn = await connectToConnector(options)
+  try {
+    const agents = await conn.listAgents()
+    if (agents.length === 0) {
+      process.stdout.write('Connector 未报告任何 Agent。\n')
+      return
+    }
+    for (const agent of agents) {
+      const installLabel = agent.installed ? '已安装' : '未安装'
+      const ver = agent.version ? ` v${agent.version}` : ''
+      process.stdout.write(`${agent.agentId}\t${agent.name}\t${installLabel}\t${agent.status}\t${agent.protocol}${ver}\n`)
+    }
+  } finally {
+    await conn.close().catch(() => undefined)
+  }
+}
+
+async function serveConnectorAcp(
+  conn: ConnectorLocalConnection,
+  agentId: string,
+  input: Readable,
+  onCleanup: (fn: () => Promise<void>) => void,
+): Promise<number> {
+  const aapClient = conn.openAapClient()
+  const acp = new AapAcpConnection(aapClient, { agentId, version: version(), log: bridgeLog })
+  onCleanup(async () => {
+    await acp.close().catch(() => undefined)
+    await aapClient.close().catch(() => undefined)
+  })
+  await acp.serve(createStdioAcpStream(input, process.stdout))
+  await aapClient.close().catch(() => undefined)
+  return 0
+}
+
+async function runConnectorAgent(options: Options): Promise<void> {
+  const agentId = options.agent!
+  const conn = await connectToConnector(options)
+  const closeConn = () => conn.close().catch(() => undefined)
+
+  if (options.check) {
+    try {
+      const agents = await conn.listAgents()
+      const agent = agents.find(item => item.agentId === agentId)
+      if (!agent) {
+        fail(`Connector 中未找到 Agent "${agentId}"。运行 --list-agents 查看可用 Agent。`)
+      }
+      process.stdout.write(`${JSON.stringify({
+        connectorVersion: conn.connectorVersion,
+        instanceId: conn.instanceId,
+        routerUrl: conn.routerUrl,
+        dataDir: conn.dataDir,
+        agent,
+      }, null, 2)}\n`)
+    } finally {
+      await closeConn()
+    }
+    return
+  }
+
+  try {
+    await ensureAgentReady(conn, agentId, { autoEnable: options.autoEnable })
+  } catch (error) {
+    await closeConn()
+    fail(errorText(error))
+  }
+
+  let cleanup: (() => Promise<void>) | undefined
+  let stopReplay: (() => void) | undefined
+  const peekAbort = new AbortController()
+  const stop = () => {
+    peekAbort.abort()
+    stopReplay?.()
+    void (async () => {
+      await cleanup?.().catch(() => undefined)
+      await closeConn()
+    })().finally(() => process.exit(0))
+  }
+  process.once('SIGINT', stop)
+  process.once('SIGTERM', stop)
+
+  let code = 0
+  if (options.protocol === 'aap') {
+    code = await serveAapClient(conn.openAapClient(), process.stdin, fn => { cleanup = fn })
+  } else if (options.protocol === 'acp') {
+    code = await serveConnectorAcp(conn, agentId, process.stdin, fn => { cleanup = fn })
+  } else {
+    const detected = await peekStdioProtocol(process.stdin, peekAbort.signal)
+    if (detected) {
+      stopReplay = detected.stop
+      try {
+        code = detected.protocol === 'aap'
+          ? await serveAapClient(conn.openAapClient(), detected.stream, fn => { cleanup = fn })
+          : await serveConnectorAcp(conn, agentId, detected.stream, fn => { cleanup = fn })
+      } finally {
+        detected.stop()
+      }
+    }
+  }
+  await closeConn()
+  process.exit(code)
+}
+
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2))
+  if (options.listAgents) { await runListAgents(options); return }
+  if (options.agent) { await runConnectorAgent(options); return }
   if (options.list) { await list(options); return }
   const connectAbort = new AbortController()
   const onConnectSignal = () => connectAbort.abort(new Error('启动已取消'))

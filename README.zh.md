@@ -73,6 +73,14 @@ DSH 加载插件后，会在本机写入一个启动脚本：
 
 - **Agents Anywhere Connector**：读取 `~/.agents-anywhere/dsh-agent-bridge/endpoints/<instance_id>.json`，直接以 `Mesh.connect(new Router(record.router_url), { token: record.token })` + `connectMeshCall(mesh, { instance: record.instance_id })` 接入。
 - **ACP 与 AAP stdio 客户端**：将上表中的启动脚本完整路径配置为客户端的 Agent 命令即可（默认按首帧自动识别 ACP / AAP v0.1）；如需显式锁定协议，可传入 `["--protocol", "aap"]` 或 `["--protocol", "acp"]`。
+- **通过内置 Connector 在外部 ACP 客户端中使用本机其他 Agent（如 `pi`、`claude`、`codex`）**：插件内嵌了 Agents Anywhere Connector（桌面端运行时自动让渡），可将 Connector 托管的多 Agent 通过内置的 AAP v0.1 → ACP v1 反向适配层暴露为标准 ACP Agent：
+  - 查看本机已发现的 Agent：`dsh-agent-bridge --list-agents`
+  - 在外部 ACP 客户端中将该 Agent 配置为自定义 ACP Agent，命令保持启动脚本不变，参数填 `["--agent", "pi"]`（也可以在插件管理面板的「**Orches**」分页中一键展开并复制命令）。
+  - 可选参数：`--no-enable`（连接已禁用的 Agent 时不自动启用）、`--connector-data-dir <目录>`（指定其他 Connector 数据目录）。如果 Connector 尚未运行，启动脚本会自动按配置拉起 DSH 并等待内置 Connector 就绪。
+- **在 DSH 内以原生子 Agent 形态协同其他本机 Agent**：插件向 DSH 注册了虚拟模型提供方 `connector`（例如 `connector/pi`、`connector/claude`、`connector/codex`）以及 `connector_subagent`、`list_connector_agents`、`list_connector_sessions`、`read_connector_session` 工具：
+  - DSH 主会话委派任务给其他本机 Agent 时，会在 UI 中创建标准的可继续子 Agent 会话，用户可直接点击进入子 Agent 查看实时流式输出或继续对话；
+  - 外部 Agent 的工具调用自动映射为 DSH 原生工具卡片（终端输出、代码 Diff、文件读取、搜索与网页抓取）；
+  - 外部子 Agent 运行中触发的权限审批与提问会自动冒泡到主会话展示原生审批/表单卡片，作答后原样回传给外部 Agent。
 
 ## 管理面板
 

@@ -1294,6 +1294,332 @@ button.aaBridgeLoginBackBtn {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+
+.aaBridgeOrchesToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.aaBridgeOrchesSummary {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.aaBridgeAccordionList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.aaBridgeAccordionGroup {
+  border: .5px solid var(--dsw-alias-settings-card-stroke);
+  border-radius: var(--dsw-radius-xl);
+  background: var(--dsw-alias-settings-card-fill);
+  overflow: hidden;
+}
+
+.aaBridgeAccordionHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+}
+
+.aaBridgeAccordionHeader:hover {
+  background: color-mix(in srgb, var(--dsw-alias-bg-hover, #ffffff) 4%, transparent);
+}
+
+.aaBridgeAccordionTrigger {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  text-align: left;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.aaBridgeAccordionTrigger:focus-visible,
+.aaBridgeAccordionChevronBtn:focus-visible {
+  outline: 2px solid var(--dsw-alias-border-focus, var(--dsw-alias-brand-primary));
+  outline-offset: 2px;
+  border-radius: var(--dsw-radius-s, 6px);
+}
+
+.aaBridgeAccordionCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.aaBridgeAccordionTitle {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+  overflow-wrap: anywhere;
+}
+
+.aaBridgeAccordionMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.aaBridgeAccordionAgentId {
+  font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.aaBridgeAccordionRight {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+.aaBridgeAccordionChevronBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: var(--dsw-radius-s, 6px);
+  background: none;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  transition: transform 0.16s ease, color 0.16s ease;
+}
+
+.aaBridgeAccordionChevronBtn:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+.aaBridgeAccordionChevronBtn[data-open] {
+  transform: rotate(180deg);
+}
+
+.aaBridgeAccordionBody {
+  border-top: .5px solid var(--dsw-alias-border-l2);
+  background: color-mix(in srgb, var(--dsw-alias-border-l2) 18%, transparent);
+}
+
+.aaBridgeAccordionSubRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px 12px 24px;
+}
+
+.aaBridgeAccordionSubRow + .aaBridgeAccordionSubRow {
+  border-top: .5px solid var(--dsw-alias-border-l2);
+}
+
+.aaBridgeAccordionSubCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.aaBridgeAccordionSubTitle {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--dsw-alias-label-primary);
+  overflow-wrap: anywhere;
+}
+
+.aaBridgeAccordionSubCode {
+  font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-primary);
+  overflow-wrap: anywhere;
+}
+
+.aaBridgeAccordionSubHint {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.aaBridgePolicySection {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px 14px 24px;
+  border-top: .5px solid var(--dsw-alias-border-l2);
+}
+
+.aaBridgePolicyHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.aaBridgePolicyHeading {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.aaBridgePolicyRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.aaBridgePolicyCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.aaBridgePolicyTitle {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.aaBridgePolicyHint {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.aaBridgeSelect {
+  min-width: 196px;
+  max-width: 280px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-s, 8px);
+  background: var(--dsw-alias-surface-primary, transparent);
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  line-height: 20px;
+  outline: none;
+}
+
+.aaBridgeSelect:focus {
+  border-color: var(--dsw-alias-border-focus, var(--dsw-alias-label-secondary));
+}
+
+.aaBridgeSelect:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.aaBridgeChecklistWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-m, 10px);
+  background: color-mix(in srgb, var(--dsw-alias-surface-primary, transparent) 70%, transparent);
+}
+
+.aaBridgeChecklistTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.aaBridgeChecklistLabel {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.aaBridgeChecklistShortcuts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.aaBridgeTextLinkBtn {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.aaBridgeTextLinkBtn:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+  text-decoration: underline;
+}
+
+.aaBridgeTextLinkBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.aaBridgeChecklistScroll {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 200px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.aaBridgeChecklistItem {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.aaBridgeChecklistItemId {
+  padding-left: 24px;
+  font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.aaBridgePolicyValidation {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-text-danger, #e5484d);
+}
+
+.aaBridgePolicyFooter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 `
 
 /** Install official compiled styles + thin Agent Bridge card/frame layout once; safe in headless tests. */

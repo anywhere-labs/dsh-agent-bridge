@@ -12,6 +12,7 @@ import type {
   StartupFailureDiagnostic,
 } from '../management-contract.js'
 import { CopyActionButton } from './controls.js'
+import { usePanelI18n } from './i18n-context.js'
 import {
   openLogsDirectory, readConnectorLogs, readRuntimeLogs, readStartupDiagnostics,
 } from './logs-client.js'
@@ -126,16 +127,13 @@ function previewFromCache(
 }
 
 export function LogSourceTabs({
-  language,
   view,
   onChange,
 }: {
-  language: string
   view: LogViewMode
   onChange: (next: LogViewMode) => void
 }) {
-  const zh = language.startsWith('zh')
-  const t = useCallback((chinese: string, english: string) => zh ? chinese : english, [zh])
+  const { t } = usePanelI18n()
   const tabsId = useId()
   const tabItem = (value: LogViewMode, label: string): SegmentedTab<LogViewMode> => ({
     value,
@@ -144,17 +142,17 @@ export function LogSourceTabs({
     panelId: `${tabsId}-${value}-panel`,
   })
   const items: [SegmentedTab<LogViewMode>, ...SegmentedTab<LogViewMode>[]] = [
-    tabItem('all', t('全部', 'All')),
-    tabItem('plugin', t('插件', 'Plugin')),
+    tabItem('all', t('logs.tab.all')),
+    tabItem('plugin', t('logs.tab.plugin')),
     tabItem('bridge', 'Bridge'),
     tabItem('connector', 'Connector'),
-    tabItem('bootstrap', t('启动前诊断', 'Bootstrap')),
+    tabItem('bootstrap', t('logs.tab.bootstrap')),
   ]
 
   return (
     <SegmentedTabs
       className="aaBridgeLogTabs"
-      label={t('日志来源', 'Log source')}
+      label={t('logs.sourceNavLabel')}
       value={view}
       items={items}
       onChange={onChange}
@@ -163,17 +161,14 @@ export function LogSourceTabs({
 }
 
 export function LogsSection({
-  language,
   active,
   view,
   onViewChange,
 }: {
-  language: string
   active: boolean
   view: LogViewMode
   onViewChange: (next: LogViewMode) => void
 }) {
-  const zh = language.startsWith('zh')
   const lastRuntimeSourceRef = useRef<RuntimeSourceFilter>('all')
   if (view !== 'bootstrap') {
     lastRuntimeSourceRef.current = view
@@ -184,14 +179,13 @@ export function LogsSection({
     <div className="aaBridgeLogsWrap">
       <div hidden={view === 'bootstrap'}>
         <UnifiedRuntimeLogView
-          zh={zh}
           active={active && view !== 'bootstrap'}
           source={runtimeSource}
           onOpenBootstrap={() => onViewChange('bootstrap')}
         />
       </div>
       <div hidden={view !== 'bootstrap'}>
-        <PreStartupDiagnosticsView zh={zh} active={active && view === 'bootstrap'} />
+        <PreStartupDiagnosticsView active={active && view === 'bootstrap'} />
       </div>
     </div>
   )
@@ -200,14 +194,13 @@ export function LogsSection({
 function OpenLogsDirButton({
   target,
   pathHint,
-  zh,
   onError,
 }: {
   target: LogDirectoryTarget
   pathHint?: string | undefined
-  zh: boolean
   onError: (message: string | null) => void
 }) {
+  const { t } = usePanelI18n()
   const [opening, setOpening] = useState(false)
   const mountedRef = useRef(true)
   useEffect(() => {
@@ -222,7 +215,7 @@ function OpenLogsDirButton({
       await openLogsDirectory(target)
     } catch (error) {
       if (mountedRef.current) {
-        onError(error instanceof Error && error.message ? error.message : (zh ? '无法打开日志目录。' : 'Unable to open logs folder.'))
+        onError(error instanceof Error && error.message ? error.message : t('logs.openFolderError'))
       }
     } finally {
       if (mountedRef.current) setOpening(false)
@@ -238,23 +231,22 @@ function OpenLogsDirButton({
       {...(pathHint ? { title: pathHint } : {})}
       onClick={() => { void handleOpen() }}
     >
-      {zh ? '打开日志目录' : 'Open logs folder'}
+      {t('logs.openFolder')}
     </Button>
   )
 }
 
 function UnifiedRuntimeLogView({
-  zh,
   active,
   source,
   onOpenBootstrap,
 }: {
-  zh: boolean
   active: boolean
   source: RuntimeSourceFilter
   onOpenBootstrap: () => void
 }) {
-  const t = useCallback((chinese: string, english: string) => zh ? chinese : english, [zh])
+  const { t } = usePanelI18n()
+  const zh = t('language') === 'zh'
   const [minLevel, setMinLevel] = useState<RuntimeLogLevel>('debug')
   const [paused, setPaused] = useState(false)
   const [manualBusy, setManualBusy] = useState(false)
@@ -388,7 +380,7 @@ function UnifiedRuntimeLogView({
       if (reqId === requestIdRef.current && activeKeyRef.current === key) {
         setViewState(prev => ({
           ...prev,
-          error: zh ? '运行日志读取失败。请点击“刷新”重试。' : 'Unable to read runtime logs. Click Refresh to try again.',
+          error: t('logs.runtimeReadError'),
           loadingInitial: false,
         }))
       }
@@ -399,7 +391,7 @@ function UnifiedRuntimeLogView({
         setManualBusy(false)
       }
     }
-  }, [zh])
+  }, [t])
 
   // Switch filter or regain active visibility without clearing existing entries or collapsing card height.
   useEffect(() => {
@@ -448,33 +440,33 @@ function UnifiedRuntimeLogView({
   }, [source])
 
   const sourceLabel = (entrySource: RuntimeLogSource) =>
-    entrySource === 'plugin' ? t('插件', 'Plugin') : entrySource === 'bridge' ? 'Bridge' : 'Connector'
+    entrySource === 'plugin' ? t('logs.tab.plugin') : entrySource === 'bridge' ? 'Bridge' : 'Connector'
 
   const levelButtonLabel = (lvl: RuntimeLogLevel) =>
     lvl === 'debug' ? 'ALL' : lvl === 'error' ? 'ERROR' : `${lvl.toUpperCase()}+`
 
   const copyText = useMemo(() => formatEntriesForCopy(viewState.entries), [viewState.entries])
-  const scopeText = source === 'all' ? t('全部', 'All') : sourceLabel(source)
-  const refreshText = paused ? t('已暂停', 'Paused') : t('每 2 秒刷新', 'Updates every 2 seconds')
+  const scopeText = source === 'all' ? t('logs.tab.all') : sourceLabel(source)
+  const refreshText = paused ? t('logs.paused') : t('logs.updatingInterval')
 
   return (
-    <section className="aaBridgeLogPanel" aria-label={t('运行日志', 'Runtime logs')}>
+    <section className="aaBridgeLogPanel" aria-label={t('logs.runtimeTitle')}>
       <div className="aaBridgeLogToolbar">
         <div className="aaBridgeLogHeading">
-          <h3>{t('运行日志', 'Runtime logs')}</h3>
-          <p>{t('插件、Bridge 与 Connector 统一运行日志 · 点击查看详情', 'Unified Plugin, Bridge, and Connector runtime logs · Click for details')}</p>
+          <h3>{t('logs.runtimeTitle')}</h3>
+          <p>{t('logs.runtimeSubtitle')}</p>
         </div>
         <p className="aaBridgeLogStatus" role="status">
           {viewState.pageMeta
-            ? `${refreshText} · ${t(`更新于 ${formatTime(viewState.pageMeta.updatedAt, zh)}`, `Updated at ${formatTime(viewState.pageMeta.updatedAt, zh)}`)} · ${scopeText} · ${t(`已显示 ${viewState.entries.length} 条`, `Showing ${viewState.entries.length} entries`)}`
+            ? `${refreshText} · ${t('logs.updatedAt', { time: formatTime(viewState.pageMeta.updatedAt, zh) })} · ${scopeText} · ${t('logs.showingEntries', { count: viewState.entries.length })}`
             : viewState.error
-              ? t('尚未读取到日志', 'No logs loaded yet')
-              : t('正在读取运行日志…', 'Loading runtime logs…')}
+              ? t('logs.noneLoaded')
+              : t('logs.loadingRuntime')}
         </p>
       </div>
 
       <div className="aaBridgeLogFilters">
-        <div className="aaBridgeLogLevels" role="group" aria-label={t('日志级别筛选', 'Log level filter')}>
+        <div className="aaBridgeLogLevels" role="group" aria-label={t('logs.levelFilterLabel')}>
           {LEVELS.map(level => (
             <Button
               key={level}
@@ -491,20 +483,19 @@ function UnifiedRuntimeLogView({
           <OpenLogsDirButton
             target={source === 'connector' ? 'connector' : 'bridge'}
             pathHint={viewState.pageMeta?.logsPath ?? undefined}
-            zh={zh}
             onError={setOpenDirError}
           />
           <CopyActionButton
             text={copyText}
             disabled={viewState.entries.length === 0}
-            label={t('复制日志', 'Copy')}
-            copiedLabel={t('已复制', 'Copied')}
+            label={t('logs.copyLogs')}
+            copiedLabel={t('common.copied')}
           />
           <Button size="sm" variant="outline" aria-pressed={paused} onClick={() => setPaused(value => !value)}>
-            {paused ? t('继续刷新', 'Resume updates') : t('暂停刷新', 'Pause updates')}
+            {paused ? t('logs.resume') : t('logs.pause')}
           </Button>
           <Button size="sm" variant="outline" disabled={manualBusy} onClick={() => void runFetch('manual', source, minLevel)}>
-            {t('刷新', 'Refresh')}
+            {t('logs.refresh')}
           </Button>
         </div>
       </div>
@@ -513,30 +504,27 @@ function UnifiedRuntimeLogView({
       {viewState.error && <p className="aaBridgeError" role="alert">{viewState.error}</p>}
 
       <div className="aaBridgeLogBox">
-        <div className="aaBridgeLogViewport" tabIndex={0} aria-label={t('运行日志视图', 'Runtime log viewport')}>
+        <div className="aaBridgeLogViewport" tabIndex={0} aria-label={t('logs.viewportLabel')}>
           {viewState.loadingInitial && viewState.entries.length === 0 ? (
-            <p className="aaBridgeLogEmpty" role="status">{t('正在读取运行日志…', 'Loading runtime logs…')}</p>
+            <p className="aaBridgeLogEmpty" role="status">{t('logs.loadingRuntime')}</p>
           ) : viewState.pageMeta && !viewState.pageMeta.available ? (
             <div className="aaBridgeLogUnavailable" role="status">
-              <p>{t(
-                '暂未检测到 Connector 运行日志。Connector 启动或生成日志文件后，日志会在此统一展示。',
-                'Connector runtime logs are not available yet. Logs will appear here once Connector starts or writes log files.',
-              )}</p>
+              <p>{t('logs.connectorUnavailable')}</p>
               <Button size="sm" variant="outline" onClick={onOpenBootstrap}>
-                {t('查看启动前诊断', 'View pre-startup diagnostics')}
+                {t('logs.viewBootstrap')}
               </Button>
             </div>
           ) : viewState.entries.length === 0 ? (
-            <p className="aaBridgeLogEmpty">{t('暂无运行记录。连接启动或收到请求后，日志会显示在这里。', 'No runtime entries yet. Logs will appear when the connection starts or receives a request.')}</p>
+            <p className="aaBridgeLogEmpty">{t('logs.emptyRuntime')}</p>
           ) : (
-            <ol className="aaBridgeLogEntries" aria-label={t('运行日志记录', 'Runtime log entries')}>
+            <ol className="aaBridgeLogEntries" aria-label={t('logs.entriesLabel')}>
               {[...viewState.entries].reverse().map(entry => {
                 const outcome = entry.outcome ?? (entry.level === 'error' ? 'failure' : 'info')
                 const outcomeLabel = {
-                  success: t('成功', 'Success'),
-                  failure: t('失败', 'Failed'),
-                  pending: t('进行中', 'In progress'),
-                  info: entry.level === 'warn' ? t('提示', 'Notice') : t('记录', 'Info'),
+                  success: t('logs.outcome.success'),
+                  failure: t('logs.outcome.failure'),
+                  pending: t('logs.outcome.pending'),
+                  info: entry.level === 'warn' ? t('logs.outcome.notice') : t('logs.outcome.info'),
                 }[outcome]
                 const srcLabel = sourceLabel(entry.source)
                 const headline = entry.method
@@ -559,7 +547,7 @@ function UnifiedRuntimeLogView({
                       <div className="aaBridgeLogDetail">
                         <div className="aaBridgeLogDetailHead">
                           <p>#{entry.seq} · {srcLabel} · {entry.name} · {entry.level.toUpperCase()}</p>
-                          <CopyActionButton text={formatEntriesForCopy([entry])} label={t('复制', 'Copy')} copiedLabel={t('已复制', 'Copied')} />
+                          <CopyActionButton text={formatEntriesForCopy([entry])} label={t('logs.copy')} copiedLabel={t('common.copied')} />
                         </div>
                         {(detailText || entry.exception) && (
                           <div className="aaBridgeLogDetailBox">
@@ -578,7 +566,7 @@ function UnifiedRuntimeLogView({
         {viewState.pageMeta?.available && viewState.older && (
           <div className="aaBridgeLogLoadOlder">
             <Button size="sm" variant="ghost" disabled={manualBusy} onClick={() => void runFetch('older', source, minLevel)}>
-              {t('加载更早的 200 条', 'Load 200 earlier entries')}
+              {t('logs.loadOlderEntries')}
             </Button>
           </div>
         )}
@@ -587,8 +575,9 @@ function UnifiedRuntimeLogView({
   )
 }
 
-function PreStartupDiagnosticsView({ zh, active }: { zh: boolean; active: boolean }) {
-  const t = useCallback((chinese: string, english: string) => zh ? chinese : english, [zh])
+function PreStartupDiagnosticsView({ active }: { active: boolean }) {
+  const { t } = usePanelI18n()
+  const zh = t('language') === 'zh'
   const [entries, setEntries] = useState<ConnectorLogEntry[]>([])
   const [older, setOlder] = useState(false)
   const [paused, setPaused] = useState(false)
@@ -662,7 +651,7 @@ function PreStartupDiagnosticsView({ zh, active }: { zh: boolean; active: boolea
       setError(null)
     } catch (cause) {
       if (!(cause instanceof Error && cause.name === 'AbortError') && version === generation.current) {
-        setError(zh ? 'Connector 日志读取失败，请重试。' : 'Unable to read Connector logs. Try again.')
+        setError(t('logs.connectorLogsReadError'))
       }
     } finally {
       await diagnosticTask
@@ -671,7 +660,7 @@ function PreStartupDiagnosticsView({ zh, active }: { zh: boolean; active: boolea
         setManualBusy(false)
       }
     }
-  }, [zh])
+  }, [t])
 
   useLayoutEffect(() => {
     const element = viewport.current
@@ -712,33 +701,33 @@ function PreStartupDiagnosticsView({ zh, active }: { zh: boolean; active: boolea
   )
 
   return (
-    <section className="aaBridgeLogPanel" aria-label={t('启动前诊断', 'Pre-startup diagnostics')}>
+    <section className="aaBridgeLogPanel" aria-label={t('logs.bootstrapTitle')}>
       <div className="aaBridgeLogToolbar">
         <div className="aaBridgeLogHeading">
-          <h3>{t('启动前诊断', 'Pre-startup diagnostics')}</h3>
-          <p>{t('当前启动失败与本地进程引导输出 · 独立于统一运行日志', 'Current startup failures and local bootstrap output · Separate from unified runtime logs')}</p>
+          <h3>{t('logs.bootstrapTitle')}</h3>
+          <p>{t('logs.bootstrapSubtitle')}</p>
         </div>
         <p className="aaBridgeLogStatus" role="status">
           {manualBusy
-            ? t('正在读取…', 'Loading…')
-            : `${paused ? t('已暂停刷新', 'Updates paused') : t('每 2 秒刷新', 'Updates every 2 seconds')} · ${t(`已显示 ${entries.length} 行`, `Showing ${entries.length} lines`)}`}
+            ? t('common.loading')
+            : `${paused ? t('logs.pausedUpdates') : t('logs.updatingInterval')} · ${t('logs.showingLines', { count: entries.length })}`}
         </p>
       </div>
 
       <div className="aaBridgeLogFilters aaBridgeLogFiltersEnd">
         <div className="aaBridgeActions">
-          <OpenLogsDirButton target="bootstrap" zh={zh} onError={setOpenDirError} />
+          <OpenLogsDirButton target="bootstrap" onError={setOpenDirError} />
           <CopyActionButton
             text={copyTerminalText}
             disabled={entries.length === 0}
-            label={t('复制输出', 'Copy')}
-            copiedLabel={t('已复制', 'Copied')}
+            label={t('logs.copyOutput')}
+            copiedLabel={t('common.copied')}
           />
           <Button size="sm" variant="outline" aria-pressed={paused} onClick={() => setPaused(value => !value)}>
-            {paused ? t('继续刷新', 'Resume updates') : t('暂停刷新', 'Pause updates')}
+            {paused ? t('logs.resume') : t('logs.pause')}
           </Button>
           <Button size="sm" variant="outline" disabled={manualBusy} onClick={() => void refresh('manual')}>
-            {t('刷新', 'Refresh')}
+            {t('logs.refresh')}
           </Button>
         </div>
       </div>
@@ -747,13 +736,13 @@ function PreStartupDiagnosticsView({ zh, active }: { zh: boolean; active: boolea
 
       {diagnosticError && (
         <p className="aaBridgeError" role="alert">
-          {t('启动失败详情读取失败，请刷新重试。', 'Unable to read startup failure details. Refresh to try again.')}
+          {t('logs.startupFailureReadError')}
         </p>
       )}
 
       {failures.length > 0 && (
-        <div className="aaBridgeStartupSection" aria-label={t('当前启动失败', 'Current startup failures')}>
-          <h4>{t('当前启动失败', 'Current startup failures')}</h4>
+        <div className="aaBridgeStartupSection" aria-label={t('logs.currentFailures')}>
+          <h4>{t('logs.currentFailures')}</h4>
           <div className="aaBridgeLogBox">
             <ul className="aaBridgeStartupFailures">
               {failures.map(failure => (
@@ -761,18 +750,18 @@ function PreStartupDiagnosticsView({ zh, active }: { zh: boolean; active: boolea
                   <details>
                     <summary className="aaBridgeLogSummary">
                       <time dateTime={failure.time}>{formatTime(failure.time, zh)}</time>
-                      <span className="aaBridgeLogSourceBadge">{failure.source === 'plugin' ? t('插件', 'Plugin') : 'Bridge'}</span>
+                      <span className="aaBridgeLogSourceBadge">{failure.source === 'plugin' ? t('logs.tab.plugin') : 'Bridge'}</span>
                       <span className="aaBridgeLogLevelBadge" data-level="error">ERROR</span>
                       <code>{failure.event}</code>
-                      <span className="aaBridgeLogOutcome">{t('失败', 'Failed')}</span>
+                      <span className="aaBridgeLogOutcome">{t('logs.outcome.failure')}</span>
                     </summary>
                     <div className="aaBridgeLogDetail">
                       <div className="aaBridgeLogDetailHead">
                         <p>{translateDiagnostic(failure.message, zh)}</p>
                         <CopyActionButton
                           text={`${failure.time} [${failure.source.toUpperCase()}] [ERROR] ${failure.event}\n${failure.message}\n${failure.details}`}
-                          label={t('复制', 'Copy')}
-                          copiedLabel={t('已复制', 'Copied')}
+                          label={t('logs.copy')}
+                          copiedLabel={t('common.copied')}
                         />
                       </div>
                       <div className="aaBridgeLogDetailBox">
@@ -793,7 +782,7 @@ function PreStartupDiagnosticsView({ zh, active }: { zh: boolean; active: boolea
         ref={viewport}
         className="aaBridgeLogTerminal"
         tabIndex={0}
-        aria-label={t('Connector 终端输出', 'Connector terminal output')}
+        aria-label={t('logs.terminalLabel')}
         onScroll={event => {
           if (event.currentTarget.scrollTop <= 24 && older) {
             void refresh('older')
@@ -802,11 +791,11 @@ function PreStartupDiagnosticsView({ zh, active }: { zh: boolean; active: boolea
       >
         {older && (
           <Button size="sm" variant="ghost" disabled={manualBusy} onClick={() => void refresh('older')}>
-            {t('加载更早的 200 行', 'Load 200 earlier lines')}
+            {t('logs.loadOlderLines')}
           </Button>
         )}
         {!entries.length && !manualBusy && (
-          <p className="aaBridgeLogEmpty">{t('暂无启动前诊断输出。Connector 进程拉起与错误输出会显示在这里。', 'No pre-startup diagnostic output yet. Connector launch and stderr output will appear here.')}</p>
+          <p className="aaBridgeLogEmpty">{t('logs.emptyBootstrap')}</p>
         )}
         {entries.map(entry => (
           <div key={entry.id} className="aaBridgeLogTerminalLine">

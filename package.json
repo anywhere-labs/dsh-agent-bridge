@@ -1,6 +1,6 @@
 {
   "name": "@agents-anywhere/dsh-agent-bridge",
-  "version": "1.0.3",
+  "version": "1.1.0",
   "description": "Agent protocol bridge (ACP & AAP v0.1) for a running DeepSeek Harness: applications, scripts and automation tools use DSH sessions over an embedded local MeshCall Router or stdio",
   "keywords": [
     "dsh",

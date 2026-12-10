@@ -5,6 +5,7 @@
  */
 
 import { AapError, type FormField, type Interaction, type InteractionAction, type Tone } from '@anywhere-labs/aap'
+import { KEEP_PLANNING, localizedText, PLAN_REVIEW_TITLE } from '../host/dsh-codecs.js'
 import type { InteractionOutcome } from '../host/interaction-stream.js'
 import { QUESTION_DECLINED, type ApprovalRequest, type QuestionRequest } from '../host/interactions.js'
 import { record, type QuestionAnswer } from '../host/types.js'
@@ -19,17 +20,6 @@ export interface InteractionMeta {
   slotId?: string | undefined
   turnId?: string | undefined
   createdAt?: string | undefined
-}
-
-const PLAN_REVIEW_TITLE = '批准这个计划并退出计划模式？'
-const KEEP_PLANNING = 'Keep planning'
-
-function localized(text: unknown): string | undefined {
-  const value = record(text)
-  for (const key of ['zh-CN', 'zh', 'en']) {
-    if (typeof value[key] === 'string' && value[key]) return value[key] as string
-  }
-  return undefined
 }
 
 /** Map a DSH `approval/request` into a blocking AAP `permission` Interaction. */
@@ -205,7 +195,7 @@ export function questionToInteraction(req: QuestionRequest, meta: InteractionMet
       const isReview = q.intentKind === 'plan-review'
       const title = isReview
         ? PLAN_REVIEW_TITLE
-        : localized(record(q.intent.display).question) ?? (q.header ? `${q.header}：${q.question}` : q.question)
+        : localizedText(record(q.intent.display).question) ?? (q.header ? `${q.header}：${q.question}` : q.question)
       const summaryParts = [isReview ? q.question : undefined, q.detail].filter((s): s is string => Boolean(s))
       const summary = summaryParts.length > 0 ? summaryParts.join('\n\n') : undefined
       const optionByAction = new Map<string, string>()

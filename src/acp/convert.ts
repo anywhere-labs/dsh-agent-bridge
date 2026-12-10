@@ -4,14 +4,18 @@
  */
 
 import type {
-  ContentBlock as AcpContent, PlanEntry, SessionUpdate, StopReason, ToolCallContent, ToolCallLocation, ToolKind, Usage,
+  ContentBlock as AcpContent, SessionUpdate, StopReason, ToolCallContent, ToolCallLocation, ToolKind, Usage,
 } from '@agentclientprotocol/sdk'
 import type { PromptContentPart } from '@deepseek-ai/dsh-api-session-controller'
 import type { ToolCallView, ToolResultView } from '@deepseek-ai/dsh-tools'
-import { fileURLToPath } from 'node:url'
+import {
+  blockText, expandStreamRecords, formatSearchResultView, KEEP_PLANNING, localizedText, parseArguments,
+  PLAN_REVIEW_TITLE, planEntries,
+} from '../host/dsh-codecs.js'
 import { imageMediaType, record, type Fields, type ImageMediaType, type Json, type QuestionAnswer } from '../host/types.js'
+import { clipText, displayFileUri, isBase64, safeCodeFence, uriLeafName } from '../shared/aap-codecs.js'
 
-export { imageMediaType, record, type Fields, type ImageMediaType, type Json, type QuestionAnswer }
+export { blockText, expandStreamRecords, imageMediaType, parseArguments, planEntries, record, type Fields, type ImageMediaType, type Json, type QuestionAnswer }
 
 /** Largest text a single tool card or chunk carries; the rest is summarized. */
 export const MAX_TEXT = 200_000
@@ -19,8 +23,7 @@ export const MAX_TEXT = 200_000
 const MAX_RAW = 20_000
 
 export function clip(text: string, max = MAX_TEXT): string {
-  if (text.length <= max) return text
-  return `${text.slice(0, max)}\n…（已截断 ${text.length - max} 个字符）`
+  return clipText(text, max, 'zh')
 }
 
 /** A prompt the bridge refuses before anything reaches DSH. */
@@ -28,22 +31,13 @@ export class PromptError extends Error {
   constructor(message: string) { super(message); this.name = 'PromptError' }
 }
 
-const BASE64_CHARS = /^[A-Za-z0-9+/]*={0,2}$/u
-
-function isBase64(data: string): boolean {
-  return data.length > 0 && data.length % 4 === 0 && BASE64_CHARS.test(data)
-}
-
 function leaf(uri: string): string {
-  const path = uri.split(/[?#]/u)[0] ?? uri
-  const name = path.slice(path.lastIndexOf('/') + 1)
-  try { return decodeURIComponent(name) || uri } catch { return name || uri }
+  return uriLeafName(uri, uri)
 }
 
 /** `file://` links read as their local path; anything else keeps its URI. */
 function displayUri(uri: string): string {
-  if (!uri.startsWith('file:')) return uri
-  try { return fileURLToPath(uri) } catch { return uri }
+  return displayFileUri(uri)
 }
 
 function imagePart(data: string, mimeType: string | null | undefined, uri: string | null | undefined): PromptContentPart {
@@ -109,22 +103,7 @@ export function promptParts(blocks: readonly AcpContent[]): PromptInput[] {
   return parts
 }
 
-const PLAN_STATUSES = new Set(['pending', 'in_progress', 'completed'])
-
-/**
- * DSH's todo list (the `todos` projection or a `todo/write` snapshot) → ACP
- * plan entries. DSH items carry no priority; null or a malformed list is no plan.
- */
-export function planEntries(todos: unknown): PlanEntry[] {
-  if (!Array.isArray(todos)) return []
-  const entries: PlanEntry[] = []
-  for (const raw of todos) {
-    const item = record(raw)
-    if (typeof item.content !== 'string' || typeof item.status !== 'string' || !PLAN_STATUSES.has(item.status)) continue
-    entries.push({ content: item.content, priority: 'medium', status: item.status as PlanEntry['status'] })
-  }
-  return entries
-}
+// Note: `planEntries`, `expandStreamRecords`, `parseArguments`, and `blockText` live in `../host/dsh-codecs.js` and are re-exported above.
 
 /** The slash command a prompt starts with, when its first block is text. */
 export function slashCommand(blocks: readonly AcpContent[]): { name: string, line: string } | undefined {
@@ -188,39 +167,7 @@ export function addUsage(total: Usage | undefined, usage: unknown): Usage | unde
   }
 }
 
-/**
- * The records of a step in progress (`activeAttempt.stream` in a follow
- * snapshot) as stream chunks. DSH stores runs of deltas compactly; undefined
- * when a record has a shape this bridge does not know, so the caller can fall
- * back to the committed message instead of showing part of the step.
- */
-export function expandStreamRecords(records: readonly unknown[]): Fields[] | undefined {
-  const chunks: Fields[] = []
-  for (const raw of records) {
-    const item = record(raw)
-    switch (item.type) {
-      case 'text-chunks':
-      case 'reasoning-chunks': {
-        if (typeof item.index !== 'number' || !Array.isArray(item.texts)) return undefined
-        const type = item.type === 'text-chunks' ? 'text-delta' : 'reasoning-delta'
-        for (const text of item.texts) {
-          if (typeof text !== 'string') return undefined
-          chunks.push({ type, index: item.index, text })
-        }
-        break
-      }
-      case 'tool-call-chunks':
-        break
-      case 'chunk':
-        if (record(item.chunk).type === undefined) return undefined
-        chunks.push(record(item.chunk))
-        break
-      default:
-        return undefined
-    }
-  }
-  return chunks
-}
+// Note: `expandStreamRecords` is imported from `../host/dsh-codecs.js` and re-exported at top.
 
 // ── tool cards ────────────────────────────────────────────────────────────
 
@@ -237,11 +184,6 @@ export function toolKind(name: string): ToolKind {
   return 'other'
 }
 
-export function parseArguments(text: unknown): unknown {
-  if (typeof text !== 'string') return text
-  try { return JSON.parse(text) as unknown } catch { return text }
-}
-
 /** DSH model-facing content → ACP content; images need bytes and are passed in resolved. */
 export function textContent(text: string): ToolCallContent {
   return { type: 'content', content: { type: 'text', text: clip(text) } }
@@ -253,17 +195,6 @@ function locations(value: readonly { path: string, line?: number }[] | undefined
 
 function diffs(value: readonly { path: string, oldText: string | null, newText: string }[]): ToolCallContent[] {
   return value.map(diff => ({ type: 'diff', path: diff.path, oldText: diff.oldText, newText: diff.newText }))
-}
-
-export function blockText(blocks: unknown): string {
-  if (!Array.isArray(blocks)) return ''
-  return blocks.map(block => {
-    const value = record(block)
-    if (value.type === 'text' && typeof value.text === 'string') return value.text
-    if (value.type === 'image') return '[图片]'
-    if (value.type === 'file') return `[文件 ${typeof record(value.attachment).name === 'string' ? record(value.attachment).name as string : ''}]`
-    return ''
-  }).filter(Boolean).join('\n')
 }
 
 /** The card a `tool/call` opens, from the tool's own presentation when available. */
@@ -287,17 +218,8 @@ export function toolCallUpdate(callId: string, name: string, args: unknown, view
   }
 }
 
-function searchText(view: Extract<ToolResultView, { card: 'search' }>): string {
-  const lines = view.shape === 'paths'
-    ? view.paths
-    : view.files.flatMap(file => file.matches.map(match => `${file.path}:${match.lineNumber}: ${match.line}`))
-  return `${lines.join('\n')}${view.truncated ? `\n…（共 ${view.total} 项，只列出一部分）` : ''}`
-}
-
 function fence(text: string, language = ''): string {
-  const longest = Math.max(2, ...[...text.matchAll(/`+/gu)].map(match => match[0].length))
-  const ticks = '`'.repeat(longest + 1)
-  return `${ticks}${language}\n${text}\n${ticks}`
+  return safeCodeFence(text, language)
 }
 
 /**
@@ -320,7 +242,7 @@ export function toolResultUpdate(callId: string, failed: boolean, resultContent:
         rawOutput: { output: clip(output, MAX_RAW), ...(view.exitCode !== undefined ? { exitCode: view.exitCode } : {}), ...(view.signal ? { signal: view.signal } : {}) } }
     }
     case 'search':
-      return { ...base, content: [textContent(searchText(view))] }
+      return { ...base, content: [textContent(formatSearchResultView(view))] }
     case 'read': {
       const body = view.lines.map(line => line.text).join('\n')
       return { ...base, content: [textContent(fence(clip(body), view.lang ?? '')), ...images],
@@ -363,16 +285,6 @@ export interface ChoiceQuestion {
   options: { optionId: string, name: string, kind: ChoiceKind, label: string }[]
 }
 
-const PLAN_REVIEW_TITLE = '批准这个计划并退出计划模式？'
-/** DSH's plan review declines with this label; a review that names another keeps it. */
-const KEEP_PLANNING = 'Keep planning'
-
-function localized(text: unknown): string | undefined {
-  const value = record(text)
-  for (const key of ['zh-CN', 'zh', 'en']) if (typeof value[key] === 'string' && value[key]) return value[key] as string
-  return undefined
-}
-
 /**
  * DSH `ask_user_question` questions as permission-request options, which every
  * ACP client shows, for clients without form elicitation. Undefined when any
@@ -392,7 +304,7 @@ export function questionChoices(raw: unknown): ChoiceQuestion[] | undefined {
     const review = intent.kind === 'plan-review', approval = intent.kind === 'approval'
     const header = typeof value.header === 'string' && value.header ? value.header : undefined
     const title = review ? PLAN_REVIEW_TITLE
-      : (approval ? localized(record(intent.display).question) : undefined) ?? (header ? `${header}：${value.question}` : value.question)
+      : (approval ? localizedText(record(intent.display).question) : undefined) ?? (header ? `${header}：${value.question}` : value.question)
     const detail = typeof value.detail === 'string' && value.detail ? value.detail : undefined
     questions.push({
       id: value.id, title, ...(detail ? { detail } : {}),

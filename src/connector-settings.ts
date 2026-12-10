@@ -1,20 +1,11 @@
 /** Machine-local Agents Anywhere Connector preferences (`connector.json`) and shared data directory resolution. */
-import { readFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { createJsonStore } from './json-store.js'
 import { DEFAULT_CONNECTOR_SETTINGS, type ConnectorSettings } from './management-contract.js'
-import { writePrivateJson } from './startup-settings.js'
+import { defaultConnectorDataDir } from './paths.js'
+
+export { defaultConnectorDataDir }
 
 export const DEFAULT_CONNECTOR_SERVER_URL = 'https://v3.agents-anywhere.com/api/control'
-
-export function connectorSettingsPath(home: string): string {
-  return join(home, 'connector.json')
-}
-
-export function defaultConnectorDataDir(): string {
-  const configured = process.env.AA_CONNECTOR_DATA_DIR?.trim()
-  return configured || join(homedir(), '.agents-anywhere', 'connector-v3')
-}
 
 export function normalizeServerUrl(raw: unknown): string {
   if (typeof raw !== 'string') throw new Error('Invalid server URL')
@@ -47,17 +38,13 @@ export function parseConnectorSettings(value: unknown): ConnectorSettings {
   }
 }
 
-export async function readConnectorSettings(home: string): Promise<ConnectorSettings> {
-  try {
-    return parseConnectorSettings(JSON.parse(await readFile(connectorSettingsPath(home), 'utf8')))
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ...DEFAULT_CONNECTOR_SETTINGS }
-    throw new Error('Cannot read connector settings; save Connector preferences in the panel to repair connector.json', { cause: error })
-  }
-}
+const connectorStore = createJsonStore<ConnectorSettings>({
+  filename: 'connector.json',
+  defaults: () => ({ ...DEFAULT_CONNECTOR_SETTINGS }),
+  parse: parseConnectorSettings,
+  repairHint: 'Cannot read connector settings; save Connector preferences in the panel to repair connector.json',
+})
 
-export async function writeConnectorSettings(home: string, value: unknown): Promise<ConnectorSettings> {
-  const parsed = parseConnectorSettings(value)
-  await writePrivateJson(home, 'connector.json', parsed)
-  return parsed
-}
+export const connectorSettingsPath = connectorStore.path
+export const readConnectorSettings = connectorStore.read
+export const writeConnectorSettings = connectorStore.write

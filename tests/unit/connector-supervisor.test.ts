@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { findRouterBinary, LocalRouter, Mesh, mutates, query, Router, service, z } from 'meshcall'
+import { connectConnector } from '../../src/client.js'
 import { generateApiKey } from '../../src/aap/local-router.js'
 import { writeConnectorSettings } from '../../src/connector-settings.js'
 import { BUNDLED_CONNECTOR_META } from '../../src/connector-bundled-meta.js'
@@ -224,6 +225,20 @@ test('ConnectorSupervisor spawns real lib/connector.js, exposes token-free statu
     const refreshed = await supervisor.refresh()
     assert.equal(refreshed.ownership, 'managed')
     assert.equal(refreshed.status?.pid, childPid)
+    assert.ok(Array.isArray(started.agents) && started.agents.some(agent => agent.agentId === 'pi'))
+    assert.ok(started.agents.some(agent => agent.agentId === 'dsh'))
+
+    const rescanned = await supervisor.refreshAgents()
+    assert.ok(Array.isArray(rescanned.agents) && rescanned.agents.some(agent => agent.agentId === 'pi'))
+
+    const clientConn = await connectConnector({ dataDir })
+    try {
+      const agents = await clientConn.listAgents()
+      assert.ok(agents.some(agent => agent.agentId === 'pi'))
+      assert.ok(clientConn.instanceId.length > 0)
+    } finally {
+      await clientConn.close()
+    }
 
     await supervisor.close()
     assert.equal(processAlive(childPid), false)

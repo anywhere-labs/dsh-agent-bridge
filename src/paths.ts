@@ -1,6 +1,6 @@
 /** Per-user locations shared by the DSH plugin and its RPC clients. Node built-ins only. */
 
-import { userInfo } from 'node:os'
+import { homedir, userInfo } from 'node:os'
 import { join } from 'node:path'
 
 export { RPC_SERVICE } from './contract.js'
@@ -11,6 +11,11 @@ export { RPC_SERVICE } from './contract.js'
  */
 export function defaultHome(): string {
   return join(userInfo().homedir, '.agents-anywhere', 'dsh-agent-bridge')
+}
+
+export function defaultConnectorDataDir(): string {
+  const configured = process.env.AA_CONNECTOR_DATA_DIR?.trim()
+  return configured || join(homedir(), '.agents-anywhere', 'connector-v3')
 }
 
 export function endpointsDirectory(home: string): string {

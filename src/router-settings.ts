@@ -1,8 +1,6 @@
 /** Machine-local Router port preference (`router.json`), independent of auto-start settings. */
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { createJsonStore } from './json-store.js'
 import { DEFAULT_ROUTER_SETTINGS, type RouterSettings } from './management-contract.js'
-import { writePrivateJson } from './startup-settings.js'
 
 export function validRouterPort(value: unknown): value is number {
   return typeof value === 'number'
@@ -19,15 +17,15 @@ export function parseRouterSettings(value: unknown): RouterSettings {
   return { port }
 }
 
-export async function readRouterSettings(home: string): Promise<RouterSettings> {
-  try {
-    return parseRouterSettings(JSON.parse(await readFile(join(home, 'router.json'), 'utf8')))
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ...DEFAULT_ROUTER_SETTINGS }
-    throw new Error('Cannot read router settings; save Listen port in the panel to repair router.json', { cause: error })
-  }
-}
+const routerStore = createJsonStore<RouterSettings>({
+  filename: 'router.json',
+  defaults: () => ({ ...DEFAULT_ROUTER_SETTINGS }),
+  parse: parseRouterSettings,
+  repairHint: 'Cannot read router settings; save Listen port in the panel to repair router.json',
+})
+
+export const readRouterSettings = routerStore.read
 
 export async function writeRouterSettings(home: string, value: unknown): Promise<void> {
-  await writePrivateJson(home, 'router.json', parseRouterSettings(value))
+  await routerStore.write(home, value)
 }
