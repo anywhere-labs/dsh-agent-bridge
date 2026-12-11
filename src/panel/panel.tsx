@@ -28,7 +28,7 @@ import { callManagement, ManagementError, managementErrorText, readManagementWhe
 import { OrchesTab } from './orches-tab.js'
 import { cua, detail, field } from './official-styles.js'
 import type { BridgePlacement, PlacementSettings } from './placement.js'
-import { applyCliWebDraft, parsePortInput, validateCliWebHost } from '../cli-web-options.js'
+import { applyCliWebDraft, parsePortInput, validateCliWebCommand, validateCliWebHost } from '../cli-web-options.js'
 import {
   CONNECTIONS_PATH, type ApplicationDetectionSummary, type CliWebStartupOptions, type ConnectionState,
   type ManagementState, type StartupSettings,
@@ -687,12 +687,13 @@ function PanelContent({ frame, placement }: {
                                     <CliAppWebForm
                                       key={app.id}
                                       appId={app.id}
+                                      profile={app.profile}
                                       saved={state.settings.cliWeb?.[app.id]}
                                       saving={busy.has('saveCliWeb')}
                                       saveError={cliWebSaveError}
                                       t={t}
-                                      onSave={(hostText, portText) => {
-                                        void act('saveCliWeb', applyCliWebDraft(state.settings, app.id, hostText, portText))
+                                      onSave={(hostText, portText, commandText) => {
+                                        void act('saveCliWeb', applyCliWebDraft(state.settings, app.id, hostText, portText, commandText))
                                       }}
                                     />
                                   )}
@@ -938,39 +939,63 @@ function PlacementSection({ placement }: { placement: BridgePlacement }) {
   )
 }
 
-function CliAppWebForm({ appId, saved, saving, saveError, t, onSave }: {
+function CliAppWebForm({ appId, profile, saved, saving, saveError, t, onSave }: {
   appId: string
+  profile: string
   saved: CliWebStartupOptions | undefined
   saving: boolean
   saveError: string
   t: PanelTranslate
-  onSave: (hostText: string, portText: string) => void
+  onSave: (hostText: string, portText: string, commandText: string) => void
 }) {
+  const [commandText, setCommandText] = useState(saved?.command ?? '')
   const [portText, setPortText] = useState(saved?.port !== undefined ? String(saved.port) : '')
   const [hostText, setHostText] = useState(saved?.host ?? '')
   const savedKey = JSON.stringify(saved ?? null)
 
   useEffect(() => {
+    setCommandText(saved?.command ?? '')
     setPortText(saved?.port !== undefined ? String(saved.port) : '')
     setHostText(saved?.host ?? '')
   }, [savedKey])
 
+  const parsedCommand = validateCliWebCommand(commandText)
   const parsedPort = parsePortInput(portText)
   const parsedHost = validateCliWebHost(hostText)
-  const dirty = !parsedPort.valid
+  const hasCustomCommand = parsedCommand.valid && parsedCommand.command !== ''
+  const dirty = !parsedCommand.valid
+    || parsedCommand.command !== (saved?.command ?? '')
+    || !parsedPort.valid
     || parsedPort.port !== saved?.port
     || !parsedHost.valid
     || parsedHost.host !== (saved?.host ?? '')
-  const invalid = saving || !parsedPort.valid || !parsedHost.valid
+  const invalid = saving || !parsedCommand.valid || !parsedPort.valid || !parsedHost.valid
 
   return (
     <div className="aaBridgeAppDetailForm">
       <SettingsForm
         state={{ available: true, writable: true, dirty, invalid, saving, failed: saveError !== '' }}
         labels={{ unavailable: '', readOnly: '', saveFailed: saveError, save: t('common.save'), saving: t('common.saving') }}
-        onSave={() => { onSave(hostText, portText) }}
+        onSave={() => { onSave(hostText, portText, commandText) }}
         onDiscard={() => {}}
       >
+        <SettingsValueField
+          id={`agent-bridge-cli-web-command-${appId}`}
+          label={t('autostart.cliWebCommandLabel')}
+          placeholder={`dsh --profile ${profile} --no-open`}
+          hint={t('autostart.cliWebCommandHint')}
+          text={commandText}
+          invalid={!parsedCommand.valid}
+          invalidLabel={!parsedCommand.valid && parsedCommand.reason === 'too-long'
+            ? t('autostart.cliWebCommandTooLong')
+            : t('autostart.cliWebCommandMultiline')}
+          overridden={false}
+          overriddenLabel=""
+          resetLabel=""
+          onReset={() => {}}
+          disabled={saving}
+          onEdit={setCommandText}
+        />
         <SettingsValueField
           id={`agent-bridge-cli-web-port-${appId}`}
           label={t('autostart.cliWebPortLabel')}
@@ -980,8 +1005,8 @@ function CliAppWebForm({ appId, saved, saving, saveError, t, onSave }: {
           text={portText}
           invalid={!parsedPort.valid}
           invalidLabel={t('autostart.cliWebPortInvalid')}
-          overridden={false}
-          overriddenLabel=""
+          overridden={hasCustomCommand}
+          overriddenLabel={t('autostart.cliWebOverriddenByCommand')}
           resetLabel=""
           onReset={() => {}}
           disabled={saving}
@@ -997,8 +1022,8 @@ function CliAppWebForm({ appId, saved, saving, saveError, t, onSave }: {
           invalidLabel={!parsedHost.valid && parsedHost.reason === 'wildcard'
             ? t('autostart.cliWebHostWildcard')
             : t('autostart.cliWebHostInvalid')}
-          overridden={false}
-          overriddenLabel=""
+          overridden={hasCustomCommand}
+          overriddenLabel={t('autostart.cliWebOverriddenByCommand')}
           resetLabel=""
           onReset={() => {}}
           disabled={saving}

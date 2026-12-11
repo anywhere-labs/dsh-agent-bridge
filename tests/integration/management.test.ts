@@ -506,7 +506,7 @@ test('management persists valid cliWeb settings, prunes non-CLI entries, and rej
         profile: '',
         defaultApp: cliApp.id,
         cliWeb: {
-          [cliApp.id]: { host: '10.0.0.7', port: 8080 },
+          [cliApp.id]: { host: '10.0.0.7', port: 8080, command: '  dsh --profile work --no-open  ' },
           [desktopApp.id]: { host: '127.0.0.1', port: 8081 },
           [unknownId]: { port: 8082 },
         },
@@ -514,15 +514,18 @@ test('management persists valid cliWeb settings, prunes non-CLI entries, and rej
     })
     assert.equal(validRes.status, 200)
     const savedState = await validRes.json() as ManagementState
-    assert.deepEqual(savedState.settings.cliWeb, { [cliApp.id]: { host: '10.0.0.7', port: 8080 } })
+    assert.deepEqual(savedState.settings.cliWeb, {
+      [cliApp.id]: { host: '10.0.0.7', port: 8080, command: 'dsh --profile work --no-open' },
+    })
     assert.deepEqual(JSON.parse(await readFile(join(host.acpHome, 'startup.json'), 'utf8')).cliWeb, {
-      [cliApp.id]: { host: '10.0.0.7', port: 8080 },
+      [cliApp.id]: { host: '10.0.0.7', port: 8080, command: 'dsh --profile work --no-open' },
     })
 
     for (const badCliWeb of [
       { [cliApp.id]: { host: '0.0.0.0', port: 8080 } },
       { [cliApp.id]: { host: 'localhost', port: 8080 } },
       { [cliApp.id]: { port: 80 } },
+      { [cliApp.id]: { command: 'echo a\necho b' } },
     ]) {
       const badRes = await request({
         action: 'save',

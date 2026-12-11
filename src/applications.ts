@@ -18,7 +18,7 @@ import {
 import { appBundle, desktopLaunch, envBridgePort, type DesktopLaunch } from './autostart.js'
 import { isChromiumHelperArgs, isCrashpadArgs, parseTasklistCsv, queryWindowsProcesses, windowsProcessRows, type ProcessRow, type RunPowerShell, type RunTasklist } from './windows-process.js'
 import { bundledCli, checkProfile, exists } from './cli-launch.js'
-import { isValidPort, validateCliWebHost } from './cli-web-options.js'
+import { isValidPort, validateCliWebCommand, validateCliWebHost } from './cli-web-options.js'
 import { writePrivateJson } from './json-store.js'
 import type { LauncherTarget } from './launcher.js'
 import type { EndpointRecord } from './endpoint.js'
@@ -427,6 +427,22 @@ export function selectApplication(apps: Application[], selector?: string, prefer
   if (matches.length !== 1) throw new Error(`Application ${selector}: ${matches.length ? 'multiple installations; use the application ID shown in the panel' : 'not registered; open it and enable ACP first'}`)
   return matches[0]
 }
+function buildCliPathEnv(app: Application, platform: NodeJS.Platform, env: NodeJS.ProcessEnv): Record<string, string> {
+  const path = platform === 'win32' ? win32 : posix
+  const pathEnv: Record<string, string> = {}
+  if (!app.launcher.electron && path.isAbsolute(app.launcher.runtime)) {
+    const runtimeDir = path.dirname(app.launcher.runtime)
+    const pathKey = Object.keys(env).find(key => key.toLowerCase() === 'path') ?? 'PATH'
+    const currentPath = env[pathKey] ?? ''
+    const sep = platform === 'win32' ? ';' : ':'
+    const entries = currentPath.split(sep).filter(Boolean)
+    const hasDir = entries.some(entry => platform === 'win32'
+      ? entry.toLowerCase() === runtimeDir.toLowerCase()
+      : entry === runtimeDir)
+    if (!hasDir) pathEnv[pathKey] = currentPath ? `${runtimeDir}${sep}${currentPath}` : runtimeDir
+  }
+  return pathEnv
+}
 export function applicationLaunch(
   app: Application,
   platform = process.platform,
@@ -436,22 +452,28 @@ export function applicationLaunch(
   if (app.kind === 'cli') {
     if (!app.cliEntry || !/^[\w-]{1,80}$/u.test(app.profile) || app.profile.toLowerCase() === 'desktop') return undefined
     const bridgePort = envBridgePort(env)
+    const pathEnv = buildCliPathEnv(app, platform, env)
+    const checkedCommand = cliWeb?.command ? validateCliWebCommand(cliWeb.command) : undefined
+    if (checkedCommand?.valid && checkedCommand.command) {
+      return {
+        name: `${app.name} (${app.profile})`,
+        command: checkedCommand.command,
+        args: [],
+        shell: true,
+        waitForExit: false,
+        windowsHide: true,
+        killOnFailure: true,
+        cwd: app.profileDirectory,
+        environment: {
+          DSH_HOME: app.dshHome,
+          ...pathEnv,
+          ...(bridgePort !== undefined ? { DSH_AGENT_BRIDGE_PORT: String(bridgePort) } : {}),
+        },
+      }
+    }
     const checkedHost = cliWeb?.host ? validateCliWebHost(cliWeb.host) : undefined
     const host = checkedHost?.valid && checkedHost.host ? checkedHost.host : undefined
     const port = typeof cliWeb?.port === 'number' && isValidPort(cliWeb.port) ? cliWeb.port : undefined
-    const path = platform === 'win32' ? win32 : posix
-    const pathEnv: Record<string, string> = {}
-    if (!app.launcher.electron && path.isAbsolute(app.launcher.runtime)) {
-      const runtimeDir = path.dirname(app.launcher.runtime)
-      const pathKey = Object.keys(env).find(key => key.toLowerCase() === 'path') ?? 'PATH'
-      const currentPath = env[pathKey] ?? ''
-      const sep = platform === 'win32' ? ';' : ':'
-      const entries = currentPath.split(sep).filter(Boolean)
-      const hasDir = entries.some(entry => platform === 'win32'
-        ? entry.toLowerCase() === runtimeDir.toLowerCase()
-        : entry === runtimeDir)
-      if (!hasDir) pathEnv[pathKey] = currentPath ? `${runtimeDir}${sep}${currentPath}` : runtimeDir
-    }
     return {
       name: `${app.name} (${app.profile})`,
       command: app.launcher.runtime,

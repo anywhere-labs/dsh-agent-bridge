@@ -260,6 +260,7 @@ export interface ConnectorManagementState {
 export interface CliWebStartupOptions {
   host?: string
   port?: number
+  command?: string
 }
 export interface StartupSettings {
   enabled: boolean

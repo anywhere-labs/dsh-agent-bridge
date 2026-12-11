@@ -58,6 +58,8 @@ export interface DesktopLaunch {
   readonly inspectorHiddenStart?: boolean
   /** Headless child process owned by this launcher: terminate its process tree if startup times out or is aborted. */
   readonly killOnFailure?: boolean
+  /** Execute `command` through the platform shell (for user-supplied launch commands). */
+  readonly shell?: boolean
 }
 
 /** The `.app` bundle whose main executable is `executable` (`…/Name.app/Contents/MacOS/Name`). */
@@ -593,6 +595,7 @@ function startDirectly(launch: DesktopLaunch, options: StartOptions): Promise<Ch
     try {
       child = spawn(launch.command, launch.args, {
         detached: !launch.waitForExit, stdio: 'ignore', windowsHide: launch.windowsHide ?? false,
+        ...(launch.shell ? { shell: true } : {}),
         env: { ...launchEnvironment(options.env ?? process.env), ...launch.environment },
         ...(launch.cwd ? { cwd: launch.cwd } : {}),
       })
