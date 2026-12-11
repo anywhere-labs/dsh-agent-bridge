@@ -19,7 +19,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type { LogContext, LogLevel, RpcLogger } from 'meshcall'
 import { AapAcpConnection, createStdioAcpStream } from './aap-acp/index.js'
 import { applicationId, applications, applicationLaunch, applicationSupportsBackground, runningApplications, selectApplication, type Application } from './applications.js'
-import { desktopLaunch, isEndpointReachable, startDesktop, waitForDsh, waitWhileRunning, type DesktopLaunch, type StartedDesktop } from './autostart.js'
+import { desktopLaunch, isEndpointReachable, probeListenPort, startDesktop, waitForDsh, waitWhileRunning, type DesktopLaunch, type StartedDesktop } from './autostart.js'
 import {
   connectConnector, connectDsh, ConnectorConnectionError, DshBridgeError, ensureAgentReady, listInstances,
   type AcpMessage, type ConnectorLocalConnection, type DshConnection,
@@ -58,8 +58,8 @@ const USAGE = `用法：dsh-agent-bridge [选项]
 
 通过 stdio 将 ACP 或 AAP v0.1 应用、脚本和自动化工具连接到 DeepSeek Harness，
 或通过内置 Agents Anywhere Connector 连接本机其他 Agent（如 pi、claude、codex）。
-DSH 需要已启用插件 ${PLUGIN}。DSH Desktop 没有运行时，
-根据面板的默认应用设置启动，等插件就绪后再连接。官方应用在 Windows 与 macOS 上
+DSH 需要已启用插件 ${PLUGIN}。DSH 未运行时，
+根据面板的默认启动配置自动启动（桌面端或 CLI Web UI）；官方应用在 Windows 与 macOS 上
 默认隐藏窗口启动。
 
 选项：
@@ -68,7 +68,7 @@ DSH 需要已启用插件 ${PLUGIN}。DSH Desktop 没有运行时，
   --list-agents              列出 Connector 发现的本机 Agent
   --connector-data-dir <目录> 指定 Connector 数据目录（默认 ~/.agents-anywhere/connector-v3）
   --no-enable                连接 --agent 时不自动启用已禁用的 Agent
-  --app <应用>               固定应用：next、beta、official 或面板中的应用 ID
+  --app <应用>               固定应用：next、beta、official、cli 或面板中的应用 ID
   --instance <id>        连接指定的 DSH 实例（实例 ID 或其前缀）
   --list                 列出可以连接的 DSH 实例
   --check                只检查连接，打印实例信息后退出
@@ -239,9 +239,17 @@ async function connect(options: Options, signal?: AbortSignal): Promise<DshConne
     // A legacy CLI setting without an application/data-directory binding must not inherit the last writer's home.
     if (settings.mode === 'cli' && !scoped) throw new Error('Please select and save the startup application in the Bridge panel again')
     if (!target && settings.defaultApp) throw new Error('默认应用已不可用，请打开另一个 DSH 并在插件面板选择默认应用。')
+    let cliWeb = target?.kind === 'cli' ? settings.cliWeb?.[target.id] : undefined
+    if (cliWeb?.port && cliWeb.port > 0) {
+      const probe = await probeListenPort(cliWeb.port, cliWeb.host || '127.0.0.1')
+      if (probe === 'busy') {
+        process.stderr.write(`dsh-agent-bridge: 配置的 Web 端口 ${cliWeb.port} 已被占用，已自动改用随机端口。\n`)
+        cliWeb = { ...cliWeb, port: 0 }
+      }
+    }
     const launch = target ? scoped?.mode === 'cli'
       ? await cliLaunch(target.launcher.runtime, process.platform, scoped.dshHome, scoped.profile)
-      : applicationLaunch(target)
+      : applicationLaunch(target, process.platform, process.env, cliWeb)
       : desktopLaunch(process.execPath, process.platform, Boolean(process.versions.electron))
     if (!launch) throw new Error('没有找到正在运行的 DSH。请打开 DSH 并启用 Agent Bridge 插件。')
     strict = Boolean(target)
@@ -296,7 +304,7 @@ async function startAndConnect(options: Options, launch: DesktopLaunch, apps: Ap
     await record(true, `${launch.name}: Bridge connected`)
     return connection
   } catch (error) {
-    if (launch.environment?.ELECTRON_RUN_AS_NODE === '1' && started.child) await terminateProcessTree(started.child)
+    if ((launch.killOnFailure || launch.environment?.ELECTRON_RUN_AS_NODE === '1') && started.child) await terminateProcessTree(started.child)
     if (signal?.aborted) throw error
     if (error instanceof Error && /提前退出/u.test(error.message)) throw error
     await record(false, `${launch.name}: Bridge did not become ready within ${options.startTimeout}s`)

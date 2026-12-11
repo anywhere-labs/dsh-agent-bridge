@@ -10,7 +10,7 @@ export function applicationInstallPath(runtime: string): string {
 
 export function applicationDisplay(app: Application, all: readonly Application[]): { title: string; disambiguator?: string } {
   const sameName = all.filter(other => other.name === app.name)
-  const profile = sameName.length > 1 ? ` · ${app.profile}` : ''
+  const profile = (sameName.length > 1 || app.kind === 'cli') && app.profile ? ` · ${app.profile}` : ''
   const sameNameAndProfile = sameName.filter(other => other.id !== app.id && other.profile === app.profile)
   const directory = sameNameAndProfile.length > 0 ? ` · ${app.dshHome}` : ''
   const title = `${app.name}${profile}${directory}`
@@ -30,6 +30,15 @@ export function applicationDisplay(app: Application, all: readonly Application[]
 
 export function applicationTooltip(app: Application, languageOrT: string | PanelTranslate): string {
   const t = resolvePanelTranslator(languageOrT)
+  if (app.cliEntry) {
+    return t('app.tooltipWithCli', {
+      id: app.id,
+      runtime: app.launcher.runtime,
+      cliEntry: app.cliEntry,
+      dshHome: app.dshHome,
+      profileDirectory: app.profileDirectory,
+    })
+  }
   return t('app.tooltip', {
     id: app.id,
     runtime: app.launcher.runtime,

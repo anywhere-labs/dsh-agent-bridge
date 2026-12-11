@@ -4,7 +4,7 @@ import type { SessionSummary } from '@deepseek-ai/dsh-api-session-controller'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import { readFile } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { AcpBridge } from './bridge.js'
 import { readConnectorSettings } from './connector-settings.js'
@@ -196,7 +196,7 @@ export async function managementState(
     ...(bridge.currentApplicationId ? { currentApp: bridge.currentApplicationId } : {}),
     ...(applicationDetection ? { applicationDetection } : {}),
     live, ready: live.ready, connections: live.connections, sessions: live.sessions, bridgeVersion: info.bridgeVersion,
-    ...(info.runtimeVersion ? { runtimeVersion: info.runtimeVersion } : {}), profile: basename(process.cwd()), host: desktop?.name ?? 'DSH CLI', platform: process.platform, launcher,
+    ...(info.runtimeVersion ? { runtimeVersion: info.runtimeVersion } : {}), profile: bridge.profileName, host: desktop?.name ?? 'DSH CLI', platform: process.platform, launcher,
     settings, routerSettings, ...(bridge.routerPortOverridden ? { routerPortOverridden: true } : {}), desktopAvailable: Boolean(desktop),
     cliAvailable: Boolean(process.versions.electron && cli && await exists(cli)), profiles: await listProfiles(resolveDshHome()), checks,
     ...(lastStart ? { lastStart } : {}),
@@ -549,7 +549,7 @@ export function installManagement(
                   if (settings.enabled) throw new Error('Selected application is no longer available; refresh the panel')
                   delete settings.defaultApp
                 }
-                if (settings.enabled && settings.mode === 'desktop' && !settings.defaultApp && !state.desktopAvailable) throw new Error('No Desktop executable is available')
+                if (settings.enabled && settings.mode === 'desktop' && !settings.defaultApp && !state.defaultApp && !state.desktopAvailable) throw new Error('No Desktop executable is available')
                 if (settings.mode === 'cli') {
                   const app = state.applications?.find(app => app.id === (settings.defaultApp ?? state.defaultApp))
                   if (!app) throw new Error('Select the application for the saved CLI settings')
@@ -567,6 +567,13 @@ export function installManagement(
                       if (!check.valid) throw new Error(check.reason)
                     }
                   }
+                }
+                if (settings.cliWeb) {
+                  for (const id of Object.keys(settings.cliWeb)) {
+                    const app = state.applications?.find(entry => entry.id === id)
+                    if (!app || app.kind !== 'cli') delete settings.cliWeb[id]
+                  }
+                  if (Object.keys(settings.cliWeb).length === 0) delete settings.cliWeb
                 }
                 await writeStartup(home, settings)
               } else throw new Error('Unknown management action')

@@ -95,6 +95,30 @@ test('applicationDisplay progressively disambiguates name, profile, dshHome, and
     title: 'Electron · 1 · /Users/xipian/.dsh-beta',
     disambiguator: '/Users/xipian/.dsh-beta/profiles/1 (cccccccc)',
   })
+
+  const cliWeb = makeApp({
+    id: 'f'.repeat(24),
+    kind: 'cli',
+    name: 'DSH CLI',
+    profile: 'web',
+    dshHome: '/Users/xipian/.dsh',
+    profileDirectory: '/Users/xipian/.dsh/profiles/web',
+    cliEntry: '/usr/local/lib/node_modules/@deepseek-ai/dsh/lib/bin.js',
+  })
+  assert.deepEqual(applicationDisplay(cliWeb, [cliWeb]), { title: 'DSH CLI · web' })
+
+  const cliWorkHomeB = makeApp({
+    id: '0'.repeat(24),
+    kind: 'cli',
+    name: 'DSH CLI',
+    profile: 'web',
+    dshHome: '/Users/xipian/.dsh-work',
+    profileDirectory: '/Users/xipian/.dsh-work/profiles/web',
+    cliEntry: '/usr/local/lib/node_modules/@deepseek-ai/dsh/lib/bin.js',
+  })
+  assert.deepEqual(applicationDisplay(cliWeb, [cliWeb, cliWorkHomeB]), {
+    title: 'DSH CLI · web · /Users/xipian/.dsh',
+  })
 })
 
 test('applicationTooltip, formatApplicationIssue, and formatDetectionSummary localize in zh and en', () => {
@@ -104,6 +128,14 @@ test('applicationTooltip, formatApplicationIssue, and formatDetectionSummary loc
   assert.match(zhTip, /程序：\/Applications\/Beta1\.app\/Contents\/MacOS\/Electron/u)
   assert.match(zhTip, /数据目录：\/Users\/xipian\/\.dsh-beta/u)
   assert.match(zhTip, /Profile 目录：\/Users\/xipian\/\.dsh-beta\/profiles\/1/u)
+
+  const cliApp = makeApp({
+    id: 'a'.repeat(24),
+    kind: 'cli',
+    cliEntry: '/opt/dsh/lib/bin.js',
+  })
+  assert.match(applicationTooltip(cliApp, 'zh-CN'), /CLI 入口：\/opt\/dsh\/lib\/bin\.js/u)
+  assert.match(applicationTooltip(cliApp, 'en-US'), /CLI entry: \/opt\/dsh\/lib\/bin\.js/u)
 
   const enTip = applicationTooltip(app, 'en-US')
   assert.match(enTip, /ID: eeeeeeeeeeeeeeeeeeeeeeee/u)

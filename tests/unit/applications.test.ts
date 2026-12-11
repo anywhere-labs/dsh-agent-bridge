@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { copyFile, mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
+import { realpath } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { applicationId, applications, registerApplication, unregisterApplication, removeApplication, detectApplications, defaultApplication, selectApplication, orderedInstances, applicationLaunch, parseTasklistCsv, hasOtherWindowsProcess, runningApplications, supportsBackgroundVersion, applicationSupportsBackground, parseApplication, isBareElectronApplication, identifyApplication, readAsarPackageJson, readPackagedMetadata, type Application } from '../../src/applications.js'
+import { applicationId, applications, applicationsInProcesses, registerApplication, unregisterApplication, removeApplication, detectApplications, defaultApplication, selectApplication, orderedInstances, applicationLaunch, parseTasklistCsv, hasOtherWindowsProcess, runningApplications, supportsBackgroundVersion, applicationSupportsBackground, parseApplication, isBareElectronApplication, identifyApplication, readAsarPackageJson, readPackagedMetadata, extractDshCliProfile, type Application } from '../../src/applications.js'
 import { DEFAULT_STARTUP } from '../../src/management-contract.js'
 import { readStartup, writeStartup } from '../../src/startup-settings.js'
 import type { EndpointRecord } from '../../src/endpoint.js'
@@ -704,4 +705,327 @@ test('bare dev electron binaries without packaged metadata are rejected from reg
   // Packaged app with metadata is accepted even if exe name were electron.exe.
   assert.equal(isBareElectronApplication({ ...bareApp, bundleId: 'dsh-desktop-next', version: '2.0.24-next' }), false)
   assert.ok(parseApplication({ ...bareApp, bundleId: 'dsh-desktop-next', version: '2.0.24-next' }))
+})
+
+test('CLI Web UI identification resolves bin entry, requires web bundle, and ignores non-web or bare runners', async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'acp-cli-identify-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+
+  const nodeBin = join(root, 'node')
+  const bridgeScript = join(root, 'stdio.js')
+  const dshHome = join(root, 'dsh-home')
+  const cliPkgDir = join(root, 'cli-pkg')
+  const cliAnchor = join(cliPkgDir, 'package.json')
+  const cliEntry = join(cliPkgDir, 'lib', 'bin.js')
+  const webProfileDir = join(dshHome, 'profiles', 'web')
+  const headlessProfileDir = join(dshHome, 'profiles', 'headless')
+  const desktopProfileDir = join(dshHome, 'profiles', 'desktop')
+  const outsideProfileDir = join(root, 'outside-web')
+
+  for (const dir of [join(cliEntry, '..'), webProfileDir, headlessProfileDir, desktopProfileDir, outsideProfileDir]) {
+    await mkdir(dir, { recursive: true })
+  }
+  await writeFile(nodeBin, '')
+  await writeFile(bridgeScript, '')
+  await writeFile(cliEntry, '')
+  await writeFile(cliAnchor, JSON.stringify({
+    name: '@deepseek-ai/dsh',
+    version: '0.2.3-alpha.4',
+    bin: { dsh: 'lib/bin.js' },
+  }))
+  await writeFile(join(webProfileDir, 'package.json'), JSON.stringify({
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] } },
+  }))
+  await writeFile(join(headlessProfileDir, 'package.json'), JSON.stringify({
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-headless'] } },
+  }))
+  await writeFile(join(outsideProfileDir, 'package.json'), JSON.stringify({
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] } },
+  }))
+
+  const launcher = { runtime: nodeBin, electron: false, script: bridgeScript, dshHome }
+
+  // 1. Pure Node CLI with installAnchor and startedBundles.
+  const viaAnchor = await identifyApplication(launcher, root, '1.0.3', {
+    name: 'web',
+    dir: webProfileDir,
+    home: dshHome,
+    installAnchor: cliAnchor,
+    startedBundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'],
+  })
+  assert.ok(viaAnchor)
+  assert.equal(viaAnchor.kind, 'cli')
+  assert.equal(viaAnchor.name, 'DSH CLI')
+  assert.equal(viaAnchor.version, '0.2.3-alpha.4')
+  assert.equal(viaAnchor.bundleId, '@deepseek-ai/dsh')
+  assert.equal(viaAnchor.profile, 'web')
+  assert.equal(viaAnchor.profileDirectory, webProfileDir)
+  assert.equal(viaAnchor.background, true)
+  assert.equal(viaAnchor.cliEntry, cliEntry)
+
+  // 2. Fallback via entryScript ancestor scan when installAnchor is omitted.
+  const viaEntry = await identifyApplication(launcher, webProfileDir, '1.0.3', {
+    name: 'web',
+    dir: webProfileDir,
+    entryScript: cliEntry,
+  })
+  assert.equal(viaEntry?.kind, 'cli')
+  assert.equal(viaEntry?.cliEntry, cliEntry)
+
+  // 3. Desktop bundled CLI shim (electron: true + entryScript === bundledCli).
+  const desktopRuntime = join(root, 'DSH.app', 'Contents', 'MacOS', 'DSH')
+  const bundledCliEntry = join(root, 'DSH.app', 'Contents', 'Resources', 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js')
+  await mkdir(join(desktopRuntime, '..'), { recursive: true })
+  await mkdir(join(bundledCliEntry, '..'), { recursive: true })
+  await writeFile(desktopRuntime, '')
+  await writeFile(bundledCliEntry, '')
+  const viaBundled = await identifyApplication(
+    { runtime: desktopRuntime, electron: true, script: bridgeScript, dshHome },
+    webProfileDir,
+    '1.0.3',
+    {
+      name: 'web',
+      dir: webProfileDir,
+      home: dshHome,
+      installAnchor: cliAnchor,
+      entryScript: bundledCliEntry,
+      platform: 'darwin',
+    },
+  )
+  assert.equal(viaBundled?.kind, 'cli')
+  assert.equal(viaBundled?.cliEntry, bundledCliEntry)
+  assert.equal(viaBundled?.launcher.electron, true)
+
+  // 4. Reject non-web profiles, reserved desktop profile, outside directories, and bare test runners.
+  assert.equal(await identifyApplication(launcher, headlessProfileDir, '1.0.3', {
+    name: 'headless',
+    dir: headlessProfileDir,
+    installAnchor: cliAnchor,
+    startedBundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-headless'],
+  }), undefined)
+  assert.equal(await identifyApplication(launcher, desktopProfileDir, '1.0.3', {
+    name: 'desktop',
+    dir: desktopProfileDir,
+    installAnchor: cliAnchor,
+    hasWebApp: true,
+  }), undefined)
+  assert.equal(await identifyApplication(launcher, outsideProfileDir, '1.0.3', {
+    name: 'outside-web',
+    dir: outsideProfileDir,
+    installAnchor: cliAnchor,
+    hasWebApp: true,
+  }), undefined)
+  const bareRunner = join(root, 'test-runner.js')
+  await writeFile(bareRunner, '')
+  assert.equal(await identifyApplication(launcher, webProfileDir, '1.0.3', {
+    name: 'web',
+    dir: webProfileDir,
+    entryScript: bareRunner,
+    hasWebApp: true,
+  }), undefined)
+})
+
+test('CLI registrations persist, validate, prune, check siblings, and build headless launch specs', async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'acp-cli-store-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+
+  const nodeBin = join(root, 'nvm', 'bin', 'node')
+  const cliEntry = join(root, 'cli', 'lib', 'bin.js')
+  const bridgeScript = join(root, 'bridge', 'stdio.js')
+  const dshHome = join(root, 'dsh')
+  const webDir = join(dshHome, 'profiles', 'web')
+  const workDir = join(dshHome, 'profiles', 'work')
+  for (const dir of [join(nodeBin, '..'), join(cliEntry, '..'), join(bridgeScript, '..'), webDir, workDir]) {
+    await mkdir(dir, { recursive: true })
+  }
+  await writeFile(nodeBin, '')
+  await writeFile(cliEntry, '')
+  await writeFile(bridgeScript, '')
+
+  const bridgeHome = join(root, 'bridge-home')
+  const webApp: Application = {
+    id: applicationId(nodeBin, dshHome, webDir),
+    kind: 'cli',
+    bundleId: '@deepseek-ai/dsh',
+    name: 'DSH CLI',
+    version: '0.2.3-alpha.4',
+    bridgeVersion: '1.0.3',
+    dshHome,
+    profileDirectory: webDir,
+    profile: 'web',
+    background: false, // Even if false on disk, parseApplication normalizes CLI background to true.
+    registeredAt: '2026-12-11T00:00:00Z',
+    launcher: { runtime: nodeBin, electron: false, script: bridgeScript, dshHome },
+    cliEntry,
+  }
+  const workApp: Application = {
+    ...webApp,
+    id: applicationId(nodeBin, dshHome, workDir),
+    profileDirectory: workDir,
+    profile: 'work',
+  }
+
+  assert.equal(parseApplication({ ...webApp, cliEntry: undefined }), undefined)
+  assert.equal(parseApplication({ ...webApp, profile: 'desktop' }), undefined)
+  assert.equal(parseApplication(webApp)?.background, true)
+
+  await registerApplication(bridgeHome, webApp)
+  await registerApplication(bridgeHome, workApp)
+  const loaded = await applications(bridgeHome)
+  assert.deepEqual(loaded.map(a => a.id).sort(), [webApp.id, workApp.id].sort())
+
+  // Sibling CLI profiles sharing the same node runtime are still sent to runningProcesses.
+  const checkedIds: string[] = []
+  const detected = await detectApplications(bridgeHome, {
+    currentAppId: webApp.id,
+    liveRecords: [{
+      instance_id: 'cli-web',
+      pid: process.pid,
+      started_at: '2026-12-11T00:00:00Z',
+      v: 1,
+      protocol: 'meshcall',
+      router_url: 'ws://127.0.0.1:1',
+      http_url: 'http://127.0.0.1:2',
+      token: 'mk_client_' + '0'.repeat(32),
+      services: ['aap.v1.Agents'],
+      aap_protocol_version: '0.1',
+      bridge_version: '1.0.3',
+      profile_directory: webDir,
+      application: webApp,
+      launcher: webApp.launcher,
+    }],
+    runningProcesses: async pending => {
+      checkedIds.push(...pending.map(a => a.id))
+      return []
+    },
+  })
+  assert.deepEqual(checkedIds, [workApp.id])
+  assert.equal(detected.detection.results.find(r => r.id === webApp.id)?.ok, true)
+
+  // Missing cliEntry prunes CLI registration.
+  await rm(cliEntry)
+  assert.deepEqual(await applications(bridgeHome), [])
+  const afterMissingCli = await detectApplications(bridgeHome, { runningProcesses: async () => [] })
+  assert.equal(afterMissingCli.detection.pruned, 2)
+
+  // applicationLaunch builds pure Node CLI command and preserves Windows Path casing.
+  const darwinLaunch = applicationLaunch(webApp, 'darwin', { PATH: '/usr/bin', DSH_AGENT_BRIDGE_PORT: '19000' })!
+  assert.equal(darwinLaunch.name, 'DSH CLI (web)')
+  assert.equal(darwinLaunch.command, nodeBin)
+  assert.deepEqual(darwinLaunch.args, [cliEntry, '--profile', 'web', '--no-open'])
+  assert.equal(darwinLaunch.waitForExit, false)
+  assert.equal(darwinLaunch.windowsHide, true)
+  assert.equal(darwinLaunch.killOnFailure, true)
+  assert.equal(darwinLaunch.cwd, webDir)
+  assert.equal(darwinLaunch.environment?.DSH_HOME, dshHome)
+  assert.equal(darwinLaunch.environment?.DSH_AGENT_BRIDGE_PORT, '19000')
+  assert.equal(darwinLaunch.environment?.ELECTRON_RUN_AS_NODE, undefined)
+  assert.equal(darwinLaunch.environment?.PATH, `${join(nodeBin, '..')}:/usr/bin`)
+
+  const winCli: Application = {
+    ...webApp,
+    cliEntry: 'C:\\Users\\Alice\\npm\\@deepseek-ai\\dsh\\lib\\bin.js',
+    launcher: { ...webApp.launcher, runtime: 'C:\\nvm4w\\nodejs\\node.exe' },
+  }
+  const winLaunch = applicationLaunch(winCli, 'win32', { Path: 'C:\\Windows\\System32' })!
+  assert.equal(winLaunch.environment?.PATH, undefined)
+  assert.equal(winLaunch.environment?.Path, 'C:\\nvm4w\\nodejs;C:\\Windows\\System32')
+
+  const bundledLaunch = applicationLaunch({
+    ...webApp,
+    launcher: { ...webApp.launcher, runtime: '/Applications/DSH.app/Contents/MacOS/DSH', electron: true },
+  }, 'darwin', { PATH: '/usr/bin' })!
+  assert.deepEqual(bundledLaunch.args, ['--expose-internals', cliEntry, '--profile', 'web', '--no-open'])
+  assert.equal(bundledLaunch.environment?.ELECTRON_RUN_AS_NODE, '1')
+  assert.equal(bundledLaunch.environment?.PATH, undefined)
+
+  // Custom cliWeb host and fixed/random port append flags while always keeping --no-open.
+  const customLaunch = applicationLaunch(webApp, 'darwin', { PATH: '/usr/bin' }, { host: '10.0.0.7', port: 8080 })!
+  assert.deepEqual(customLaunch.args, [cliEntry, '--profile', 'web', '--no-open', '--host', '10.0.0.7', '--port', '8080'])
+  const portOnlyLaunch = applicationLaunch(webApp, 'darwin', { PATH: '/usr/bin' }, { port: 9090 })!
+  assert.deepEqual(portOnlyLaunch.args, [cliEntry, '--profile', 'web', '--no-open', '--port', '9090'])
+  const zeroPortLaunch = applicationLaunch(webApp, 'darwin', { PATH: '/usr/bin' }, { port: 0 })!
+  assert.deepEqual(zeroPortLaunch.args, [cliEntry, '--profile', 'web', '--no-open', '--port', '0'])
+  const invalidIgnored = applicationLaunch(webApp, 'darwin', { PATH: '/usr/bin' }, { host: '0.0.0.0', port: 80 })!
+  assert.deepEqual(invalidIgnored.args, [cliEntry, '--profile', 'web', '--no-open'])
+
+  // Removing or pruning CLI registrations reconciles startup.cliWeb.
+  await writeFile(cliEntry, '')
+  await registerApplication(bridgeHome, webApp)
+  await registerApplication(bridgeHome, workApp)
+  await writeStartup(bridgeHome, {
+    ...DEFAULT_STARTUP,
+    defaultApp: webApp.id,
+    cliWeb: {
+      [webApp.id]: { host: '127.0.0.1', port: 8080 },
+      [workApp.id]: { port: 9090 },
+    },
+  })
+  await removeApplication(bridgeHome, webApp.id)
+  assert.deepEqual((await readStartup(bridgeHome)).cliWeb, { [workApp.id]: { port: 9090 } })
+
+  await rm(cliEntry)
+  await detectApplications(bridgeHome, { runningProcesses: async () => [] })
+  assert.equal((await readStartup(bridgeHome)).cliWeb, undefined)
+})
+
+test('CLI process matching recognizes auto-started and manual CLI Web UI while excluding unrelated Node scripts', () => {
+  assert.equal(extractDshCliProfile(['--profile', 'web', '--no-open', '--port', '0']), 'web')
+  assert.equal(extractDshCliProfile(['web']), 'web')
+  assert.equal(extractDshCliProfile(['web', '--port', '8080']), 'web')
+  assert.equal(extractDshCliProfile(['--profile=work', '--no-open']), 'work')
+  assert.equal(extractDshCliProfile(['--patch', './overlay.yml', '--profile', 'work', '--no-open']), 'work')
+  assert.equal(extractDshCliProfile(['plugin', '--profile', 'web', 'add', 'pkg']), undefined)
+  assert.equal(extractDshCliProfile(['web', '--help']), undefined)
+  assert.equal(extractDshCliProfile(['--profile', 'web', '-h']), undefined)
+  assert.equal(extractDshCliProfile(['web', '--dump-config']), undefined)
+  assert.equal(extractDshCliProfile(['--dump-config', 'web']), undefined)
+  assert.equal(extractDshCliProfile(['-V']), undefined)
+  assert.equal(extractDshCliProfile(['--profile', 'desktop']), undefined)
+
+  const unixCli: Application = {
+    id: applicationId('/Users/a b/.nvm/node', '/Users/a b/.dsh', '/Users/a b/.dsh/profiles/web'),
+    kind: 'cli',
+    bundleId: '@deepseek-ai/dsh',
+    name: 'DSH CLI',
+    version: '0.2.3-alpha.4',
+    bridgeVersion: '1.0.3',
+    dshHome: '/Users/a b/.dsh',
+    profileDirectory: '/Users/a b/.dsh/profiles/web',
+    profile: 'web',
+    background: true,
+    registeredAt: '2026-12-11T00:00:00Z',
+    launcher: { runtime: '/Users/a b/.nvm/node', electron: false, script: '/s/stdio.js', dshHome: '/Users/a b/.dsh' },
+    cliEntry: '/Users/a b/.nvm/lib/node_modules/@deepseek-ai/dsh/lib/bin.js',
+  }
+  const winCli: Application = {
+    ...unixCli,
+    launcher: { ...unixCli.launcher, runtime: 'C:\\Program Files\\nodejs\\node.exe' },
+    cliEntry: 'C:\\Users\\Alice Smith\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js',
+  }
+
+  for (const row of [
+    { pid: 101, command: `${unixCli.launcher.runtime} ${unixCli.cliEntry} --profile web --no-open --port 0` },
+    { pid: 102, command: `node /Users/xipian/.nvm/bin/dsh web --port 3080` },
+    { pid: 103, command: `${unixCli.launcher.runtime} --no-warnings -r tsx/esm "${unixCli.cliEntry}" --profile=web` },
+  ]) {
+    assert.deepEqual(applicationsInProcesses([unixCli], [row], 999).map(a => a.profile), ['web'], row.command)
+  }
+
+  assert.deepEqual(applicationsInProcesses([winCli], [
+    { pid: 201, executablePath: 'c:\\program files\\nodejs\\node.exe', command: `"C:\\Program Files\\nodejs\\node.exe" "${winCli.cliEntry}" --profile web --no-open --port 0` },
+  ], 999).map(a => a.profile), ['web'])
+
+  for (const row of [
+    { pid: 301, command: `${unixCli.launcher.runtime}` },
+    { pid: 302, command: `${unixCli.launcher.runtime} -e "setTimeout(() => {}, 9999)" --profile web` },
+    { pid: 303, command: `${unixCli.launcher.runtime} /other/stdio.js --home /h` },
+    { pid: 304, command: `node /Users/xipian/.nvm/bin/dsh plugin --profile web add foo` },
+    { pid: 305, command: `node /Users/xipian/.nvm/bin/dsh web --help` },
+    { pid: 306, command: `node /Users/xipian/.nvm/bin/dsh web --dump-config` },
+    { pid: 307, command: `${unixCli.launcher.runtime} ${unixCli.cliEntry} --profile other --no-open --port 0` },
+    { pid: 308, command: `node /Users/xipian/.nvm/bin/dsh headless "hi"` },
+  ]) {
+    assert.deepEqual(applicationsInProcesses([unixCli], [row], 999), [], row.command)
+  }
 })

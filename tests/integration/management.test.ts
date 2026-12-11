@@ -443,3 +443,99 @@ test('management exposes orches orchestration state, toggles runtime, and manage
     assert.deepEqual(afterRemove.orches?.bindings, [])
   } finally { await host.close() }
 })
+
+test('management persists valid cliWeb settings, prunes non-CLI entries, and rejects invalid hosts/ports', { timeout: 60_000 }, async () => {
+  const host = await startHost()
+  try {
+    const handler = host.ctx.connection.createSharedFetchHandler('/api')
+    const request = (body?: object) => handler.fetch(new Request(`http://localhost${MANAGEMENT_PATH}`, body
+      ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}), interactionPeer(host.ctx.connection))
+
+    const sharedScript = launcherPath(host.acpHome)
+    const nodeRuntime = join(host.root, 'bin', 'node')
+    const cliEntry = join(host.root, 'cli', 'lib', 'bin.js')
+    const desktopRuntime = join(host.root, 'App.app', 'Contents', 'MacOS', 'DSH')
+    const cliProfile = join(host.root, 'dsh', 'profiles', 'web')
+    const desktopProfile = join(host.root, 'dsh', 'profiles', 'desktop')
+    for (const dir of [join(nodeRuntime, '..'), join(cliEntry, '..'), join(desktopRuntime, '..'), cliProfile, desktopProfile]) {
+      await mkdir(dir, { recursive: true })
+    }
+    await writeFile(nodeRuntime, '')
+    await writeFile(cliEntry, '')
+    await writeFile(desktopRuntime, '')
+
+    const cliApp: Application = {
+      id: applicationId(nodeRuntime, join(host.root, 'dsh'), cliProfile),
+      kind: 'cli',
+      bundleId: '@deepseek-ai/dsh',
+      name: 'DSH CLI',
+      version: '0.2.3-alpha.4',
+      bridgeVersion: '1.0.3',
+      dshHome: join(host.root, 'dsh'),
+      profileDirectory: cliProfile,
+      profile: 'web',
+      background: true,
+      registeredAt: '2026-12-11T00:00:00Z',
+      launcher: { runtime: nodeRuntime, electron: false, script: sharedScript, dshHome: join(host.root, 'dsh') },
+      cliEntry,
+    }
+    const desktopApp: Application = {
+      id: applicationId(desktopRuntime, join(host.root, 'dsh'), desktopProfile),
+      kind: 'official',
+      bundleId: 'com.deepseek.dsh',
+      name: 'DeepSeek Harness',
+      version: '0.2.2',
+      bridgeVersion: '1.0.3',
+      dshHome: join(host.root, 'dsh'),
+      profileDirectory: desktopProfile,
+      profile: 'desktop',
+      background: false,
+      registeredAt: '2026-12-11T00:00:00Z',
+      launcher: { runtime: desktopRuntime, electron: true, script: sharedScript, dshHome: join(host.root, 'dsh') },
+    }
+    await registerApplication(host.acpHome, cliApp)
+    await registerApplication(host.acpHome, desktopApp)
+
+    const unknownId = 'f'.repeat(24)
+    const validRes = await request({
+      action: 'save',
+      settings: {
+        enabled: true,
+        mode: 'desktop',
+        timeoutSeconds: 90,
+        profile: '',
+        defaultApp: cliApp.id,
+        cliWeb: {
+          [cliApp.id]: { host: '10.0.0.7', port: 8080 },
+          [desktopApp.id]: { host: '127.0.0.1', port: 8081 },
+          [unknownId]: { port: 8082 },
+        },
+      },
+    })
+    assert.equal(validRes.status, 200)
+    const savedState = await validRes.json() as ManagementState
+    assert.deepEqual(savedState.settings.cliWeb, { [cliApp.id]: { host: '10.0.0.7', port: 8080 } })
+    assert.deepEqual(JSON.parse(await readFile(join(host.acpHome, 'startup.json'), 'utf8')).cliWeb, {
+      [cliApp.id]: { host: '10.0.0.7', port: 8080 },
+    })
+
+    for (const badCliWeb of [
+      { [cliApp.id]: { host: '0.0.0.0', port: 8080 } },
+      { [cliApp.id]: { host: 'localhost', port: 8080 } },
+      { [cliApp.id]: { port: 80 } },
+    ]) {
+      const badRes = await request({
+        action: 'save',
+        settings: {
+          enabled: true,
+          mode: 'desktop',
+          timeoutSeconds: 90,
+          profile: '',
+          defaultApp: cliApp.id,
+          cliWeb: badCliWeb,
+        },
+      })
+      assert.equal(badRes.status, 400)
+    }
+  } finally { await host.close() }
+})

@@ -257,10 +257,15 @@ export interface ConnectorManagementState {
   lastError?: string
   update?: ConnectorUpdateState
 }
+export interface CliWebStartupOptions {
+  host?: string
+  port?: number
+}
 export interface StartupSettings {
   enabled: boolean
   defaultApp?: string
   applications?: Record<string, { mode: 'desktop' | 'cli'; profile: string; dshHome: string }>
+  cliWeb?: Record<string, CliWebStartupOptions>
   mode: 'desktop' | 'cli'
   timeoutSeconds: number
   profile: string

@@ -7,6 +7,7 @@ import { DEFAULT_ROUTER_SETTINGS, DEFAULT_STARTUP } from '../../src/management-c
 import { parseRouterSettings, readRouterSettings, writeRouterSettings } from '../../src/router-settings.js'
 import { parseStartup, readStartup, writeStartup } from '../../src/startup-settings.js'
 import { checkProfile, cliLaunch, bundledCli, BRIDGE_PACKAGE } from '../../src/cli-launch.js'
+import { applyCliWebDraft, normalizeCliWebOptions, parsePortInput, validateCliWebHost } from '../../src/cli-web-options.js'
 
 test('startup preferences survive process restart and reject malformed configuration without enabling startup', async () => {
   const home = await mkdtemp(join(tmpdir(), 'acp-settings-'))
@@ -87,4 +88,47 @@ test('router settings accept 0 or 1024-65535 and reject privileged/invalid ports
     await writeFile(join(home, 'router.json'), '{broken')
     await assert.rejects(readRouterSettings(home), /Cannot read router settings/u)
   } finally { await rm(home, { recursive: true, force: true }) }
+})
+
+test('CLI web listen options validate hosts/ports, strip defaults, and persist cleanly in startup.json', () => {
+  for (const host of ['', '   ', '127.0.0.1', '10.0.0.7', '::1', 'fe80::1%en0', '::ffff:127.0.0.1']) {
+    const res = validateCliWebHost(host)
+    assert.equal(res.valid, true, host)
+    assert.equal(res.valid && res.host, host.trim())
+  }
+  for (const wildcard of ['0.0.0.0', '::', '::0', '0:0:0:0:0:0:0:0', '::0.0.0.0', '::ffff:0.0.0.0', '::ffff:0:0', '::%en0']) {
+    assert.deepEqual(validateCliWebHost(wildcard), { valid: false, reason: 'wildcard' }, wildcard)
+  }
+  for (const bad of ['localhost', 'example.com', '127.0.0.1%en0', '256.0.0.1', '[::1]', '127.0.0.1:3080', ':::', '1:2:3']) {
+    assert.deepEqual(validateCliWebHost(bad), { valid: false, reason: 'invalid' }, bad)
+  }
+
+  for (const [text, expected] of [['', { valid: true, port: undefined }], ['0', { valid: true, port: 0 }], ['3080', { valid: true, port: 3080 }], ['65535', { valid: true, port: 65535 }]] as const) {
+    assert.deepEqual(parsePortInput(text), expected)
+  }
+  for (const bad of ['80', '1023', '65536', '-1', '1.5', '1e3', 'abc']) {
+    assert.equal(parsePortInput(bad).valid, false, bad)
+  }
+
+  assert.equal(normalizeCliWebOptions({ host: '  ' }), undefined)
+  assert.deepEqual(normalizeCliWebOptions({ port: 0 }), { port: 0 })
+  assert.deepEqual(normalizeCliWebOptions({ host: ' 127.0.0.1 ', port: 8080 }), { host: '127.0.0.1', port: 8080 })
+  assert.throws(() => normalizeCliWebOptions({ host: '0.0.0.0' }), /wildcard/u)
+  assert.throws(() => normalizeCliWebOptions({ host: 'localhost' }), /Invalid CLI web listen host/u)
+  assert.throws(() => normalizeCliWebOptions({ port: 80 }), /Invalid CLI web listen port/u)
+
+  const appId = 'a'.repeat(24)
+  const withCli = applyCliWebDraft(DEFAULT_STARTUP, appId, '10.0.0.7', '8080')
+  assert.deepEqual(withCli.cliWeb, { [appId]: { host: '10.0.0.7', port: 8080 } })
+  const parsed = parseStartup(withCli)
+  assert.deepEqual(parsed.cliWeb, { [appId]: { host: '10.0.0.7', port: 8080 } })
+
+  // Explicit 0 persists ephemeral port override; blank clears the entry and cliWeb map cleanly.
+  const explicitZero = applyCliWebDraft(DEFAULT_STARTUP, appId, '', '0')
+  assert.deepEqual(parseStartup(explicitZero).cliWeb, { [appId]: { port: 0 } })
+  const cleared = applyCliWebDraft(parsed, appId, '', '')
+  assert.equal(cleared.cliWeb, undefined)
+
+  assert.throws(() => parseStartup({ ...DEFAULT_STARTUP, cliWeb: { 'bad-id': { port: 8080 } } }), /Invalid application ID/u)
+  assert.throws(() => parseStartup({ ...DEFAULT_STARTUP, cliWeb: { [appId]: { host: '::' } } }), /wildcard/u)
 })

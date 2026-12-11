@@ -2,8 +2,9 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { mkdir, open, readdir, readFile, realpath, rm, type FileHandle } from 'node:fs/promises'
-import { basename, dirname, join, win32 } from 'node:path'
+import { basename, dirname, join, posix, win32 } from 'node:path'
 import {
+  APPLICATION_KINDS,
   applicationId,
   applicationKind,
   applicationSupportsBackground,
@@ -12,18 +13,21 @@ import {
   parseApplication,
   supportsBackgroundVersion,
   type Application,
+  type ApplicationKind,
 } from './application-record.js'
-import { appBundle, desktopLaunch, type DesktopLaunch } from './autostart.js'
+import { appBundle, desktopLaunch, envBridgePort, type DesktopLaunch } from './autostart.js'
 import { isChromiumHelperArgs, isCrashpadArgs, parseTasklistCsv, queryWindowsProcesses, windowsProcessRows, type ProcessRow, type RunPowerShell, type RunTasklist } from './windows-process.js'
 import { bundledCli, checkProfile, exists } from './cli-launch.js'
+import { isValidPort, validateCliWebHost } from './cli-web-options.js'
 import { writePrivateJson } from './json-store.js'
 import type { LauncherTarget } from './launcher.js'
 import type { EndpointRecord } from './endpoint.js'
-import type { ApplicationCheck, ApplicationDetectionSummary, ApplicationIssue } from './management-contract.js'
+import type { ApplicationCheck, ApplicationDetectionSummary, ApplicationIssue, CliWebStartupOptions } from './management-contract.js'
 import { readStartup, writeStartup } from './startup-settings.js'
 import { withStartupLock } from './startup-lock.js'
 const exec = promisify(execFile)
 export {
+  APPLICATION_KINDS,
   applicationId,
   applicationKind,
   applicationSupportsBackground,
@@ -32,6 +36,17 @@ export {
   parseApplication,
   supportsBackgroundVersion,
   type Application,
+  type ApplicationKind,
+}
+export interface ProfileRuntimeInfo {
+  readonly name?: string
+  readonly dir?: string
+  readonly home?: string
+  readonly installAnchor?: string
+  readonly startedBundles?: readonly string[]
+  readonly hasWebApp?: boolean
+  readonly entryScript?: string
+  readonly platform?: NodeJS.Platform
 }
 function asPlainObject(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
@@ -89,14 +104,139 @@ export async function readPackagedMetadata(runtime: string): Promise<Record<stri
   }
   return undefined
 }
-export async function identifyApplication(launcher: LauncherTarget, profileDirectory: string, bridgeVersion: string): Promise<Application | undefined> {
-  if (!launcher.electron || !launcher.dshHome) return undefined
+const WEB_APP_BUNDLE = '@deepseek-ai/dsh-web-app'
+function isWinPath(path: string): boolean {
+  return /^[A-Za-z]:[\\/]|^\\\\/u.test(path)
+}
+function pathsEqual(left: string, right: string, platform = process.platform): boolean {
+  const caseInsensitive = platform === 'win32' || isWinPath(left) || isWinPath(right)
+  return caseInsensitive ? left.toLowerCase() === right.toLowerCase() : left === right
+}
+async function readJsonObject(filePath: string): Promise<Record<string, unknown> | undefined> {
+  try {
+    return asPlainObject(JSON.parse(await readFile(filePath, 'utf8')))
+  } catch {
+    return undefined
+  }
+}
+async function isWebProfile(profileDirectory: string, runtimeInfo?: ProfileRuntimeInfo): Promise<boolean> {
+  if (runtimeInfo?.hasWebApp || runtimeInfo?.startedBundles?.includes(WEB_APP_BUNDLE)) return true
+  const pkg = await readJsonObject(join(profileDirectory, 'package.json'))
+  const bundles = asPlainObject(asPlainObject(pkg?.dsh)?.profile)?.bundles
+  return Array.isArray(bundles) && bundles.includes(WEB_APP_BUNDLE)
+}
+async function isBundledCliLaunch(runtime: string, platform: NodeJS.Platform, entryScript?: string): Promise<string | undefined> {
+  if (!entryScript) return undefined
+  const bundled = bundledCli(runtime, platform)
+  if (!bundled || !(await exists(bundled))) return undefined
+  const [realBundled, realEntry] = await Promise.all([
+    realpath(bundled).catch(() => bundled),
+    realpath(entryScript).catch(() => entryScript),
+  ])
+  return pathsEqual(realBundled, realEntry, platform) ? realBundled : undefined
+}
+function extractBinDsh(pkg: Record<string, unknown>): string | undefined {
+  if (typeof pkg.bin === 'string') return pkg.bin || undefined
+  const dshBin = asPlainObject(pkg.bin)?.dsh
+  return typeof dshBin === 'string' && dshBin ? dshBin : undefined
+}
+async function resolveCliPackage(installAnchor?: string, entryScript?: string): Promise<{ cliEntry?: string; bundleId: string; version: string }> {
+  let anchorPkg: Record<string, unknown> | undefined
+  if (installAnchor) {
+    anchorPkg = await readJsonObject(installAnchor)
+    if (anchorPkg) {
+      const binRel = extractBinDsh(anchorPkg)
+      if (binRel) {
+        const candidate = join(dirname(installAnchor), binRel)
+        if (await exists(candidate)) {
+          const cliEntry = await realpath(candidate).catch(() => candidate)
+          return {
+            cliEntry,
+            bundleId: typeof anchorPkg.name === 'string' ? anchorPkg.name : '',
+            version: typeof anchorPkg.version === 'string' ? anchorPkg.version : '',
+          }
+        }
+      }
+    }
+  }
+  if (entryScript && await exists(entryScript)) {
+    const realEntry = await realpath(entryScript).catch(() => entryScript)
+    let dir = dirname(realEntry)
+    for (let depth = 0; depth < 4; depth++) {
+      const pkg = await readJsonObject(join(dir, 'package.json'))
+      const binRel = pkg ? extractBinDsh(pkg) : undefined
+      if (pkg && (pkg.name === '@deepseek-ai/dsh' || binRel !== undefined)) {
+        let cliEntry: string | undefined
+        if (binRel) {
+          const binCandidate = join(dir, binRel)
+          if (await exists(binCandidate)) cliEntry = await realpath(binCandidate).catch(() => binCandidate)
+        }
+        if (!cliEntry && /\.[cm]?js$/iu.test(realEntry)) cliEntry = realEntry
+        if (cliEntry) {
+          return {
+            cliEntry,
+            bundleId: typeof pkg.name === 'string' ? pkg.name : '',
+            version: typeof pkg.version === 'string' ? pkg.version : '',
+          }
+        }
+      }
+      const parent = dirname(dir)
+      if (parent === dir) break
+      dir = parent
+    }
+  }
+  return {
+    bundleId: typeof anchorPkg?.name === 'string' ? anchorPkg.name : '',
+    version: typeof anchorPkg?.version === 'string' ? anchorPkg.version : '',
+  }
+}
+export async function identifyApplication(launcher: LauncherTarget, profileDirectory: string, bridgeVersion: string, runtimeInfo?: ProfileRuntimeInfo): Promise<Application | undefined> {
+  if (!launcher.dshHome) return undefined
+  const platform = runtimeInfo?.platform ?? process.platform
   const runtime = await realpath(launcher.runtime).catch(() => launcher.runtime)
   const dshHome = await realpath(launcher.dshHome).catch(() => launcher.dshHome!)
-  profileDirectory = await realpath(profileDirectory).catch(() => profileDirectory)
+  const rawProfileDir = runtimeInfo?.dir || profileDirectory
+  const resolvedProfileDir = await realpath(rawProfileDir).catch(() => rawProfileDir)
+  const profile = runtimeInfo?.name?.trim() || basename(resolvedProfileDir)
+  const bundledEntry = launcher.electron ? await isBundledCliLaunch(runtime, platform, runtimeInfo?.entryScript) : undefined
+  if (!launcher.electron || bundledEntry !== undefined) {
+    if (!/^[\w-]{1,80}$/u.test(profile) || profile.toLowerCase() === 'desktop') return undefined
+    const expectedDir = await realpath(join(dshHome, 'profiles', profile)).catch(() => join(dshHome, 'profiles', profile))
+    if (!pathsEqual(resolvedProfileDir, expectedDir, platform)) return undefined
+    if (!(await isWebProfile(resolvedProfileDir, runtimeInfo))) return undefined
+    let cliEntry = bundledEntry
+    let bundleId = '@deepseek-ai/dsh'
+    let version = ''
+    if (bundledEntry !== undefined) {
+      const pkg = runtimeInfo?.installAnchor ? await readJsonObject(runtimeInfo.installAnchor) : undefined
+      if (typeof pkg?.name === 'string' && pkg.name) bundleId = pkg.name
+      if (typeof pkg?.version === 'string') version = pkg.version
+    } else {
+      const resolved = await resolveCliPackage(runtimeInfo?.installAnchor, runtimeInfo?.entryScript)
+      cliEntry = resolved.cliEntry
+      if (resolved.bundleId) bundleId = resolved.bundleId
+      version = resolved.version
+    }
+    if (!cliEntry) return undefined
+    return {
+      id: applicationId(runtime, dshHome, resolvedProfileDir),
+      kind: 'cli',
+      bundleId,
+      name: 'DSH CLI',
+      version,
+      bridgeVersion,
+      dshHome,
+      profileDirectory: resolvedProfileDir,
+      profile,
+      background: true,
+      registeredAt: new Date().toISOString(),
+      launcher: { ...launcher, runtime, dshHome },
+      cliEntry,
+    }
+  }
   const bundle = appBundle(runtime)
   let bundleId = '', version = '', name = bundle ? basename(bundle, '.app') : basename(runtime).replace(/\.exe$/iu, '')
-  if (process.platform === 'darwin' && bundle) {
+  if (platform === 'darwin' && bundle) {
     const { stdout } = await exec('/usr/bin/plutil', ['-convert', 'json', '-o', '-', join(bundle, 'Contents', 'Info.plist')])
     const info = JSON.parse(stdout)
     bundleId = String(info.CFBundleIdentifier ?? '')
@@ -112,8 +252,8 @@ export async function identifyApplication(launcher: LauncherTarget, profileDirec
     }
   }
   const kind = applicationKind(bundleId || name)
-  const identified: Application = { id: applicationId(runtime, dshHome, profileDirectory), kind, bundleId, name, version, bridgeVersion,
-    dshHome, profileDirectory, profile: basename(profileDirectory), background: supportsBackgroundVersion(kind, version) ?? false,
+  const identified: Application = { id: applicationId(runtime, dshHome, resolvedProfileDir), kind, bundleId, name, version, bridgeVersion,
+    dshHome, profileDirectory: resolvedProfileDir, profile, background: supportsBackgroundVersion(kind, version) ?? false,
     registeredAt: new Date().toISOString(), launcher: { ...launcher, runtime, dshHome } }
   if (isBareElectronApplication(identified)) return undefined
   return identified
@@ -125,11 +265,14 @@ export async function applications(home: string): Promise<Application[]> {
     if (!/^[a-f0-9]{24}\.json$/u.test(name)) continue
     try {
       const a = parseApplication(JSON.parse(await readFile(join(directory, name), 'utf8')))
-      if (!a || `${a.id}.json` !== name || !['next', 'beta', 'official', 'other'].includes(a.kind)
+      if (!a || `${a.id}.json` !== name || !APPLICATION_KINDS.includes(a.kind)
         || typeof a.registeredAt !== 'string' || typeof a.name !== 'string' || typeof a.profile !== 'string'
         || typeof a.background !== 'boolean' || typeof a.launcher?.runtime !== 'string' || typeof a.launcher.script !== 'string'
         || typeof a.dshHome !== 'string' || typeof a.profileDirectory !== 'string') continue
-      if (await exists(a.launcher.runtime) && await exists(a.launcher.script)) result.push(a)
+      if (await exists(a.launcher.runtime) && await exists(a.launcher.script)
+        && (a.kind !== 'cli' || (Boolean(a.cliEntry) && await exists(a.cliEntry!)))) {
+        result.push(a)
+      }
     } catch { /* Invalid or removed registrations cannot be startup targets. */ }
   }
   return result.sort((a, b) => a.id.localeCompare(b.id))
@@ -174,6 +317,18 @@ async function reconcileStartupSettings(home: string, remaining: readonly Applic
       changed = true
     }
   }
+  if (settings.cliWeb) {
+    for (const key of Object.keys(settings.cliWeb)) {
+      if (!ids.has(key) || key === removedId) {
+        delete settings.cliWeb[key]
+        changed = true
+      }
+    }
+    if (Object.keys(settings.cliWeb).length === 0) {
+      delete settings.cliWeb
+      changed = true
+    }
+  }
   if (changed) await writeStartup(home, settings)
 }
 export async function removeApplication(home: string, id: string): Promise<void> {
@@ -205,7 +360,9 @@ export async function detectApplications(home: string, options: DetectApplicatio
       } catch {
         parsed = undefined
       }
-      if (!parsed || `${parsed.id}.json` !== name || !(await exists(parsed.launcher.runtime)) || !(await exists(parsed.launcher.script))) {
+      if (!parsed || `${parsed.id}.json` !== name || !(await exists(parsed.launcher.runtime))
+        || !(await exists(parsed.launcher.script))
+        || (parsed.kind === 'cli' && (!parsed.cliEntry || !(await exists(parsed.cliEntry))))) {
         await rm(filePath, { force: true }).catch(() => undefined)
         prunedCount++
         continue
@@ -230,7 +387,8 @@ export async function detectApplications(home: string, options: DetectApplicatio
     }
   }
   const appsForProcessCheck = surviving.filter(app =>
-    app.id !== options.currentAppId && !liveMatchedIds.has(app.id) && !liveMatchedRuntimes.has(app.launcher.runtime))
+    app.id !== options.currentAppId && !liveMatchedIds.has(app.id)
+    && (app.kind === 'cli' || !liveMatchedRuntimes.has(app.launcher.runtime)))
   const processMatched = appsForProcessCheck.length > 0
     ? await (options.runningProcesses ?? runningApplications)(appsForProcessCheck).catch(() => [] as Application[])
     : []
@@ -269,13 +427,54 @@ export function selectApplication(apps: Application[], selector?: string, prefer
   if (matches.length !== 1) throw new Error(`Application ${selector}: ${matches.length ? 'multiple installations; use the application ID shown in the panel' : 'not registered; open it and enable ACP first'}`)
   return matches[0]
 }
-function envBridgePort(env: NodeJS.ProcessEnv): number | undefined {
-  const raw = env.DSH_AGENT_BRIDGE_PORT?.trim()
-  if (!raw) return undefined
-  const parsed = Number(raw)
-  return Number.isInteger(parsed) && parsed >= 0 && parsed <= 65535 ? parsed : undefined
-}
-export function applicationLaunch(app: Application, platform = process.platform, env: NodeJS.ProcessEnv = process.env): DesktopLaunch | undefined {
+export function applicationLaunch(
+  app: Application,
+  platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  cliWeb?: CliWebStartupOptions,
+): DesktopLaunch | undefined {
+  if (app.kind === 'cli') {
+    if (!app.cliEntry || !/^[\w-]{1,80}$/u.test(app.profile) || app.profile.toLowerCase() === 'desktop') return undefined
+    const bridgePort = envBridgePort(env)
+    const checkedHost = cliWeb?.host ? validateCliWebHost(cliWeb.host) : undefined
+    const host = checkedHost?.valid && checkedHost.host ? checkedHost.host : undefined
+    const port = typeof cliWeb?.port === 'number' && isValidPort(cliWeb.port) ? cliWeb.port : undefined
+    const path = platform === 'win32' ? win32 : posix
+    const pathEnv: Record<string, string> = {}
+    if (!app.launcher.electron && path.isAbsolute(app.launcher.runtime)) {
+      const runtimeDir = path.dirname(app.launcher.runtime)
+      const pathKey = Object.keys(env).find(key => key.toLowerCase() === 'path') ?? 'PATH'
+      const currentPath = env[pathKey] ?? ''
+      const sep = platform === 'win32' ? ';' : ':'
+      const entries = currentPath.split(sep).filter(Boolean)
+      const hasDir = entries.some(entry => platform === 'win32'
+        ? entry.toLowerCase() === runtimeDir.toLowerCase()
+        : entry === runtimeDir)
+      if (!hasDir) pathEnv[pathKey] = currentPath ? `${runtimeDir}${sep}${currentPath}` : runtimeDir
+    }
+    return {
+      name: `${app.name} (${app.profile})`,
+      command: app.launcher.runtime,
+      args: [
+        ...(app.launcher.electron ? ['--expose-internals'] : []),
+        app.cliEntry,
+        '--profile', app.profile,
+        '--no-open',
+        ...(host ? ['--host', host] : []),
+        ...(port !== undefined ? ['--port', String(port)] : []),
+      ],
+      waitForExit: false,
+      windowsHide: true,
+      killOnFailure: true,
+      cwd: app.profileDirectory,
+      environment: {
+        ...(app.launcher.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+        DSH_HOME: app.dshHome,
+        ...pathEnv,
+        ...(bridgePort !== undefined ? { DSH_AGENT_BRIDGE_PORT: String(bridgePort) } : {}),
+      },
+    }
+  }
   const launch = desktopLaunch(app.launcher.runtime, platform, app.launcher.electron)
   if (!launch) return undefined
   const bridgePort = envBridgePort(env)
@@ -357,21 +556,167 @@ function isAuxiliaryProcessArgs(rest: string): boolean {
   return false
 }
 
+const NODE_VALUE_FLAGS = new Set([
+  '-r', '--require', '--import', '--loader', '--experimental-loader', '--input-type',
+  '--env-file', '--env-file-if-exists', '-C', '--conditions', '--max-old-space-size',
+  '--inspect', '--inspect-brk', '--inspect-port', '--title',
+])
+const NODE_NON_SCRIPT_FLAGS = /^(?:-[epcvhi]|--eval|--print|--check|--version|--help|--interactive|--run|--test|--completion-bash)(?:=|$)/u
+const DSH_DUMP_OR_VERSION_FLAGS = new Set(['-V', '--version', '--dump-config', '--dump-config-schema', '--dump-default-config'])
+
+function consumePathPrefix(text: string, target: string, win: boolean): string | undefined {
+  const trimmed = text.trimStart()
+  if (!trimmed) return undefined
+  if (trimmed.startsWith('"')) {
+    const close = trimmed.indexOf('"', 1)
+    if (close < 0) return undefined
+    const candidate = trimmed.slice(1, close)
+    const after = trimmed.slice(close + 1)
+    if (pathsEqual(candidate, target, win ? 'win32' : 'linux') && (after === '' || /^\s/u.test(after))) return after
+    return undefined
+  }
+  const normTarget = win ? target.toLowerCase() : target
+  const normTrimmed = win ? trimmed.toLowerCase() : trimmed
+  if (!normTrimmed.startsWith(normTarget)) return undefined
+  const after = trimmed.slice(target.length)
+  return after === '' || /^\s/u.test(after) ? after : undefined
+}
+
+function consumeLeadingToken(text: string): { token: string; rest: string } | undefined {
+  const trimmed = text.trimStart()
+  if (!trimmed) return undefined
+  const match = trimmed.startsWith('"')
+    ? /^"([^"\n]*)"(.*)$/su.exec(trimmed)
+    : /^(\S+)(.*)$/su.exec(trimmed)
+  if (!match) return undefined
+  const rest = match[2] ?? ''
+  if (trimmed.startsWith('"') && rest !== '' && !/^\s/u.test(rest)) return undefined
+  return { token: match[1] ?? '', rest }
+}
+
+function tokenizeArgs(input: string): string[] {
+  const tokens: string[] = []
+  let i = 0
+  while (i < input.length) {
+    while (i < input.length && /\s/u.test(input[i]!)) i++
+    if (i >= input.length) break
+    let token = ''
+    let quote: '"' | "'" | undefined
+    while (i < input.length) {
+      const ch = input[i]!
+      if (quote) {
+        if (ch === quote) { quote = undefined; i++ }
+        else { token += ch; i++ }
+      } else if (ch === '"' || ch === "'") {
+        quote = ch; i++
+      } else if (/\s/u.test(ch)) {
+        break
+      } else {
+        token += ch; i++
+      }
+    }
+    tokens.push(token)
+  }
+  return tokens
+}
+
+/** Extract the target profile booted by a `dsh` CLI invocation, or undefined for plugin/help/dump/version commands. */
+export function extractDshCliProfile(args: readonly string[]): string | undefined {
+  if (args.length === 0 || args[0] === 'plugin') return undefined
+  if (args.some(arg => arg === '-h' || arg === '--help')) return undefined
+  let profile: string | undefined
+  if (!args[0]!.startsWith('-')) {
+    profile = args[0]
+    for (let i = 1; i < args.length; i++) {
+      const arg = args[i]!
+      if (DSH_DUMP_OR_VERSION_FLAGS.has(arg)) return undefined
+      if (arg === '--from-default-profile' || arg === '--patch') { i++; continue }
+      if (arg.startsWith('--from-default-profile=') || arg.startsWith('--patch=')) continue
+      break
+    }
+  } else {
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i]!
+      if (DSH_DUMP_OR_VERSION_FLAGS.has(arg)) return undefined
+      if (arg === '--profile') {
+        const next = args[++i]
+        if (next === undefined || next.startsWith('-')) return undefined
+        profile = next
+      } else if (arg.startsWith('--profile=')) {
+        profile = arg.slice('--profile='.length)
+      } else if (arg === '--from-default-profile' || arg === '--patch') {
+        i++
+      } else if (arg.startsWith('--from-default-profile=') || arg.startsWith('--patch=')) {
+        continue
+      } else {
+        break
+      }
+    }
+  }
+  if (!profile || profile.toLowerCase() === 'desktop' || !/^[\w-]{1,80}$/u.test(profile)) return undefined
+  return profile
+}
+
+function skipLeadingNodeFlags(input: string): string | undefined {
+  let rest = input
+  for (;;) {
+    const trimmed = rest.trimStart()
+    if (!trimmed.startsWith('-')) return trimmed
+    const next = consumeLeadingToken(trimmed)
+    if (!next) return undefined
+    if (next.token === '--') return next.rest
+    if (NODE_NON_SCRIPT_FLAGS.test(next.token)) return undefined
+    if (NODE_VALUE_FLAGS.has(next.token)) {
+      const value = consumeLeadingToken(next.rest)
+      if (!value) return undefined
+      rest = value.rest
+      continue
+    }
+    rest = next.rest
+  }
+}
+
+function matchesCliProcess(app: Application, row: ProcessRow): boolean {
+  if (app.kind !== 'cli' || !app.cliEntry) return false
+  const win = isWinPath(app.launcher.runtime) || isWinPath(app.cliEntry)
+  if (isCrashpadArgs(row.command) || isChromiumHelperArgs(row.command)) return false
+  let rest = consumePathPrefix(row.command, app.launcher.runtime, win)
+  if (rest === undefined) {
+    const tok = consumeLeadingToken(row.command)
+    if (!tok) return false
+    if (row.executablePath && pathsEqual(row.executablePath, app.launcher.runtime, win ? 'win32' : 'linux')) {
+      rest = tok.rest
+    } else if (!app.launcher.electron) {
+      const exeBase = win32.basename(tok.token).toLowerCase()
+      if (exeBase === 'node' || exeBase === 'node.exe') rest = tok.rest
+    }
+  }
+  if (rest === undefined) return false
+  const afterFlags = skipLeadingNodeFlags(rest)
+  if (afterFlags === undefined) return false
+  let afterScript = consumePathPrefix(afterFlags, app.cliEntry, win)
+  if (afterScript === undefined && !app.launcher.electron) {
+    const tok = consumeLeadingToken(afterFlags)
+    if (tok && /(?:^|[/\\])dsh(?:\.[cm]?js)?$/iu.test(tok.token)) afterScript = tok.rest
+  }
+  if (afterScript === undefined) return false
+  return extractDshCliProfile(tokenizeArgs(afterScript)) === app.profile
+}
+
 export function applicationsInProcesses(apps: Application[], rows: ProcessRow[], ownPid = process.pid): Application[] {
-  const isWinPath = (path: string) => /^[A-Za-z]:[\\/]|^\\\\/u.test(path)
-  const normalize = (path: string, win: boolean) => win ? path.toLowerCase() : path
   return apps.filter(app => {
     const win = isWinPath(app.launcher.runtime)
-    const runtime = normalize(app.launcher.runtime, win)
+    const runtime = win ? app.launcher.runtime.toLowerCase() : app.launcher.runtime
     return rows.some(row => {
       if (row.pid === ownPid) return false
       if (!row.command.trim()) return false
+      if (app.kind === 'cli') return matchesCliProcess(app, row)
       const command = row.command.replace(/^"([^"\n]+)"/u, '$1')
       let rest: string | undefined
-      if (normalize(command, win).startsWith(runtime)) {
+      if ((win ? command.toLowerCase() : command).startsWith(runtime)) {
         const after = command.slice(app.launcher.runtime.length)
         if (after === '' || /^\s/u.test(after)) rest = after
-      } else if (row.executablePath && normalize(row.executablePath, win) === runtime) {
+      } else if (row.executablePath && (win ? row.executablePath.toLowerCase() : row.executablePath) === runtime) {
         rest = row.command.replace(/^(?:"[^"\n]+"|\S+)/u, '')
       }
       if (rest === undefined) return false

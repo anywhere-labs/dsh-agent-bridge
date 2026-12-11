@@ -3,9 +3,9 @@
  * components: Hero card at the top, followed by `SegmentedTabs` switching official `field.*`, `DisclosureRow`,
  * `SettingsForm` / `SettingsValueField`, `Switch`, `Tag`, and `detail.*` blocks.
  */
-import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import { Fragment, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import {
-  Button, IconRefreshOutlineRegular, IconTrashOutlineRegular,
+  Button, IconChevronDownOutlineRegular, IconRefreshOutlineRegular, IconTrashOutlineRegular,
   SegmentedTabs, SettingsForm, SettingsValueField, StateDot, Switch, Tag, type SegmentedTab,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import nextIcon from './icons/next.png'
@@ -28,23 +28,33 @@ import { callManagement, ManagementError, managementErrorText, readManagementWhe
 import { OrchesTab } from './orches-tab.js'
 import { cua, detail, field } from './official-styles.js'
 import type { BridgePlacement, PlacementSettings } from './placement.js'
+import { applyCliWebDraft, parsePortInput, validateCliWebHost } from '../cli-web-options.js'
 import {
-  CONNECTIONS_PATH, type ApplicationDetectionSummary, type ConnectionState, type ManagementState,
-  type StartupSettings,
+  CONNECTIONS_PATH, type ApplicationDetectionSummary, type CliWebStartupOptions, type ConnectionState,
+  type ManagementState, type StartupSettings,
 } from '../management-contract.js'
 
-type Action = 'check' | 'save' | 'saveRouter' | 'repair' | 'preference' | 'application' | 'detectApplications' | 'removeApplication'
+type Action = 'check' | 'save' | 'saveCliWeb' | 'saveRouter' | 'repair' | 'preference' | 'application' | 'detectApplications' | 'removeApplication'
 type BridgeTab = 'connections' | 'autostart' | 'settings' | 'orches' | 'logs'
 export type PanelFrame = 'section' | 'page' | 'view'
 
-const applicationIcons = { next: nextIcon, beta: betaIcon, official: officialIcon, other: undefined }
+const applicationIcons: Record<'next' | 'beta' | 'official' | 'cli' | 'other', string | undefined> = {
+  next: nextIcon,
+  beta: betaIcon,
+  official: officialIcon,
+  cli: undefined,
+  other: undefined,
+}
 
-function validPortInput(text: string): { valid: boolean; port: number } {
-  const trimmed = text.trim()
-  if (trimmed === '') return { valid: true, port: 0 }
-  const port = Number(trimmed)
-  const valid = Number.isInteger(port) && (port === 0 || (port >= 1024 && port <= 65535))
-  return { valid, port }
+function CliAppIcon() {
+  return (
+    <svg width={32} height={32} viewBox="0 0 32 32" fill="none" aria-hidden style={{ flexShrink: 0 }}>
+      <rect width={32} height={32} rx={7} fill="#1e2430" />
+      <rect x={0.5} y={0.5} width={31} height={31} rx={6.5} stroke="currentColor" strokeOpacity={0.14} />
+      <path d="M9.5 11.5L14.5 16L9.5 20.5" stroke="#e2e8f0" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M16 20.5H22.5" stroke="#38bdf8" strokeWidth={2} strokeLinecap="round" />
+    </svg>
+  )
 }
 
 function extractUrlPort(url: string | undefined): string | undefined {
@@ -56,13 +66,14 @@ function extractUrlPort(url: string | undefined): string | undefined {
   }
 }
 
-const SETTINGS_SYNC_ACTIONS = new Set<Action>(['preference', 'application', 'save', 'removeApplication', 'check'])
+const SETTINGS_SYNC_ACTIONS = new Set<Action>(['preference', 'application', 'save', 'saveCliWeb', 'removeApplication', 'check'])
 
 function actionLocks(action: Action): readonly string[] {
   switch (action) {
     case 'preference':
     case 'application':
     case 'save':
+    case 'saveCliWeb':
       return ['autostart-settings']
     case 'detectApplications':
       return ['autostart-apps']
@@ -95,7 +106,8 @@ function mergeManagementActionState(
     }
     case 'preference':
     case 'application':
-    case 'save': {
+    case 'save':
+    case 'saveCliWeb': {
       const { defaultApp: _da, applications: _apps, ...rest } = previous
       return {
         ...rest,
@@ -155,12 +167,13 @@ function PanelContent({ frame, placement }: {
   const [busy, setBusy] = useState<ReadonlySet<Action>>(new Set())
   const [error, setError] = useState<unknown>('')
   const [saveError, setSaveError] = useState('')
+  const [cliWebSaveError, setCliWebSaveError] = useState('')
   const [routerSaveError, setRouterSaveError] = useState('')
   const [preferenceError, setPreferenceError] = useState('')
   const [applicationError, setApplicationError] = useState('')
   const [detection, setDetection] = useState<ApplicationDetectionSummary>()
   const [removingId, setRemovingId] = useState<string>()
-  const [managingApps, setManagingApps] = useState(false)
+  const [expandedAppId, setExpandedAppId] = useState<string>()
   const [pendingEnabled, setPendingEnabled] = useState<boolean>()
   const [pendingDefaultApp, setPendingDefaultApp] = useState<string>()
   const [selectedTab, setSelectedTab] = useState<BridgeTab>('connections')
@@ -244,12 +257,19 @@ function PanelContent({ frame, placement }: {
   }, [])
 
   const connectorCtrl = useConnectorController(state?.connector, applyConnectorState)
-  const appCount = state?.applications?.length ?? 0
   const autoStartActive = pendingEnabled ?? state?.settings.enabled ?? false
+  const applications = state?.applications ?? []
+  const selectedApp = applications.find(app => app.id === state?.settings.defaultApp) ?? applications.find(app => app.id === state?.defaultApp)
 
   useEffect(() => {
-    if (appCount === 0 || !autoStartActive) setManagingApps(false)
-  }, [appCount, autoStartActive])
+    if (expandedAppId && (!autoStartActive || !applications.some(app => app.id === expandedAppId))) {
+      setExpandedAppId(undefined)
+    }
+  }, [autoStartActive, expandedAppId, applications])
+
+  useEffect(() => {
+    setCliWebSaveError('')
+  }, [expandedAppId])
 
   async function refreshConnections() {
     if (refreshRequest.current) return
@@ -279,8 +299,9 @@ function PanelContent({ frame, placement }: {
     setBusy(new Set(running.current))
     const setActionError = action === 'preference' ? setPreferenceError
       : action === 'application' || action === 'detectApplications' || action === 'removeApplication' ? setApplicationError
-        : action === 'save' ? setSaveError
-          : action === 'saveRouter' ? setRouterSaveError : setError
+        : action === 'saveCliWeb' ? setCliWebSaveError
+          : action === 'save' ? setSaveError
+            : action === 'saveRouter' ? setRouterSaveError : setError
     setActionError('')
     if (action === 'preference') setPendingEnabled(settings?.enabled)
     if (action === 'application') setPendingDefaultApp(settings?.defaultApp)
@@ -290,8 +311,8 @@ function PanelContent({ frame, placement }: {
       const value = await callManagement(action === 'check' ? undefined
         : action === 'detectApplications' ? { action: 'detectApplications' }
           : action === 'removeApplication' ? { action: 'removeApplication', applicationId }
-            : action === 'saveRouter' ? { action: 'saveRouter', routerSettings: { port: validPortInput(routerPortText).port } }
-              : action === 'save' || autosave ? { action: 'save', settings: settings ?? draft } : { action })
+            : action === 'saveRouter' ? { action: 'saveRouter', routerSettings: { port: parsePortInput(routerPortText).port ?? 0 } }
+              : action === 'save' || action === 'saveCliWeb' || autosave ? { action: 'save', settings: settings ?? draft } : { action })
       if (!mounted.current) return
       managementLoaded.current = true
       const prevSavedTimeout = latestStateRef.current?.settings.timeoutSeconds
@@ -373,9 +394,9 @@ function PanelContent({ frame, placement }: {
     return key ? t(key) : label
   }
   const timeoutValid = Number.isInteger(draft.timeoutSeconds) && draft.timeoutSeconds >= 1 && draft.timeoutSeconds <= 600
-  const parsedRouterPort = validPortInput(routerPortText)
+  const parsedRouterPort = parsePortInput(routerPortText)
   const routerDamaged = state.checks.some(check => check.label === 'Router settings' && !check.ok)
-  const routerDirty = routerDamaged || parsedRouterPort.port !== state.routerSettings.port
+  const routerDirty = routerDamaged || (parsedRouterPort.port ?? 0) !== state.routerSettings.port
   const savingPreference = busy.has('preference')
   const savingApplication = busy.has('application')
   const detectingApplications = busy.has('detectApplications')
@@ -385,8 +406,6 @@ function PanelContent({ frame, placement }: {
   const checkingDiagnostics = busy.has('check')
   const repairingLauncher = busy.has('repair')
   const selected = state.profiles.find(profile => profile.name === draft.profile)
-  const applications = state.applications ?? []
-  const selectedApp = applications.find(app => app.id === state.settings.defaultApp) ?? applications.find(app => app.id === state.defaultApp)
   const activeDefaultAppId = pendingDefaultApp ?? selectedApp?.id
   const detectionById = new Map(detection?.results.map(result => [result.id, result]) ?? [])
   const detectionSummary = detection ? formatDetectionSummary(detection, t) : undefined
@@ -573,7 +592,7 @@ function PanelContent({ frame, placement }: {
                 <div className="aaBridgeExpandCardBody">
                   {autoStartEnabled && (
                     <>
-                      <div className="aaBridgeAppGrid aaBridgeSubsetAppGrid" data-managing={managingApps ? '' : undefined}>
+                      <div className="aaBridgeAppGrid aaBridgeSubsetAppGrid">
                         <div className="aaBridgeSubsetSubHead">
                           <span className={field.labelGroup}>
                             <span className={field.label}>{t('autostart.configsLabel')}</span>
@@ -590,18 +609,6 @@ function PanelContent({ frame, placement }: {
                           >
                             {detectingApplications ? t('autostart.checking') : t('autostart.check')}
                           </Button>
-                          <Button
-                            variant={managingApps ? 'primary' : 'outline'}
-                            size="sm"
-                            disabled={detectingApplications || removingApplication || applications.length === 0}
-                            onClick={() => setManagingApps(current => !current)}
-                          >
-                            <span className="aaBridgeStableLabel">
-                              <span>{managingApps ? t('autostart.done') : t('autostart.manage')}</span>
-                              <span className="aaBridgeStableLabelReserve" aria-hidden="true">{t('autostart.manage')}</span>
-                              <span className="aaBridgeStableLabelReserve" aria-hidden="true">{t('autostart.done')}</span>
-                            </span>
-                          </Button>
                         </div>
 
                         {applications.map(app => {
@@ -609,58 +616,106 @@ function PanelContent({ frame, placement }: {
                           const icon = applicationIcons[app.kind]
                           const isDefault = activeDefaultAppId === app.id
                           const isCurrent = state.currentApp === app.id
+                          const isExpanded = expandedAppId === app.id
+                          const detailId = `${navId}-app-detail-${app.id}`
                           const check = detectionById.get(app.id)
                           return (
-                            <div key={app.id} className="aaBridgeAppRow">
-                              <span className={cua.application} style={{ minWidth: 0 }} title={applicationTooltip(app, t)}>
-                                {icon ? <img src={icon} width={32} height={32} alt="" draggable={false} /> : <span className={cua.iconPlaceholder} aria-hidden />}
-                                <span className="aaBridgeAppCopy">
-                                  <span className="aaBridgeAppTitleRow">
-                                    <span className={field.label}>{display.title}</span>
-                                    {isCurrent && <Tag tone="info" className={detail.statusTag}>{t('autostart.currentTag')}</Tag>}
-                                    {check && (!check.ok
-                                      ? <Tag tone="danger" className={detail.statusTag}>{t('autostart.unavailableTag')}</Tag>
-                                      : <Tag tone="success" className={detail.statusTag}>{check.running ? t('autostart.runningTag') : t('autostart.availableTag')}</Tag>)}
+                            <Fragment key={app.id}>
+                              <div className="aaBridgeAppRow">
+                                <span className={cua.application} style={{ minWidth: 0 }} title={applicationTooltip(app, t)}>
+                                  {app.kind === 'cli'
+                                    ? <CliAppIcon />
+                                    : icon
+                                      ? <img src={icon} width={32} height={32} alt="" draggable={false} />
+                                      : <span className={cua.iconPlaceholder} aria-hidden />}
+                                  <span className="aaBridgeAppCopy">
+                                    <span className="aaBridgeAppTitleRow">
+                                      <span className={field.label}>{display.title}</span>
+                                      {isCurrent && <Tag tone="info" className={detail.statusTag}>{t('autostart.currentTag')}</Tag>}
+                                      {check && (!check.ok
+                                        ? <Tag tone="danger" className={detail.statusTag}>{t('autostart.unavailableTag')}</Tag>
+                                        : <Tag tone="success" className={detail.statusTag}>{check.running ? t('autostart.runningTag') : t('autostart.availableTag')}</Tag>)}
+                                    </span>
+                                    {display.disambiguator && <span className={detail.subjectSpec}>{display.disambiguator}</span>}
+                                    {check && !check.ok && check.issues.length > 0 && (
+                                      <span className={detail.reason}>{check.issues.map(issue => formatApplicationIssue(issue, t)).join(t('autostart.issueJoiner'))}</span>
+                                    )}
                                   </span>
-                                  {display.disambiguator && <span className={detail.subjectSpec}>{display.disambiguator}</span>}
-                                  {check && !check.ok && check.issues.length > 0 && (
-                                    <span className={detail.reason}>{check.issues.map(issue => formatApplicationIssue(issue, t)).join(t('autostart.issueJoiner'))}</span>
-                                  )}
                                 </span>
-                              </span>
-                              {managingApps ? (
-                                <Button
-                                  key="remove"
-                                  variant="outline"
-                                  size="sm"
-                                  className={detail.danger}
-                                  icon={<IconTrashOutlineRegular size={13} />}
-                                  disabled={removingApplication || detectingApplications || isCurrent}
-                                  title={isCurrent ? t('autostart.cannotRemoveRunning') : t('autostart.removeConfigTitle')}
-                                  onClick={() => { void act('removeApplication', undefined, app.id) }}
-                                >
-                                  {removingId === app.id ? t('autostart.removing') : t('autostart.remove')}
-                                </Button>
-                              ) : (
-                                <CopyActionButton key="copy" text={`--app ${app.id}`} label={t('autostart.copyArgs')} copiedLabel={t('common.copied')} />
+                                <CopyActionButton text={`--app ${app.id}`} label={t('autostart.copyArgs')} copiedLabel={t('common.copied')} />
+                                <div className="aaBridgeAppControls">
+                                  <Switch
+                                    className="aaBridgeAppDefault"
+                                    label={isDefault
+                                      ? t('autostart.appDefaultActiveLabel', { title: display.title })
+                                      : t('autostart.appDefaultSetLabel', { title: display.title })}
+                                    title={isDefault
+                                      ? t('autostart.appDefaultActiveTitle')
+                                      : t('autostart.appDefaultSetTitle')}
+                                    checked={isDefault}
+                                    disabled={savingApplication || removingApplication}
+                                    onChange={next => {
+                                      if (next && !isDefault) {
+                                        void act('application', { ...state.settings, defaultApp: app.id, mode: 'desktop', profile: '' })
+                                      }
+                                    }}
+                                  />
+                                  <button
+                                    type="button"
+                                    className="aaBridgeExpanderBtn"
+                                    aria-expanded={isExpanded}
+                                    aria-controls={detailId}
+                                    aria-label={isExpanded
+                                      ? t('autostart.collapseAppDetailsLabel', { title: display.title })
+                                      : t('autostart.expandAppDetailsLabel', { title: display.title })}
+                                    title={isExpanded ? t('autostart.collapseDetailsTitle') : t('autostart.expandDetailsTitle')}
+                                    onClick={() => setExpandedAppId(current => current === app.id ? undefined : app.id)}
+                                  >
+                                    <IconChevronDownOutlineRegular size={12} />
+                                  </button>
+                                </div>
+                              </div>
+                              {isExpanded && (
+                                <div id={detailId} className="aaBridgeAppDetail">
+                                  <FactRow label={t('autostart.detailAppId')} value={app.id} />
+                                  {app.version && <FactRow label={t('autostart.detailVersion')} value={app.version} />}
+                                  <FactRow label={t('autostart.detailRuntime')} value={app.launcher.runtime} />
+                                  {app.cliEntry && <FactRow label={t('autostart.detailCliEntry')} value={app.cliEntry} />}
+                                  <FactRow label={t('autostart.detailDshHome')} value={app.dshHome} />
+                                  <FactRow label={t('autostart.detailProfileDir')} value={app.profileDirectory} />
+                                  {app.kind === 'cli' && (
+                                    <CliAppWebForm
+                                      key={app.id}
+                                      appId={app.id}
+                                      saved={state.settings.cliWeb?.[app.id]}
+                                      saving={busy.has('saveCliWeb')}
+                                      saveError={cliWebSaveError}
+                                      t={t}
+                                      onSave={(hostText, portText) => {
+                                        void act('saveCliWeb', applyCliWebDraft(state.settings, app.id, hostText, portText))
+                                      }}
+                                    />
+                                  )}
+                                  <div className="aaBridgeAppDetailActions">
+                                    <span className={field.hint}>
+                                      {isCurrent
+                                        ? t('autostart.removeCurrentHint')
+                                        : t('autostart.removeConfigHint')}
+                                    </span>
+                                    <Button
+                                      variant="outline"
+                                      size="sm"
+                                      className={detail.danger}
+                                      icon={<IconTrashOutlineRegular size={13} />}
+                                      disabled={removingApplication || detectingApplications || isCurrent}
+                                      onClick={() => { void act('removeApplication', undefined, app.id) }}
+                                    >
+                                      {removingId === app.id ? t('autostart.removing') : t('autostart.remove')}
+                                    </Button>
+                                  </div>
+                                </div>
                               )}
-                              <Switch
-                                className="aaBridgeAppDefault"
-                                label={isDefault
-                                  ? t('autostart.appDefaultActiveLabel', { title: display.title })
-                                  : t('autostart.appDefaultSetLabel', { title: display.title })}
-                                title={isDefault
-                                  ? t('autostart.appDefaultActiveTitle')
-                                  : t('autostart.appDefaultSetTitle')}
-                                checked={isDefault}
-                                disabled={savingApplication || removingApplication}
-                                onChange={next => {
-                                  if (next && !isDefault) {
-                                    void act('application', { ...state.settings, defaultApp: app.id, mode: 'desktop', profile: '' })
-                                  }
-                                }}
-                              />
-                            </div>
+                            </Fragment>
                           )
                         })}
                       </div>
@@ -880,5 +935,76 @@ function PlacementSection({ placement }: { placement: BridgePlacement }) {
         />
       )}
     </SettingsGroup>
+  )
+}
+
+function CliAppWebForm({ appId, saved, saving, saveError, t, onSave }: {
+  appId: string
+  saved: CliWebStartupOptions | undefined
+  saving: boolean
+  saveError: string
+  t: PanelTranslate
+  onSave: (hostText: string, portText: string) => void
+}) {
+  const [portText, setPortText] = useState(saved?.port !== undefined ? String(saved.port) : '')
+  const [hostText, setHostText] = useState(saved?.host ?? '')
+  const savedKey = JSON.stringify(saved ?? null)
+
+  useEffect(() => {
+    setPortText(saved?.port !== undefined ? String(saved.port) : '')
+    setHostText(saved?.host ?? '')
+  }, [savedKey])
+
+  const parsedPort = parsePortInput(portText)
+  const parsedHost = validateCliWebHost(hostText)
+  const dirty = !parsedPort.valid
+    || parsedPort.port !== saved?.port
+    || !parsedHost.valid
+    || parsedHost.host !== (saved?.host ?? '')
+  const invalid = saving || !parsedPort.valid || !parsedHost.valid
+
+  return (
+    <div className="aaBridgeAppDetailForm">
+      <SettingsForm
+        state={{ available: true, writable: true, dirty, invalid, saving, failed: saveError !== '' }}
+        labels={{ unavailable: '', readOnly: '', saveFailed: saveError, save: t('common.save'), saving: t('common.saving') }}
+        onSave={() => { onSave(hostText, portText) }}
+        onDiscard={() => {}}
+      >
+        <SettingsValueField
+          id={`agent-bridge-cli-web-port-${appId}`}
+          label={t('autostart.cliWebPortLabel')}
+          numeric
+          placeholder="3080"
+          hint={t('autostart.cliWebPortHint')}
+          text={portText}
+          invalid={!parsedPort.valid}
+          invalidLabel={t('autostart.cliWebPortInvalid')}
+          overridden={false}
+          overriddenLabel=""
+          resetLabel=""
+          onReset={() => {}}
+          disabled={saving}
+          onEdit={setPortText}
+        />
+        <SettingsValueField
+          id={`agent-bridge-cli-web-host-${appId}`}
+          label={t('autostart.cliWebHostLabel')}
+          placeholder="127.0.0.1"
+          hint={t('autostart.cliWebHostHint')}
+          text={hostText}
+          invalid={!parsedHost.valid}
+          invalidLabel={!parsedHost.valid && parsedHost.reason === 'wildcard'
+            ? t('autostart.cliWebHostWildcard')
+            : t('autostart.cliWebHostInvalid')}
+          overridden={false}
+          overriddenLabel=""
+          resetLabel=""
+          onReset={() => {}}
+          disabled={saving}
+          onEdit={setHostText}
+        />
+      </SettingsForm>
+    </div>
   )
 }
