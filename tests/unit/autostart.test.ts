@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import vm from 'node:vm'
 import test from 'node:test'
-import { appBundle, BACKGROUND_ARGUMENT, desktopLaunch, INSPECTOR_HIDE_FIRST_SHOW_SCRIPT, isEndpointReachable, launchEnvironment, startDesktop,
+import { appBundle, BACKGROUND_ARGUMENT, desktopLaunch, INSPECTOR_HIDE_FIRST_SHOW_SCRIPT, isEndpointReachable, launchEnvironment, probeListenPort, startDesktop,
   waitForDsh, waitWhileRunning, windowsPowerShell, windowsTasklist, withInspectArgument,
   type DesktopLaunch, type RunPowerShell, type ScriptResult, type Spawn } from '../../src/autostart.js'
 
@@ -641,4 +641,15 @@ test('isEndpointReachable checks TCP reachability, and waitForDsh / waitWhileRun
   }, { spawn: preExitedSpawn.spawn, env: {}, inspectPort: async () => closedPort, inspectTimeoutMs: 5_000 })
   assert.ok(Date.now() - t0 < 1_000)
   assert.match(preExited.notHidden ?? '', /提前退出/u)
+})
+
+test('probeListenPort distinguishes free and busy loopback TCP ports', async (t) => {
+  const server = createNetServer()
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())))
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const port = (server.address() as AddressInfo).port
+  assert.equal(await probeListenPort(port, '127.0.0.1'), 'busy')
+
+  await new Promise<void>(resolve => server.close(() => resolve()))
+  assert.equal(await probeListenPort(port, '127.0.0.1'), 'available')
 })

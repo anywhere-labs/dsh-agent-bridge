@@ -56,6 +56,8 @@ export interface DesktopLaunch {
    * over loopback CDP to swallow the first top-level resizable window's initial reveal, then close the inspector.
    */
   readonly inspectorHiddenStart?: boolean
+  /** Headless child process owned by this launcher: terminate its process tree if startup times out or is aborted. */
+  readonly killOnFailure?: boolean
 }
 
 /** The `.app` bundle whose main executable is `executable` (`…/Name.app/Contents/MacOS/Name`). */
@@ -93,6 +95,14 @@ const NODE_MODE_VARIABLES = /^(?:ELECTRON_RUN_AS_NODE|ELECTRON_NO_ATTACH_CONSOLE
 /** The environment of a directly started app: this one without the Node-mode variables. */
 export function launchEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(env).filter(([name]) => !NODE_MODE_VARIABLES.test(name)))
+}
+
+/** Validated `DSH_AGENT_BRIDGE_PORT` override from environment, when configured. */
+export function envBridgePort(env: NodeJS.ProcessEnv): number | undefined {
+  const raw = env.DSH_AGENT_BRIDGE_PORT?.trim()
+  if (!raw) return undefined
+  const parsed = Number(raw)
+  return Number.isInteger(parsed) && parsed >= 0 && parsed <= 65535 ? parsed : undefined
 }
 
 export type Spawn = (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess
@@ -676,6 +686,26 @@ export function isEndpointReachable(routerUrl: string, timeoutMs = 500): Promise
     socket.once('connect', () => finish(true))
     socket.once('timeout', () => finish(false))
     socket.once('error', () => finish(false))
+  })
+}
+
+/** Check whether a local TCP host/port can be bound cleanly before launching a fixed-port server. */
+export function probeListenPort(port: number, host = '127.0.0.1'): Promise<'available' | 'busy' | 'error'> {
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) return Promise.resolve('error')
+  return new Promise(resolve => {
+    const server = createServer()
+    let settled = false
+    const finish = (outcome: 'available' | 'busy' | 'error') => {
+      if (settled) return
+      settled = true
+      resolve(outcome)
+    }
+    server.once('error', (error: NodeJS.ErrnoException) => {
+      finish(error.code === 'EADDRINUSE' ? 'busy' : 'error')
+    })
+    server.listen(port, host, () => {
+      server.close(() => finish('available'))
+    })
   })
 }
 

@@ -4,9 +4,12 @@ import { win32 } from 'node:path'
 import type { EndpointRecord } from './endpoint.js'
 import type { LauncherTarget } from './launcher.js'
 
+export const APPLICATION_KINDS = ['next', 'beta', 'official', 'cli', 'other'] as const
+export type ApplicationKind = (typeof APPLICATION_KINDS)[number]
+
 export interface Application {
   id: string
-  kind: 'next' | 'beta' | 'official' | 'other'
+  kind: ApplicationKind
   bundleId: string
   name: string
   version: string
@@ -17,6 +20,7 @@ export interface Application {
   background: boolean
   registeredAt: string
   launcher: LauncherTarget
+  cliEntry?: string
 }
 
 /** Ignore malformed additive metadata or bare dev Electron binaries that cannot launch DSH standalone. */
@@ -24,13 +28,19 @@ export function parseApplication(value: unknown): Application | undefined {
   if (!value || typeof value !== 'object') return undefined
   const a = value as Application
   if (typeof a.id !== 'string' || !/^[a-f0-9]{24}$/u.test(a.id)
-    || !['next', 'beta', 'official', 'other'].includes(a.kind) || typeof a.background !== 'boolean'
+    || !APPLICATION_KINDS.includes(a.kind) || typeof a.background !== 'boolean'
     || !['bundleId', 'name', 'version', 'bridgeVersion', 'dshHome', 'profileDirectory', 'profile', 'registeredAt']
       .every(key => typeof (value as Record<string, unknown>)[key] === 'string')
     || typeof a.launcher?.runtime !== 'string' || typeof a.launcher.script !== 'string'
     || typeof a.launcher.electron !== 'boolean') return undefined
+  if (a.kind === 'cli') {
+    if (typeof a.cliEntry !== 'string' || !a.cliEntry.trim()) return undefined
+    if (!/^[\w-]{1,80}$/u.test(a.profile) || a.profile.toLowerCase() === 'desktop') return undefined
+    return { ...a, background: applicationSupportsBackground(a), cliEntry: a.cliEntry }
+  }
   if (isBareElectronApplication(a)) return undefined
-  return { ...a, background: applicationSupportsBackground(a) }
+  const { cliEntry: _cliEntry, ...desktopApp } = a
+  return { ...desktopApp, background: applicationSupportsBackground(a) }
 }
 
 /** Bare dev Electron binaries (`electron` / `electron.exe` without packaged app metadata) open `default_app.asar` when launched standalone. */
@@ -85,6 +95,7 @@ const MIN_BACKGROUND_VERSION: Record<'next' | 'beta', ParsedSemver> = {
 
 /** Whether `version` of a Next/Beta package supports `--next-background`, or `undefined` when unparseable. */
 export function supportsBackgroundVersion(kind: Application['kind'], version: string): boolean | undefined {
+  if (kind === 'cli') return true
   if (kind !== 'next' && kind !== 'beta') return false
   const parsed = parseSemver(version)
   if (!parsed) return undefined

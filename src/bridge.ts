@@ -11,15 +11,15 @@ import type { Context } from '@deepseek-ai/cordis'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import { type LogContext, type LogLevel, type RpcLogger } from 'meshcall'
 import { randomUUID } from 'node:crypto'
-import { chmod, lstat, mkdir, readdir, rm, stat } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readdir, realpath, rm, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { format } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { DshAapHandler } from './aap/handler.js'
 import { startBridgeLocalRouter, type BridgeLocalRouterHandle } from './aap/local-router.js'
 import { AcpConnection } from './acp/connection.js'
-import { applications, identifyApplication, registerApplication, unregisterApplication, type Application } from './applications.js'
+import { applications, identifyApplication, registerApplication, unregisterApplication, type Application, type ProfileRuntimeInfo } from './applications.js'
 import { CONTRACT_VERSION, PROTOCOL, RPC_SERVICE, type AapEndpointInfo, type BridgeInfo } from './contract.js'
 import { processAlive, readRecords, writeRecord, type EndpointRecord } from './endpoint.js'
 import { DshHost } from './host/dsh-host.js'
@@ -126,7 +126,7 @@ export class AcpBridge implements AcpServer {
   private closed = false
   private starting: Promise<void> | undefined
 
-  constructor(ctx: Context, private readonly options: BridgeOptions, private readonly log: Log) {
+  constructor(private readonly ctx: Context, private readonly options: BridgeOptions, private readonly log: Log) {
     this.host = new DshHost(ctx, log)
     this.hub = new InteractionHub(ctx, log)
     this.aap = new DshAapHandler(this.host, this.hub, log, {
@@ -197,9 +197,45 @@ export class AcpBridge implements AcpServer {
 
   get currentApplicationId(): string | undefined { return this.applicationId }
 
+  private runtimeProfile(): ProfileRuntimeInfo {
+    const profileCtx = this.ctx.get('profileContext' as never) as {
+      name?: unknown
+      dir?: unknown
+      home?: unknown
+      installAnchor?: unknown
+      startedBundles?: unknown
+    } | undefined
+    const name = typeof profileCtx?.name === 'string' && profileCtx.name.trim() ? profileCtx.name.trim() : undefined
+    const dir = typeof profileCtx?.dir === 'string' && profileCtx.dir ? profileCtx.dir : undefined
+    const home = typeof profileCtx?.home === 'string' && profileCtx.home ? profileCtx.home : undefined
+    const installAnchor = typeof profileCtx?.installAnchor === 'string' && profileCtx.installAnchor ? profileCtx.installAnchor : undefined
+    const startedBundles = Array.isArray(profileCtx?.startedBundles)
+      ? profileCtx.startedBundles.filter((b): b is string => typeof b === 'string')
+      : undefined
+    const hasWebApp = Boolean(this.ctx.get('webApp' as never) || this.ctx.get('webServer' as never))
+    const entryScript = process.argv[1] || undefined
+    return {
+      ...(name ? { name } : {}),
+      ...(dir ? { dir } : {}),
+      ...(home ? { home } : {}),
+      ...(installAnchor ? { installAnchor } : {}),
+      ...(startedBundles ? { startedBundles } : {}),
+      hasWebApp,
+      ...(entryScript ? { entryScript } : {}),
+    }
+  }
+
+  get profileName(): string {
+    const info = this.runtimeProfile()
+    return info.name || basename(info.dir || process.cwd())
+  }
+
   async ensureApplicationRegistered(): Promise<Application | undefined> {
     if (!this.launcher || this.closed) return undefined
-    return this.register(this.launcher.target)
+    const profileInfo = this.runtimeProfile()
+    const rawProfileDir = profileInfo.dir ?? process.cwd()
+    const profileDirectory = await realpath(rawProfileDir).catch(() => rawProfileDir)
+    return this.register(this.launcher.target, profileDirectory, profileInfo)
   }
 
   async repairLauncher(): Promise<void> {
@@ -277,15 +313,19 @@ export class AcpBridge implements AcpServer {
       fields: { port: router.port },
     })
 
+    const profileInfo = this.runtimeProfile()
+    const rawProfileDir = profileInfo.dir ?? process.cwd()
+    const profileDirectory = await realpath(rawProfileDir).catch(() => rawProfileDir)
+    const dshHome = profileInfo.home ?? resolveDshHome()
     // DSH Desktop runs its host with ELECTRON_RUN_AS_NODE=1, which proves its binary allows
     // Node mode. Any other Electron host could start a second app instead: use Node from PATH.
     const electron = Boolean(process.versions.electron)
     const runtime = electron && process.env.ELECTRON_RUN_AS_NODE !== '1' ? 'node' : process.execPath
     const launcher: LauncherTarget = {
       runtime, electron: electron && runtime === process.execPath,
-      script: fileURLToPath(new URL('./stdio.js', import.meta.url)), home, dshHome: resolveDshHome(),
+      script: fileURLToPath(new URL('./stdio.js', import.meta.url)), home, dshHome,
     }
-    const application = await this.register(launcher)
+    const application = await this.register(launcher, profileDirectory, profileInfo)
     const record: EndpointRecord = {
       v: CONTRACT_VERSION,
       protocol: 'meshcall',
@@ -299,7 +339,7 @@ export class AcpBridge implements AcpServer {
       aap_protocol_version: AAP_PROTOCOL_VERSION,
       bridge_version: BRIDGE_VERSION,
       ...(RUNTIME_VERSION ? { runtime_version: RUNTIME_VERSION } : {}),
-      profile_directory: process.cwd(),
+      profile_directory: profileDirectory,
       ...(application ? { application } : {}),
       launcher,
     }
@@ -315,10 +355,10 @@ export class AcpBridge implements AcpServer {
    * without it, so a failure is only logged. The record names the app all the same: a registration from before
    * stays the one it belongs to.
    */
-  private async register(launcher: LauncherTarget): Promise<Application | undefined> {
+  private async register(launcher: LauncherTarget, profileDirectory: string, profileInfo: ProfileRuntimeInfo): Promise<Application | undefined> {
     let application: Application | undefined
     try {
-      application = await identifyApplication(launcher, process.cwd(), BRIDGE_VERSION)
+      application = await identifyApplication(launcher, profileDirectory, BRIDGE_VERSION, profileInfo)
       if (!application) return undefined
       this.applicationId = application.id
       await registerApplication(this.options.home, application)

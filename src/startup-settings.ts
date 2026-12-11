@@ -1,6 +1,7 @@
 /** Machine-local launch preferences survive Host shutdown; atomic owner-only files. */
+import { normalizeCliWebOptions } from './cli-web-options.js'
 import { createJsonStore, writePrivateJson } from './json-store.js'
-import { DEFAULT_STARTUP, type StartupSettings } from './management-contract.js'
+import { DEFAULT_STARTUP, type CliWebStartupOptions, type StartupSettings } from './management-contract.js'
 
 export { writePrivateJson }
 
@@ -25,6 +26,15 @@ export function parseStartup(value: unknown): StartupSettings {
       applications[id] = { mode: parsed.mode, profile: parsed.profile, dshHome: entry.dshHome }
     }
   }
+  const cliWeb: Record<string, CliWebStartupOptions> = {}
+  if (s.cliWeb !== undefined) {
+    if (!s.cliWeb || typeof s.cliWeb !== 'object' || Array.isArray(s.cliWeb)) throw new Error('Invalid CLI web startup options')
+    for (const [id, raw] of Object.entries(s.cliWeb)) {
+      if (!/^[a-f0-9]{24}$/u.test(id)) throw new Error('Invalid application ID in CLI web startup options')
+      const normalized = normalizeCliWebOptions(raw)
+      if (normalized) cliWeb[id] = normalized
+    }
+  }
   return {
     enabled: s.enabled,
     mode: s.mode,
@@ -32,6 +42,7 @@ export function parseStartup(value: unknown): StartupSettings {
     profile: s.profile,
     ...(typeof s.defaultApp === 'string' ? { defaultApp: s.defaultApp } : {}),
     ...(s.applications === undefined ? {} : { applications }),
+    ...(Object.keys(cliWeb).length > 0 ? { cliWeb } : {}),
   }
 }
 

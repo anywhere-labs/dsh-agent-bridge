@@ -1,7 +1,7 @@
 /** Use the official Desktop's public CLI environment; never boot its reserved desktop Profile. */
 import { access, readdir, readFile, realpath } from 'node:fs/promises'
 import { dirname, join, relative, resolve } from 'node:path'
-import { appBundle, type DesktopLaunch } from './autostart.js'
+import { appBundle, envBridgePort, type DesktopLaunch } from './autostart.js'
 import type { ProfileCheck } from './management-contract.js'
 export const BRIDGE_PACKAGE = '@agents-anywhere/dsh-agent-bridge'
 export async function exists(path: string): Promise<boolean> { try { await access(path); return true } catch { return false } }
@@ -31,12 +31,17 @@ export async function listProfiles(dshHome: string): Promise<ProfileCheck[]> {
   try { names = await readdir(join(dshHome, 'profiles')) } catch { return [] }
   return Promise.all(names.filter(name => /^[\w-]{1,80}$/u.test(name)).sort().map(name => checkProfile(dshHome, name)))
 }
-export async function cliLaunch(executable: string, platform: NodeJS.Platform, dshHome: string, profile: string): Promise<DesktopLaunch> {
+export async function cliLaunch(executable: string, platform: NodeJS.Platform, dshHome: string, profile: string, env: NodeJS.ProcessEnv = process.env): Promise<DesktopLaunch> {
   const entry = bundledCli(executable, platform)
   if (!entry || !await exists(entry)) throw new Error('This installation does not provide the official Desktop CLI')
   const check = await checkProfile(dshHome, profile)
   if (!check.valid) throw new Error(check.reason)
+  const bridgePort = envBridgePort(env)
   return { name: `DSH (${profile})`, command: executable,
-    args: ['--expose-internals', entry, '--profile', profile, '--no-open', '--port', '0'], waitForExit: false, windowsHide: true,
-    environment: { ELECTRON_RUN_AS_NODE: '1', DSH_HOME: resolve(dshHome) }, cwd: join(dshHome, 'profiles', profile) }
+    args: ['--expose-internals', entry, '--profile', profile, '--no-open', '--port', '0'], waitForExit: false, windowsHide: true, killOnFailure: true,
+    environment: {
+      ELECTRON_RUN_AS_NODE: '1',
+      DSH_HOME: resolve(dshHome),
+      ...(bridgePort !== undefined ? { DSH_AGENT_BRIDGE_PORT: String(bridgePort) } : {}),
+    }, cwd: join(dshHome, 'profiles', profile) }
 }
