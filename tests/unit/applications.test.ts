@@ -949,6 +949,35 @@ test('CLI registrations persist, validate, prune, check siblings, and build head
   const invalidIgnored = applicationLaunch(webApp, 'darwin', { PATH: '/usr/bin' }, { host: '0.0.0.0', port: 80 })!
   assert.deepEqual(invalidIgnored.args, [cliEntry, '--profile', 'web', '--no-open'])
 
+  // Custom cliWeb launch command takes highest priority over host, port, and default args.
+  const commandOverride = applicationLaunch(
+    { ...webApp, launcher: { ...webApp.launcher, electron: true } },
+    'darwin',
+    { PATH: '/usr/bin', DSH_AGENT_BRIDGE_PORT: '19000' },
+    { host: '10.0.0.7', port: 8080, command: '  dsh --profile work --no-open --port 4000  ' },
+  )!
+  assert.equal(commandOverride.command, 'dsh --profile work --no-open --port 4000')
+  assert.deepEqual(commandOverride.args, [])
+  assert.equal(commandOverride.shell, true)
+  assert.equal(commandOverride.waitForExit, false)
+  assert.equal(commandOverride.windowsHide, true)
+  assert.equal(commandOverride.killOnFailure, true)
+  assert.equal(commandOverride.cwd, webDir)
+  assert.equal(commandOverride.environment?.DSH_HOME, dshHome)
+  assert.equal(commandOverride.environment?.DSH_AGENT_BRIDGE_PORT, '19000')
+  assert.equal(commandOverride.environment?.ELECTRON_RUN_AS_NODE, undefined)
+
+  const winCmdOverride = applicationLaunch(
+    winCli,
+    'win32',
+    { Path: 'C:\\Windows\\System32' },
+    { host: '127.0.0.1', port: 3080, command: 'dsh --profile work --no-open' },
+  )!
+  assert.equal(winCmdOverride.command, 'dsh --profile work --no-open')
+  assert.deepEqual(winCmdOverride.args, [])
+  assert.equal(winCmdOverride.shell, true)
+  assert.equal(winCmdOverride.environment?.Path, 'C:\\nvm4w\\nodejs;C:\\Windows\\System32')
+
   // Removing or pruning CLI registrations reconciles startup.cliWeb.
   await writeFile(cliEntry, '')
   await registerApplication(bridgeHome, webApp)

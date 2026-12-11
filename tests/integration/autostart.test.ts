@@ -256,7 +256,67 @@ setInterval(() => {}, 10_000)
   }
   spawnedPid = undefined
 
+  // Custom cliWeb.command takes highest priority: skips host/port checks & connects to custom profile.
+  await rm(join(acpHome, 'endpoints'), { recursive: true, force: true })
+  await rm(receiptFile, { force: true })
+  const customWorkDir = join(dshHome, 'profiles', 'custom-work')
+  const customCmdEntry = join(root, 'custom-cmd.mjs')
+  await mkdir(customWorkDir, { recursive: true })
+  await writeFile(customCmdEntry, `
+import { writeFileSync } from 'node:fs'
+import { Context } from ${JSON.stringify(cordisUrl)}
+import * as bridge from ${JSON.stringify(pluginUrl)}
+
+writeFileSync(${JSON.stringify(receiptFile)}, JSON.stringify({
+  argv: process.argv.slice(2),
+  pid: process.pid,
+}))
+
+const ctx = new Context()
+ctx.provide('sessionController', {})
+ctx.provide('workspaceRegistry', {})
+ctx.provide('profileContext', {
+  name: 'custom-work',
+  dir: ${JSON.stringify(customWorkDir)},
+  patchPath: ${JSON.stringify(join(customWorkDir, 'cordis.patch.yml'))},
+  installAnchor: ${JSON.stringify(join(cliDir, 'package.json'))},
+  cwd: process.cwd(),
+  home: ${JSON.stringify(dshHome)},
+  startedBundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'],
+  overlayPaths: [],
+  telemetryDisabledEnv: undefined,
+})
+const shutdown = () => { void ctx.fiber.dispose().finally(() => process.exit(0)) }
+process.on('SIGTERM', shutdown)
+process.on('SIGINT', shutdown)
+await ctx.plugin(bridge, { home: ${JSON.stringify(acpHome)}, connectorAutoStart: false }).await()
+setInterval(() => {}, 10_000)
+`)
+  const customCmd = `"${process.execPath}" "${customCmdEntry}" --profile custom-work --no-open`
+  await writeStartup(acpHome, {
+    enabled: true,
+    mode: 'desktop',
+    timeoutSeconds: 20,
+    profile: '',
+    defaultApp: cliApp.id,
+    cliWeb: { [cliApp.id]: { host: '127.0.0.1', port: busyPort, command: customCmd } },
+  })
+  const customCmdRun = await runExecFile(process.execPath, [STDIO_BIN, '--ensure-started', '--home', acpHome], {
+    timeout: 25_000,
+  })
+  assert.doesNotMatch(customCmdRun.stderr, /已被占用/)
+  const cmdReceipt = JSON.parse(await readFile(receiptFile, 'utf8')) as { argv: string[]; pid: number }
+  spawnedPid = cmdReceipt.pid
+  assert.deepEqual(cmdReceipt.argv, ['--profile', 'custom-work', '--no-open'])
+
+  process.kill(spawnedPid, 'SIGTERM')
+  for (let i = 0; i < 40 && isPidAlive(spawnedPid); i++) {
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+  spawnedPid = undefined
+
   // Clean up any stale endpoints before testing timeout termination of a non-ready CLI process.
+  await writeStartup(acpHome, { enabled: true, mode: 'desktop', timeoutSeconds: 20, profile: '', defaultApp: cliApp.id })
   await rm(join(acpHome, 'endpoints'), { recursive: true, force: true })
   await rm(receiptFile, { force: true })
   await writeFile(cliEntry, `

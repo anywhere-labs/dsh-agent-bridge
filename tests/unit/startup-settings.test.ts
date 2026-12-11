@@ -7,7 +7,7 @@ import { DEFAULT_ROUTER_SETTINGS, DEFAULT_STARTUP } from '../../src/management-c
 import { parseRouterSettings, readRouterSettings, writeRouterSettings } from '../../src/router-settings.js'
 import { parseStartup, readStartup, writeStartup } from '../../src/startup-settings.js'
 import { checkProfile, cliLaunch, bundledCli, BRIDGE_PACKAGE } from '../../src/cli-launch.js'
-import { applyCliWebDraft, normalizeCliWebOptions, parsePortInput, validateCliWebHost } from '../../src/cli-web-options.js'
+import { applyCliWebDraft, normalizeCliWebOptions, parsePortInput, validateCliWebCommand, validateCliWebHost } from '../../src/cli-web-options.js'
 
 test('startup preferences survive process restart and reject malformed configuration without enabling startup', async () => {
   const home = await mkdtemp(join(tmpdir(), 'acp-settings-'))
@@ -131,4 +131,26 @@ test('CLI web listen options validate hosts/ports, strip defaults, and persist c
 
   assert.throws(() => parseStartup({ ...DEFAULT_STARTUP, cliWeb: { 'bad-id': { port: 8080 } } }), /Invalid application ID/u)
   assert.throws(() => parseStartup({ ...DEFAULT_STARTUP, cliWeb: { [appId]: { host: '::' } } }), /wildcard/u)
+
+  // Custom CLI launch command validation, trimming, coexistence, and clearing.
+  assert.deepEqual(validateCliWebCommand('  dsh --profile work --no-open  '), { valid: true, command: 'dsh --profile work --no-open' })
+  assert.deepEqual(validateCliWebCommand('   '), { valid: true, command: '' })
+  assert.deepEqual(validateCliWebCommand('line1\nline2'), { valid: false, reason: 'multiline' })
+  assert.deepEqual(validateCliWebCommand('a'.repeat(2049)), { valid: false, reason: 'too-long' })
+  assert.deepEqual(normalizeCliWebOptions({ command: '  dsh --profile work --no-open  ' }), { command: 'dsh --profile work --no-open' })
+  assert.equal(normalizeCliWebOptions({ command: '   ' }), undefined)
+  assert.throws(() => normalizeCliWebOptions({ command: 123 }), /Invalid CLI launch command/u)
+  assert.throws(() => normalizeCliWebOptions({ command: 'echo 1\necho 2' }), /multi-line/u)
+  assert.throws(() => normalizeCliWebOptions({ command: 'x'.repeat(2049) }), /maximum length/u)
+
+  const withCmdAndHost = applyCliWebDraft(DEFAULT_STARTUP, appId, '10.0.0.7', '8080', '  dsh --profile work --no-open  ')
+  assert.deepEqual(parseStartup(withCmdAndHost).cliWeb, {
+    [appId]: { host: '10.0.0.7', port: 8080, command: 'dsh --profile work --no-open' },
+  })
+  const clearedCmdOnly = applyCliWebDraft(withCmdAndHost, appId, '10.0.0.7', '8080', '')
+  assert.deepEqual(parseStartup(clearedCmdOnly).cliWeb, {
+    [appId]: { host: '10.0.0.7', port: 8080 },
+  })
+  const clearedAll = applyCliWebDraft(clearedCmdOnly, appId, '', '', '')
+  assert.equal(clearedAll.cliWeb, undefined)
 })

@@ -100,6 +100,20 @@ export function validateCliWebHost(raw: string): CliWebHostValidation {
   return { valid: false, reason: 'invalid' }
 }
 
+export type CliWebCommandValidation =
+  | { valid: true; command: string }
+  | { valid: false; reason: 'multiline' | 'too-long' }
+
+const MAX_CLI_WEB_COMMAND_LENGTH = 2048
+
+export function validateCliWebCommand(raw: string): CliWebCommandValidation {
+  if (/[\r\n\0]/u.test(raw)) return { valid: false, reason: 'multiline' }
+  const trimmed = raw.trim()
+  if (trimmed === '') return { valid: true, command: '' }
+  if (trimmed.length > MAX_CLI_WEB_COMMAND_LENGTH) return { valid: false, reason: 'too-long' }
+  return { valid: true, command: trimmed }
+}
+
 export function normalizeCliWebOptions(raw: unknown): CliWebStartupOptions | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error('Invalid CLI web startup options')
@@ -123,19 +137,39 @@ export function normalizeCliWebOptions(raw: unknown): CliWebStartupOptions | und
     }
     port = entry.port
   }
-  if (!host && port === undefined) return undefined
+  let command = ''
+  if (entry.command !== undefined) {
+    if (typeof entry.command !== 'string') throw new Error('Invalid CLI launch command')
+    const checked = validateCliWebCommand(entry.command)
+    if (!checked.valid) {
+      throw new Error(checked.reason === 'multiline'
+        ? 'Invalid CLI launch command: multi-line commands are not allowed'
+        : 'Invalid CLI launch command: exceeds maximum length')
+    }
+    command = checked.command
+  }
+  if (!host && port === undefined && !command) return undefined
   return {
     ...(host ? { host } : {}),
     ...(port !== undefined ? { port } : {}),
+    ...(command ? { command } : {}),
   }
 }
 
-export function applyCliWebDraft(settings: StartupSettings, appId: string, hostText: string, portText: string): StartupSettings {
+export function applyCliWebDraft(
+  settings: StartupSettings,
+  appId: string,
+  hostText: string,
+  portText: string,
+  commandText = '',
+): StartupSettings {
   const checkedHost = validateCliWebHost(hostText)
   const parsedPort = parsePortInput(portText)
+  const checkedCommand = validateCliWebCommand(commandText)
   const normalized = normalizeCliWebOptions({
     ...(checkedHost.valid && checkedHost.host ? { host: checkedHost.host } : {}),
     ...(parsedPort.valid && parsedPort.port !== undefined ? { port: parsedPort.port } : {}),
+    ...(checkedCommand.valid && checkedCommand.command ? { command: checkedCommand.command } : {}),
   })
   const nextMap: Record<string, CliWebStartupOptions> = { ...(settings.cliWeb ?? {}) }
   if (normalized) nextMap[appId] = normalized

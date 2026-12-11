@@ -240,7 +240,8 @@ async function connect(options: Options, signal?: AbortSignal): Promise<DshConne
     if (settings.mode === 'cli' && !scoped) throw new Error('Please select and save the startup application in the Bridge panel again')
     if (!target && settings.defaultApp) throw new Error('默认应用已不可用，请打开另一个 DSH 并在插件面板选择默认应用。')
     let cliWeb = target?.kind === 'cli' ? settings.cliWeb?.[target.id] : undefined
-    if (cliWeb?.port && cliWeb.port > 0) {
+    const hasCustomCliCommand = Boolean(cliWeb?.command)
+    if (!hasCustomCliCommand && cliWeb?.port && cliWeb.port > 0) {
       const probe = await probeListenPort(cliWeb.port, cliWeb.host || '127.0.0.1')
       if (probe === 'busy') {
         process.stderr.write(`dsh-agent-bridge: 配置的 Web 端口 ${cliWeb.port} 已被占用，已自动改用随机端口。\n`)
@@ -252,7 +253,7 @@ async function connect(options: Options, signal?: AbortSignal): Promise<DshConne
       : applicationLaunch(target, process.platform, process.env, cliWeb)
       : desktopLaunch(process.execPath, process.platform, Boolean(process.versions.electron))
     if (!launch) throw new Error('没有找到正在运行的 DSH。请打开 DSH 并启用 Agent Bridge 插件。')
-    strict = Boolean(target)
+    strict = Boolean(target) && !hasCustomCliCommand
     if (target && scoped?.mode === 'cli') profileDirectory = await realpath(join(scoped.dshHome, 'profiles', scoped.profile))
     if (target && !applicationSupportsBackground(target) && scoped?.mode !== 'cli' && !launch.hiddenStart && !launch.inspectorHiddenStart) process.stderr.write(`dsh-agent-bridge: ${launch.name} 启动时可能显示窗口。\n`)
     return startAndConnect(options, launch, apps, attempt, signal)
