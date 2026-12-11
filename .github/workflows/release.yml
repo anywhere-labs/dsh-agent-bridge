@@ -104,7 +104,7 @@ jobs:
           PKG_NAME: ${{ steps.meta.outputs.name }}
           PKG_VERSION: ${{ steps.meta.outputs.version }}
           NPM_TAG: ${{ steps.meta.outputs.npm_tag }}
-          TARBALL: _release/${{ steps.meta.outputs.tarball }}
+          TARBALL: ./_release/${{ steps.meta.outputs.tarball }}
           NPM_TOKEN_SECRET: ${{ secrets.NPM_TOKEN }}
         run: |
           # Ensure npm >= 11.5.1 for OIDC Trusted Publishing when publishing without a token.
