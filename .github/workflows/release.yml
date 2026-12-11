@@ -99,7 +99,7 @@ jobs:
           ls -la _release
 
       - name: Publish to npm
-        if: ${{ inputs.dry_run != true && inputs.publish_npm != false }}
+        if: ${{ github.event_name == 'push' || (!inputs.dry_run && inputs.publish_npm) }}
         env:
           PKG_NAME: ${{ steps.meta.outputs.name }}
           PKG_VERSION: ${{ steps.meta.outputs.version }}
@@ -138,7 +138,7 @@ jobs:
           fi
 
       - name: Create or update GitHub Release
-        if: ${{ inputs.dry_run != true }}
+        if: ${{ github.event_name == 'push' || !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
