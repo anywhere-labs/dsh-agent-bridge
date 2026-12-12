@@ -53,13 +53,13 @@ test('declares upstream DSH bundle and client manifest fields cleanly', () => {
   assert.equal(manifest.exports['./icon'], './icon.svg')
 })
 
-test('engines.dsh covers supported 0.2.2 and 0.2.3 releases including devDependencies runtime', () => {
+test('engines.dsh covers supported 0.2.2 through 0.3.x releases including devDependencies runtime', () => {
   const range = manifest.engines.dsh
   assert.ok(range, 'engines.dsh must be declared')
-  const probes = ['0.2.1', '0.2.2-rc.1', '0.2.2', '0.2.3-alpha.1', '0.2.3-alpha.4', '0.2.9', '0.3.0-alpha.1', '0.3.0']
+  const probes = ['0.2.1', '0.2.2-rc.1', '0.2.2', '0.2.3-alpha.1', '0.2.3-alpha.4', '0.2.9', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0', '0.3.9', '0.4.0-alpha.1', '0.4.0']
   assert.deepEqual(
     probes.filter(version => dshSatisfies(version, range)),
-    ['0.2.2-rc.1', '0.2.2', '0.2.3-alpha.1', '0.2.3-alpha.4', '0.2.9'],
+    ['0.2.2-rc.1', '0.2.2', '0.2.3-alpha.1', '0.2.3-alpha.4', '0.2.9', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0', '0.3.9'],
   )
 
   const devDshVersions = [...new Set(
@@ -74,11 +74,17 @@ test('engines.dsh covers supported 0.2.2 and 0.2.3 releases including devDepende
 
   for (const [name, peerRange] of Object.entries(manifest.peerDependencies)) {
     if (name === '@deepseek-ai/dsh' || name.startsWith('@deepseek-ai/dsh-')) {
-      for (const version of devDshVersions) {
+      for (const version of [...devDshVersions, '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0']) {
         assert.equal(semver.satisfies(version, peerRange), true, `peer ${name} (${peerRange}) must accept ${version}`)
+      }
+      for (const version of ['0.4.0-alpha.1', '0.4.0']) {
+        assert.equal(semver.satisfies(version, peerRange), false, `peer ${name} (${peerRange}) must reject ${version}`)
       }
     }
   }
+
+  assert.equal(semver.satisfies('4.2.0', manifest.peerDependencies['@deepseek-ai/cordis'] ?? ''), true)
+  assert.equal(semver.satisfies('3.20.0', manifest.peerDependencies['@deepseek-ai/schemastery'] ?? ''), true)
 })
 
 test('production dependencies are strictly public npm specs with @anywhere-labs/aap bundled', () => {
