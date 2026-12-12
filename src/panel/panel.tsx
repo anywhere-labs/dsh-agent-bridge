@@ -11,7 +11,10 @@ import {
 import nextIcon from './icons/next.png'
 import betaIcon from './icons/beta.png'
 import officialIcon from './icons/official.png'
-import { applicationDisplay, applicationTooltip, formatApplicationIssue, formatDetectionSummary } from './applications-view.js'
+import {
+  applicationDisplay, applicationTooltip, buildAutoStartPreferenceSettings, formatApplicationIssue,
+  formatDetectionSummary,
+} from './applications-view.js'
 import { latestConnectionState, watchConnections, type LiveStatus } from './connections.js'
 import {
   ConnectorHeroCard, ConnectorPairingsCard, ConnectorResourcesGroup, ConnectorSettingsGroup,
@@ -108,7 +111,7 @@ function mergeManagementActionState(
     case 'application':
     case 'save':
     case 'saveCliWeb': {
-      const { defaultApp: _da, applications: _apps, ...rest } = previous
+      const { defaultApp: _da, applications: _apps, currentApp: _ca, ...rest } = previous
       return {
         ...rest,
         settings: value.settings,
@@ -117,17 +120,19 @@ function mergeManagementActionState(
         cliAvailable: value.cliAvailable,
         ...(value.applications !== undefined ? { applications: value.applications } : {}),
         ...(value.defaultApp !== undefined ? { defaultApp: value.defaultApp } : {}),
+        ...(value.currentApp !== undefined ? { currentApp: value.currentApp } : {}),
       }
     }
     case 'detectApplications':
     case 'removeApplication': {
-      const { defaultApp: _da, applications: _apps, applicationDetection: _ad, ...rest } = previous
+      const { defaultApp: _da, applications: _apps, currentApp: _ca, applicationDetection: _ad, ...rest } = previous
       return {
         ...rest,
         settings: value.settings,
         checks: value.checks,
         ...(value.applications !== undefined ? { applications: value.applications } : {}),
         ...(value.defaultApp !== undefined ? { defaultApp: value.defaultApp } : {}),
+        ...(value.currentApp !== undefined ? { currentApp: value.currentApp } : {}),
         ...(value.applicationDetection !== undefined ? { applicationDetection: value.applicationDetection } : {}),
       }
     }
@@ -584,7 +589,9 @@ function PanelContent({ frame, placement }: {
                   description={t('autostart.enableDesc')}
                   checked={autoStartEnabled}
                   disabled={savingPreference || removingApplication}
-                  onChange={enabled => { void act('preference', { ...state.settings, enabled }) }}
+                  onChange={enabled => {
+                    void act('preference', buildAutoStartPreferenceSettings(state.settings, enabled, applications, selectedApp?.id))
+                  }}
                 />
               </div>
 
@@ -747,7 +754,7 @@ function PanelContent({ frame, placement }: {
 
                   <div className="aaBridgeSubsetFormRow">
                     <SettingsForm
-                      state={{ available: true, writable: true, dirty, invalid: saving || !timeoutValid || (draft.enabled && !launchable), saving, failed: saveError !== '' }}
+                      state={{ available: true, writable: true, dirty, invalid: saving || !timeoutValid, saving, failed: saveError !== '' }}
                       labels={{ unavailable: '', readOnly: '', saveFailed: saveError, save: t('common.save'), saving: t('common.saving') }}
                       onSave={() => { void act('save') }}
                       onDiscard={() => {}}

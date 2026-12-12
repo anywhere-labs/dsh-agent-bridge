@@ -544,12 +544,18 @@ export function installManagement(
               } else if (body.action === 'save') {
                 refreshConnector = false
                 const settings = parseStartup(body.settings)
-                const state = await managementState(bridge, home)
+                let state = await managementState(bridge, home)
+                if (settings.enabled && !state.defaultApp) {
+                  await bridge.ensureApplicationRegistered()
+                  state = await managementState(bridge, home)
+                }
                 if (settings.defaultApp && !state.applications?.some(app => app.id === settings.defaultApp)) {
-                  if (settings.enabled) throw new Error('Selected application is no longer available; refresh the panel')
+                  const explicitlySelected = settings.defaultApp !== state.settings.defaultApp
+                  if (settings.enabled && explicitlySelected) {
+                    throw new Error('Selected application is no longer available; refresh the panel')
+                  }
                   delete settings.defaultApp
                 }
-                if (settings.enabled && settings.mode === 'desktop' && !settings.defaultApp && !state.defaultApp && !state.desktopAvailable) throw new Error('No Desktop executable is available')
                 if (settings.mode === 'cli') {
                   const app = state.applications?.find(app => app.id === (settings.defaultApp ?? state.defaultApp))
                   if (!app) throw new Error('Select the application for the saved CLI settings')

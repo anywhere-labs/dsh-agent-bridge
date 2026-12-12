@@ -1,6 +1,6 @@
 /** Pure browser-safe display and formatting helpers for registered startup applications. */
 import type { Application } from '../applications.js'
-import type { ApplicationDetectionSummary, ApplicationIssue } from '../management-contract.js'
+import type { ApplicationDetectionSummary, ApplicationIssue, StartupSettings } from '../management-contract.js'
 import { resolvePanelTranslator, type PanelTranslate } from './i18n.js'
 
 export function applicationInstallPath(runtime: string): string {
@@ -79,4 +79,21 @@ export function formatDetectionSummary(summary: ApplicationDetectionSummary, lan
   if (issueCount > 0) parts.push(t('app.detect.summaryIssues', { issueCount }))
   if (summary.pruned > 0) parts.push(t('app.detect.summaryPruned', { pruned: summary.pruned }))
   return { ok, text: parts.join(t('app.detect.joiner')) }
+}
+
+export function buildAutoStartPreferenceSettings(
+  settings: StartupSettings,
+  enabled: boolean,
+  applications: readonly Pick<Application, 'id'>[],
+  fallbackDefaultAppId?: string,
+): StartupSettings {
+  const next: StartupSettings = { ...settings, enabled }
+  if (!enabled) return next
+  if (next.defaultApp && !applications.some(app => app.id === next.defaultApp)) {
+    delete next.defaultApp
+  }
+  if (!next.defaultApp && fallbackDefaultAppId && applications.some(app => app.id === fallbackDefaultAppId)) {
+    next.defaultApp = fallbackDefaultAppId
+  }
+  return next
 }

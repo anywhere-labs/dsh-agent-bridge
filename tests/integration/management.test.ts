@@ -542,3 +542,105 @@ test('management persists valid cliWeb settings, prunes non-CLI entries, and rej
     }
   } finally { await host.close() }
 })
+
+test('management allows disabling and re-enabling autostart in non-Electron Web hosts and clears stale defaultApp', { timeout: 60_000 }, async () => {
+  const host = await startHost()
+  try {
+    const handler = host.ctx.connection.createSharedFetchHandler('/api')
+    const request = (body?: object) => handler.fetch(new Request(`http://localhost${MANAGEMENT_PATH}`, body
+      ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}), interactionPeer(host.ctx.connection))
+
+    const initial = await (await request()).json() as ManagementState
+    assert.equal(initial.desktopAvailable, false)
+    assert.deepEqual(initial.applications, [])
+
+    // 1. Disable autostart in Web host with no registered applications.
+    const disableRes = await request({
+      action: 'save',
+      settings: { enabled: false, mode: 'desktop', timeoutSeconds: 90, profile: '' },
+    })
+    assert.equal(disableRes.status, 200)
+    assert.equal((await disableRes.json() as ManagementState).settings.enabled, false)
+    assert.equal(JSON.parse(await readFile(join(host.acpHome, 'startup.json'), 'utf8')).enabled, false)
+
+    // 2. Re-enable autostart in the same Web host without desktopAvailable or registered applications.
+    const reenableRes = await request({
+      action: 'save',
+      settings: { enabled: true, mode: 'desktop', timeoutSeconds: 90, profile: '' },
+    })
+    assert.equal(reenableRes.status, 200)
+    const reenabled = await reenableRes.json() as ManagementState
+    assert.equal(reenabled.settings.enabled, true)
+    assert.equal(JSON.parse(await readFile(join(host.acpHome, 'startup.json'), 'utf8')).enabled, true)
+
+    // 3. Stale defaultApp already persisted while disabled does not block re-enabling and is pruned.
+    const staleId = 'a'.repeat(24)
+    await writeFile(join(host.acpHome, 'startup.json'), JSON.stringify({
+      enabled: false,
+      mode: 'desktop',
+      timeoutSeconds: 90,
+      profile: '',
+      defaultApp: staleId,
+    }))
+    const recoverRes = await request({
+      action: 'save',
+      settings: { enabled: true, mode: 'desktop', timeoutSeconds: 90, profile: '', defaultApp: staleId },
+    })
+    assert.equal(recoverRes.status, 200)
+    const recovered = await recoverRes.json() as ManagementState
+    assert.equal(recovered.settings.enabled, true)
+    assert.equal(recovered.settings.defaultApp, undefined)
+    const recoveredDisk = JSON.parse(await readFile(join(host.acpHome, 'startup.json'), 'utf8')) as Record<string, unknown>
+    assert.equal(recoveredDisk.enabled, true)
+    assert.equal(recoveredDisk.defaultApp, undefined)
+
+    // 4. Explicitly selecting a different unavailable application while enabled still fails with 400.
+    const explicitMissingRes = await request({
+      action: 'save',
+      settings: { enabled: true, mode: 'desktop', timeoutSeconds: 90, profile: '', defaultApp: 'b'.repeat(24) },
+    })
+    assert.equal(explicitMissingRes.status, 400)
+    assert.match(((await explicitMissingRes.json()) as { error?: string }).error ?? '', /no longer available/u)
+
+    // 5. With a registered CLI Web app, toggling off and back on keeps defaultApp resolved.
+    const sharedScript = launcherPath(host.acpHome)
+    const nodeRuntime = join(host.root, 'bin', 'node')
+    const cliEntry = join(host.root, 'cli', 'lib', 'bin.js')
+    const cliProfile = join(host.root, 'dsh', 'profiles', 'web')
+    for (const dir of [join(nodeRuntime, '..'), join(cliEntry, '..'), cliProfile]) {
+      await mkdir(dir, { recursive: true })
+    }
+    await writeFile(nodeRuntime, '')
+    await writeFile(cliEntry, '')
+    const cliApp: Application = {
+      id: applicationId(nodeRuntime, join(host.root, 'dsh'), cliProfile),
+      kind: 'cli',
+      bundleId: '@deepseek-ai/dsh',
+      name: 'DSH CLI',
+      version: '0.2.3-alpha.4',
+      bridgeVersion: '1.1.1',
+      dshHome: join(host.root, 'dsh'),
+      profileDirectory: cliProfile,
+      profile: 'web',
+      background: true,
+      registeredAt: '2026-12-12T00:00:00Z',
+      launcher: { runtime: nodeRuntime, electron: false, script: sharedScript, dshHome: join(host.root, 'dsh') },
+      cliEntry,
+    }
+    await registerApplication(host.acpHome, cliApp)
+
+    const offWithApp = await request({
+      action: 'save',
+      settings: { enabled: false, mode: 'desktop', timeoutSeconds: 90, profile: '' },
+    })
+    assert.equal(offWithApp.status, 200)
+    const onWithApp = await request({
+      action: 'save',
+      settings: { enabled: true, mode: 'desktop', timeoutSeconds: 90, profile: '' },
+    })
+    assert.equal(onWithApp.status, 200)
+    const finalState = await onWithApp.json() as ManagementState
+    assert.equal(finalState.settings.enabled, true)
+    assert.equal(finalState.defaultApp, cliApp.id)
+  } finally { await host.close() }
+})
