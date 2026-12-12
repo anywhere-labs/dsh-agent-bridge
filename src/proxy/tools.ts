@@ -11,6 +11,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-subagent'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
+import type { Session, Snapshot, Turn } from '@anywhere-labs/aap'
 import { randomUUID } from 'node:crypto'
 import { clipText, renderAapPartsToText } from '../shared/aap-codecs.js'
 import type {
@@ -21,7 +22,189 @@ import type {
 import { CONNECTOR_PROVIDER_ID } from './selections.js'
 import type { ConnectorClientProvider } from './turn-driver.js'
 
-const MAX_READ_TEXT_CHARS = 12_000
+const DEFAULT_READ_CHARS = 24_000
+const MIN_READ_CHARS = 2_000
+const MAX_READ_CHARS = 120_000
+const MAX_SESSION_SCAN_PAGES = 4
+const MAX_SESSION_SCAN_ITEMS = 200
+const SESSION_PAGE_SIZE = 50
+const TOOL_DETAIL_MAX_CHARS = 1_500
+const THINKING_MAX_CHARS = 2_000
+const VALID_SESSION_STATES = new Set(['idle', 'running', 'waiting_interaction', 'error'])
+const VALID_READ_ROLES = new Set(['all', 'user', 'assistant'])
+
+type ReadRoleFilter = 'all' | 'user' | 'assistant'
+
+function readOptionalInt(
+  raw: unknown,
+  field: string,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
+  if (raw === undefined) return fallback
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    throw new Error(`\`${field}\` must be a finite integer.`)
+  }
+  return Math.min(max, Math.max(min, Math.trunc(raw)))
+}
+
+function formatSessionReadOnly(session: Session): {
+  read_only: boolean
+  read_only_reason?: string
+} {
+  const sendCap = session.capabilities?.send
+  const readOnly = sendCap ? !(sendCap.supported && sendCap.available) : false
+  return {
+    read_only: readOnly,
+    ...(readOnly && sendCap?.reason ? { read_only_reason: sendCap.reason } : {}),
+  }
+}
+
+function summarizePendingInteractions(interactions: Snapshot['interactions'] | undefined) {
+  return (interactions ?? []).map(inter => ({
+    id: inter.id,
+    role: inter.role,
+    blocking: inter.blocking,
+    title: inter.title,
+    ...(inter.summary ? { summary: inter.summary } : {}),
+    actions: inter.actions.map(action => ({
+      id: action.id,
+      kind: action.kind,
+      label: action.label,
+    })),
+  }))
+}
+
+function formatPreviewValue(value: unknown, maxChars: number): string {
+  if (typeof value === 'string') return clipText(value, maxChars, 'en')
+  try {
+    return clipText(JSON.stringify(value, null, 2), maxChars, 'en')
+  } catch {
+    return clipText(String(value), maxChars, 'en')
+  }
+}
+
+function formatTurnBlock(
+  turn: Turn,
+  options: { role: ReadRoleFilter; includeThinking: boolean; includeToolDetails: boolean },
+): string {
+  const lines: string[] = [`--- Turn ${turn.seq} (${turn.status}) ---`]
+  const allowUser = options.role === 'all' || options.role === 'user'
+  const allowAssistant = options.role === 'all' || options.role === 'assistant'
+
+  for (const item of turn.items) {
+    if (item.type === 'user') {
+      if (!allowUser) continue
+      lines.push(`User: ${renderAapPartsToText(item.parts)}`)
+      continue
+    }
+    if (item.type === 'message') {
+      if (!allowAssistant) continue
+      lines.push(`Assistant: ${renderAapPartsToText(item.parts)}`)
+      continue
+    }
+    if (item.type === 'thinking') {
+      if (!options.includeThinking || !allowAssistant) continue
+      const content = item.redacted ? '[redacted]' : clipText(item.text, THINKING_MAX_CHARS, 'en')
+      lines.push(`Thinking: ${content}`)
+      continue
+    }
+    if (item.type === 'tool') {
+      if (!allowAssistant) continue
+      const locSummary = item.locations?.length
+        ? ` (${item.locations.slice(0, 3).map(l => l.path).join(', ')}${item.locations.length > 3 ? ', …' : ''})`
+        : ''
+      lines.push(`Tool [${item.kind}] ${item.title}: ${item.status}${locSummary}`)
+      if (options.includeToolDetails) {
+        if (item.input !== undefined) {
+          lines.push(`  Input: ${formatPreviewValue(item.input, TOOL_DETAIL_MAX_CHARS)}`)
+        }
+        if (item.output !== undefined) {
+          lines.push(`  Output: ${formatPreviewValue(item.output, TOOL_DETAIL_MAX_CHARS)}`)
+        }
+        if (item.diffs?.length) {
+          lines.push(`  Diffs: ${item.diffs.map(d => d.path).join(', ')}`)
+        }
+      }
+      continue
+    }
+    if (item.type === 'notice') {
+      if (!allowAssistant) continue
+      lines.push(`Notice: ${item.title}${item.detail ? ` — ${item.detail}` : ''}`)
+    }
+  }
+  if (turn.error && allowAssistant) {
+    lines.push(`Error: ${turn.error.message}`)
+  }
+  return lines.join('\n')
+}
+
+function fitTurnsToBudget(
+  turns: readonly Turn[],
+  headerText: string,
+  maxChars: number,
+  options: { role: ReadRoleFilter; includeThinking: boolean; includeToolDetails: boolean },
+): {
+  keptTurns: Turn[]
+  transcript: string
+  droppedByBudget: number
+  clippedSingleTurn: boolean
+} {
+  if (turns.length === 0) {
+    return {
+      keptTurns: [],
+      transcript: clipText(headerText, maxChars, 'en'),
+      droppedByBudget: 0,
+      clippedSingleTurn: false,
+    }
+  }
+
+  const formatted = turns.map(turn => ({
+    turn,
+    text: formatTurnBlock(turn, options),
+  }))
+
+  const headerPrefix = `${headerText}\n\n`
+  const availableForTurns = Math.max(256, maxChars - headerPrefix.length)
+  const chosenNewestFirst: Array<{ turn: Turn; text: string }> = []
+  let usedChars = 0
+
+  for (let i = formatted.length - 1; i >= 0; i--) {
+    const entry = formatted[i]!
+    const sepLen = chosenNewestFirst.length > 0 ? 2 : 0
+    if (chosenNewestFirst.length === 0) {
+      chosenNewestFirst.push(entry)
+      usedChars = entry.text.length
+      continue
+    }
+    if (usedChars + sepLen + entry.text.length <= availableForTurns) {
+      chosenNewestFirst.push(entry)
+      usedChars += sepLen + entry.text.length
+    } else {
+      break
+    }
+  }
+
+  const keptPairs = chosenNewestFirst.reverse()
+  const droppedByBudget = formatted.length - keptPairs.length
+  let body = keptPairs.map(pair => pair.text).join('\n\n')
+  let clippedSingleTurn = false
+
+  if (headerPrefix.length + body.length > maxChars) {
+    const allowedBodyChars = Math.max(128, maxChars - headerPrefix.length)
+    body = clipText(body, allowedBodyChars, 'en')
+    clippedSingleTurn = true
+  }
+
+  const fullTranscript = `${headerPrefix}${body}`
+  return {
+    keptTurns: keptPairs.map(pair => pair.turn),
+    transcript: fullTranscript.length > maxChars ? clipText(fullTranscript, maxChars, 'en') : fullTranscript,
+    droppedByBudget,
+    clippedSingleTurn,
+  }
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -143,7 +326,9 @@ export function createConnectorTools(deps: ConnectorToolsDeps): ToolDefinition[]
   tools.push({
     name: 'list_connector_sessions',
     environment: 'independent',
-    description: 'List existing sessions hosted by local Agents Anywhere Connector agents (read-only).',
+    description:
+      'List existing sessions hosted by local Agents Anywhere Connector agents with filtering, '
+      + 'pagination, and read-only lock status (read-only).',
     parameters: {
       type: 'object',
       additionalProperties: true,
@@ -155,6 +340,23 @@ export function createConnectorTools(deps: ConnectorToolsDeps): ToolDefinition[]
         cwd: {
           type: 'string',
           description: 'Optional working directory filter.',
+        },
+        query: {
+          type: 'string',
+          description: 'Optional case-insensitive substring filter matching id, title, summary, cwd, branch, or agent.',
+        },
+        state: {
+          type: 'string',
+          enum: ['idle', 'running', 'waiting_interaction', 'error'],
+          description: 'Optional session status filter.',
+        },
+        updated_after: {
+          type: 'string',
+          description: 'Optional ISO-8601 timestamp lower bound (keep sessions updated at or after this time).',
+        },
+        offset: {
+          type: 'integer',
+          description: 'Pagination offset (>= 0, default 0).',
         },
         limit: {
           type: 'integer',
@@ -168,13 +370,15 @@ export function createConnectorTools(deps: ConnectorToolsDeps): ToolDefinition[]
         additionalProperties: false,
         properties: {
           sessions: {},
+          total: { type: 'integer' },
+          offset: { type: 'integer' },
+          limit: { type: 'integer' },
+          has_more: { type: 'boolean' },
+          next_offset: { type: 'integer' },
         },
-        required: ['sessions'],
+        required: ['sessions', 'total', 'offset', 'limit', 'has_more'],
       },
-      render: (_args, value) => {
-        const sessions = isRecord(value) ? value.sessions : value
-        return [{ type: 'text', text: JSON.stringify(sessions, null, 2) }]
-      },
+      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }],
     },
     isConcurrencySafe: () => true,
     presentCall: (rawArgs) => {
@@ -187,33 +391,89 @@ export function createConnectorTools(deps: ConnectorToolsDeps): ToolDefinition[]
     },
     async execute(rawArgs, exec) {
       const args = isRecord(rawArgs) ? rawArgs : {}
-      const agent = typeof args.agent === 'string' && args.agent ? args.agent : undefined
-      const cwd = typeof args.cwd === 'string' && args.cwd ? args.cwd : undefined
-      const rawLimit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? args.limit : undefined
-      const limit = rawLimit === undefined ? 20 : Math.min(50, Math.max(1, Math.trunc(rawLimit)))
+      const agent = typeof args.agent === 'string' && args.agent.trim() ? args.agent.trim() : undefined
+      const cwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : undefined
+      const query = typeof args.query === 'string' && args.query.trim() ? args.query.trim().toLowerCase() : undefined
+      const state = typeof args.state === 'string' && args.state.trim() ? args.state.trim() : undefined
+      if (state !== undefined && !VALID_SESSION_STATES.has(state)) {
+        throw new Error('`state` must be one of: idle, running, waiting_interaction, error.')
+      }
+      const updatedAfterRaw = typeof args.updated_after === 'string' && args.updated_after.trim()
+        ? args.updated_after.trim()
+        : undefined
+      let updatedAfterMs: number | undefined
+      if (updatedAfterRaw !== undefined) {
+        const parsedMs = Date.parse(updatedAfterRaw)
+        if (Number.isNaN(parsedMs)) {
+          throw new Error('`updated_after` must be a valid ISO-8601 timestamp.')
+        }
+        updatedAfterMs = parsedMs
+      }
+      const offset = readOptionalInt(args.offset, 'offset', 0, 10_000, 0)
+      const limit = readOptionalInt(args.limit, 'limit', 1, 50, 20)
       if (agent === 'dsh') {
         throw new Error('Cannot inspect DSH recursively through Connector session discovery.')
       }
       const conn = await deps.clientProvider.getConnection(exec.signal)
       const aap = conn.openAapClient()
       try {
-        const res = await aap.getSessions({
-          ...(agent ? { agent } : {}),
-          ...(cwd ? { cwd } : {}),
-          limit,
-        }, { signal: exec.signal })
-        const sessions = res.sessions
-          .filter(s => s.agent.id !== 'dsh')
-          .map(s => ({
+        const collected: Session[] = []
+        let cursor: string | undefined
+        for (let pageIdx = 0; pageIdx < MAX_SESSION_SCAN_PAGES; pageIdx++) {
+          const res = await aap.getSessions({
+            ...(agent ? { agent } : {}),
+            ...(cwd ? { cwd } : {}),
+            ...(cursor ? { cursor } : {}),
+            limit: SESSION_PAGE_SIZE,
+          }, { signal: exec.signal })
+          for (const session of res.sessions) {
+            if (session.agent.id !== 'dsh') collected.push(session)
+          }
+          cursor = res.next_cursor
+          if (!cursor || collected.length >= MAX_SESSION_SCAN_ITEMS) break
+        }
+        const filtered = collected.filter((s) => {
+          if (state && s.status !== state) return false
+          if (updatedAfterMs !== undefined) {
+            const updatedMs = Date.parse(s.updated_at)
+            if (Number.isNaN(updatedMs) || updatedMs < updatedAfterMs) return false
+          }
+          if (query) {
+            const haystack = [s.id, s.title, s.summary, s.cwd, s.branch, s.agent.id]
+              .filter((v): v is string => typeof v === 'string' && v.length > 0)
+              .join('\n')
+              .toLowerCase()
+            if (!haystack.includes(query)) return false
+          }
+          return true
+        })
+        const page = filtered.slice(offset, offset + limit).map((s) => {
+          const ro = formatSessionReadOnly(s)
+          return {
             id: s.id,
             agent: s.agent.id,
             title: s.title,
+            ...(s.summary ? { summary: s.summary } : {}),
             status: s.status,
             ...(s.cwd ? { cwd: s.cwd } : {}),
+            ...(s.branch ? { branch: s.branch } : {}),
             updatedAt: s.updated_at,
             turnCount: s.turn_count ?? 0,
-          }))
-        return { sessions }
+            ...(s.pending_interaction_count ? { pendingInteractionCount: s.pending_interaction_count } : {}),
+            ...ro,
+          }
+        })
+        const total = filtered.length
+        const hasMore = offset + page.length < total
+        const nextOffset = hasMore ? offset + page.length : undefined
+        return {
+          sessions: page,
+          total,
+          offset,
+          limit,
+          has_more: hasMore,
+          ...(nextOffset !== undefined ? { next_offset: nextOffset } : {}),
+        }
       } finally {
         await aap.close().catch(() => undefined)
       }
@@ -223,7 +483,9 @@ export function createConnectorTools(deps: ConnectorToolsDeps): ToolDefinition[]
   tools.push({
     name: 'read_connector_session',
     environment: 'independent',
-    description: 'Read a bounded recent transcript snapshot from an external Connector agent session (read-only).',
+    description:
+      'Read a bounded transcript slice from an external Connector agent session with backward turn pagination, '
+      + 'character budget control, read-only lock status, and pending interactions (read-only).',
     parameters: {
       type: 'object',
       additionalProperties: true,
@@ -234,7 +496,28 @@ export function createConnectorTools(deps: ConnectorToolsDeps): ToolDefinition[]
         },
         max_turns: {
           type: 'integer',
-          description: 'Maximum recent turns to fetch (1–20, default 5).',
+          description: 'Maximum turns to fetch (1–50, default 6).',
+        },
+        before_turn_seq: {
+          type: 'integer',
+          description: 'Optional strictly positive turn sequence cursor to paginate older turns.',
+        },
+        role: {
+          type: 'string',
+          enum: ['all', 'user', 'assistant'],
+          description: 'Filter transcript items by role (default `all`).',
+        },
+        include_thinking: {
+          type: 'boolean',
+          description: 'Include model thinking blocks when available (default `false`).',
+        },
+        include_tool_details: {
+          type: 'boolean',
+          description: 'Include clipped tool input/output previews and diff paths (default `false`).',
+        },
+        max_chars: {
+          type: 'integer',
+          description: 'Character budget for transcript formatting (2000–120000, default 24000).',
         },
       },
       required: ['session_id'],
@@ -244,13 +527,31 @@ export function createConnectorTools(deps: ConnectorToolsDeps): ToolDefinition[]
         type: 'object',
         additionalProperties: false,
         properties: {
+          session: {},
+          turns_returned: { type: 'integer' },
+          earliest_turn_seq: { type: 'integer' },
+          latest_turn_seq: { type: 'integer' },
+          has_more: { type: 'boolean' },
+          next_before_turn_seq: { type: 'integer' },
+          truncated: { type: 'boolean' },
+          char_count: { type: 'integer' },
+          pending_interactions: {},
+          hint: { type: 'string' },
           transcript: { type: 'string' },
         },
-        required: ['transcript'],
+        required: ['session', 'turns_returned', 'has_more', 'truncated', 'char_count', 'transcript'],
       },
       render: (_args, value) => {
-        const transcript = isRecord(value) && typeof value.transcript === 'string' ? value.transcript : ''
-        return [{ type: 'text', text: transcript }]
+        if (!isRecord(value)) return [{ type: 'text', text: '' }]
+        const transcript = typeof value.transcript === 'string' ? value.transcript : ''
+        const meta: string[] = []
+        if (typeof value.next_before_turn_seq === 'number') {
+          meta.push(`next_before_turn_seq=${value.next_before_turn_seq}`)
+        }
+        if (value.truncated === true) meta.push('truncated=true')
+        if (typeof value.hint === 'string' && value.hint) meta.push(value.hint)
+        const text = meta.length > 0 ? `${transcript}\n\n[${meta.join(' | ')}]` : transcript
+        return [{ type: 'text', text }]
       },
     },
     isConcurrencySafe: () => true,
@@ -263,43 +564,108 @@ export function createConnectorTools(deps: ConnectorToolsDeps): ToolDefinition[]
       }
     },
     async execute(rawArgs, exec) {
-      if (!isRecord(rawArgs) || typeof rawArgs.session_id !== 'string' || !rawArgs.session_id) {
+      if (!isRecord(rawArgs) || typeof rawArgs.session_id !== 'string' || !rawArgs.session_id.trim()) {
         throw new Error('`session_id` must be a non-empty Connector session id.')
       }
-      const rawMaxTurns = typeof rawArgs.max_turns === 'number' && Number.isFinite(rawArgs.max_turns)
-        ? rawArgs.max_turns
-        : undefined
-      const maxTurns = rawMaxTurns === undefined ? 5 : Math.min(20, Math.max(1, Math.trunc(rawMaxTurns)))
+      const sessionId = rawArgs.session_id.trim()
+      const maxTurns = readOptionalInt(rawArgs.max_turns, 'max_turns', 1, 50, 6)
+      const beforeTurnSeq = rawArgs.before_turn_seq === undefined
+        ? undefined
+        : readOptionalInt(rawArgs.before_turn_seq, 'before_turn_seq', 1, 10_000_000, 1)
+      if (rawArgs.before_turn_seq !== undefined && (typeof rawArgs.before_turn_seq !== 'number' || rawArgs.before_turn_seq < 1)) {
+        throw new Error('`before_turn_seq` must be a positive integer.')
+      }
+      const rawRole = rawArgs.role === undefined ? 'all' : rawArgs.role
+      if (typeof rawRole !== 'string' || !VALID_READ_ROLES.has(rawRole)) {
+        throw new Error('`role` must be one of: all, user, assistant.')
+      }
+      const role = rawRole as ReadRoleFilter
+      const includeThinking = rawArgs.include_thinking === true
+      const includeToolDetails = rawArgs.include_tool_details === true
+      const maxChars = readOptionalInt(rawArgs.max_chars, 'max_chars', MIN_READ_CHARS, MAX_READ_CHARS, DEFAULT_READ_CHARS)
+
       const conn = await deps.clientProvider.getConnection(exec.signal)
       const aap = conn.openAapClient()
       try {
         const snap = await aap.getSnapshot({
-          session_id: rawArgs.session_id,
-          max_turns: maxTurns,
+          session_id: sessionId,
+          max_turns: beforeTurnSeq !== undefined ? 1 : maxTurns,
         }, { signal: exec.signal })
-        const lines: string[] = [
+        if (snap.session.agent.id === 'dsh') {
+          throw new Error('Cannot inspect DSH recursively through Connector session discovery.')
+        }
+
+        let turns: Turn[] = snap.turns
+        let sliceHasMore = snap.has_more
+        if (beforeTurnSeq !== undefined) {
+          const slice = await aap.getTimeline({
+            session_id: sessionId,
+            ...(snap.epoch ? { epoch: snap.epoch } : {}),
+            before_turn_seq: beforeTurnSeq,
+            max_turns: maxTurns,
+          }, { signal: exec.signal })
+          turns = slice.turns
+          sliceHasMore = slice.has_more
+        }
+
+        const ro = formatSessionReadOnly(snap.session)
+        const pendingInteractions = summarizePendingInteractions(snap.interactions)
+        const headerLines: string[] = [
           `Session: ${snap.session.id} (${snap.session.agent.id}) — ${snap.session.title || 'Untitled'} [${snap.session.status}]`,
           ...(snap.session.cwd ? [`Workspace: ${snap.session.cwd}`] : []),
-          '',
+          ...(snap.session.branch ? [`Branch: ${snap.session.branch}`] : []),
+          ...(ro.read_only ? [`Read-only: true${ro.read_only_reason ? ` (${ro.read_only_reason})` : ''}`] : []),
+          ...(pendingInteractions.length > 0
+            ? [`Pending interactions (${pendingInteractions.length}): ${pendingInteractions.map(i => `${i.id}:${i.title}`).join('; ')}`]
+            : []),
         ]
-        for (const turn of snap.turns) {
-          lines.push(`--- Turn ${turn.seq} (${turn.status}) ---`)
-          for (const item of turn.items) {
-            if (item.type === 'user') {
-              lines.push(`User: ${renderAapPartsToText(item.parts)}`)
-            } else if (item.type === 'message') {
-              lines.push(`Assistant: ${renderAapPartsToText(item.parts)}`)
-            } else if (item.type === 'tool') {
-              lines.push(`Tool [${item.kind}] ${item.title}: ${item.status}`)
-            } else if (item.type === 'notice') {
-              lines.push(`Notice: ${item.title}${item.detail ? ` — ${item.detail}` : ''}`)
-            }
-          }
-          if (turn.error) {
-            lines.push(`Error: ${turn.error.message}`)
-          }
+
+        const fitted = fitTurnsToBudget(turns, headerLines.join('\n'), maxChars, {
+          role,
+          includeThinking,
+          includeToolDetails,
+        })
+        const earliestTurnSeq = fitted.keptTurns[0]?.seq
+        const latestTurnSeq = fitted.keptTurns[fitted.keptTurns.length - 1]?.seq
+        const hasMore = Boolean(sliceHasMore || fitted.droppedByBudget > 0)
+        const nextBeforeTurnSeq = hasMore && earliestTurnSeq !== undefined ? earliestTurnSeq : undefined
+        const truncated = fitted.droppedByBudget > 0 || fitted.clippedSingleTurn
+
+        const hints: string[] = []
+        if (nextBeforeTurnSeq !== undefined) {
+          hints.push(`Older turns remain; call read_connector_session with before_turn_seq=${nextBeforeTurnSeq} to paginate earlier turns.`)
         }
-        return { transcript: clipText(lines.join('\n'), MAX_READ_TEXT_CHARS, 'en') }
+        if (ro.read_only) {
+          hints.push(`Session is read-only${ro.read_only_reason ? ` (${ro.read_only_reason})` : ''}; start a separate session instead of mutating it.`)
+        }
+        if (pendingInteractions.length > 0) {
+          hints.push(`${pendingInteractions.length} pending interaction(s) awaiting user response in the external agent.`)
+        }
+        const hint = hints.length > 0 ? hints.join(' ') : undefined
+
+        return {
+          session: {
+            id: snap.session.id,
+            agent: snap.session.agent.id,
+            title: snap.session.title,
+            status: snap.session.status,
+            ...(snap.session.cwd ? { cwd: snap.session.cwd } : {}),
+            ...(snap.session.branch ? { branch: snap.session.branch } : {}),
+            updatedAt: snap.session.updated_at,
+            turnCount: snap.session.turn_count ?? 0,
+            ...ro,
+          },
+          turns_returned: fitted.keptTurns.length,
+          ...(earliestTurnSeq !== undefined ? { earliest_turn_seq: earliestTurnSeq } : {}),
+          ...(latestTurnSeq !== undefined ? { latest_turn_seq: latestTurnSeq } : {}),
+          has_more: hasMore,
+          ...(nextBeforeTurnSeq !== undefined ? { next_before_turn_seq: nextBeforeTurnSeq } : {}),
+          truncated,
+          char_count: fitted.transcript.length,
+          ...(pendingInteractions.length > 0 ? { pending_interactions: pendingInteractions } : {}),
+          ...(hint ? { hint } : {}),
+          transcript: fitted.transcript,
+        }
       } finally {
         await aap.close().catch(() => undefined)
       }

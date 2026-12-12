@@ -34,6 +34,7 @@ import {
   CONNECTOR_PROVIDER_ID, ConnectorLlmAdapter, type ConnectorCatalogSource,
 } from './llm-adapter.js'
 import { extractOrchesAgentCatalog } from './selections.js'
+import { registerOrchesLocalAgentsSkill } from './skill.js'
 import { ConnectorProxyStore } from './store.js'
 import {
   CONNECTOR_TOOL_MIRROR_NAME, createConnectorToolMirrorDefinition, ToolMirrorCoordinator,
@@ -250,6 +251,7 @@ export function installConnectorProxy(ctx: Context, options: ConnectorProxyOptio
       let disposeAdapter: () => void = () => {}
       let disposeMirrorTool: () => void = () => {}
       let orchestrationDisposers: Array<() => void> = []
+      let disposeSkillFork: () => void = () => {}
       const builtTools = createConnectorTools({
         ctx: proxyCtx,
         clientProvider,
@@ -265,9 +267,15 @@ export function installConnectorProxy(ctx: Context, options: ConnectorProxyOptio
         disposeAdapter = proxyCtx.llm.registerAdapter([CONNECTOR_PROVIDER_ID], adapter)
         disposeMirrorTool = proxyCtx.tools.register(createConnectorToolMirrorDefinition(toolCoordinator))
         orchestrationDisposers = builtTools.map(tool => proxyCtx.tools.register(tool))
+        const skillFork = proxyCtx.inject(['skills'], (skillCtx) => {
+          const disposeSkill = registerOrchesLocalAgentsSkill(skillCtx, options.log)
+          skillCtx.effect(() => disposeSkill, 'orches-local-agents-skill')
+        })
+        disposeSkillFork = () => { void skillFork.dispose() }
       } catch (error) {
         lastErrorMsg = error instanceof Error ? error.message : String(error)
         options.log.warn('proxy: failed to register Connector proxy subagent capabilities', error)
+        disposeSkillFork()
         for (const dispose of orchestrationDisposers) dispose()
         disposeMirrorTool()
         disposeAdapter()
@@ -351,6 +359,7 @@ export function installConnectorProxy(ctx: Context, options: ConnectorProxyOptio
         for (const dispose of orchestrationDisposers) {
           dispose()
         }
+        disposeSkillFork()
         disposeMirrorTool()
         disposeAdapter()
         approvalBridge.closeAll()

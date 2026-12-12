@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Orches CLI (Local Agents)",
+    "description": "Provides the bundled Agents Anywhere Orches CLI shim and local orchestration skill so DSH can coordinate local agents, files, and terminals via shell commands."
+  }
+}
