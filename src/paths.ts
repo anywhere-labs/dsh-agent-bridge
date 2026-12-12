@@ -34,6 +34,10 @@ export function launcherPath(home: string, platform: NodeJS.Platform = process.p
   return join(home, 'bin', platform === 'win32' ? 'dsh-agent-bridge.cmd' : 'dsh-agent-bridge')
 }
 
+export function orchesCliPath(home: string, platform: NodeJS.Platform = process.platform): string {
+  return join(home, 'bin', platform === 'win32' ? 'orches.cmd' : 'orches')
+}
+
 /** What the launcher runs, as JSON, for programs that start the bridge without a shell. */
 export function launchInfoPath(home: string): string {
   return join(home, 'bin', 'dsh-agent-bridge.json')

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Orches CLI（本机 Agent 命令行）",
+    "description": "提供内置的 Agents Anywhere Orches CLI 命令入口与本机编排 Skill，让 DSH 可通过命令行协同本机其他 Agent、文件与终端。"
+  }
+}

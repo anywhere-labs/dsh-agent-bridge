@@ -1,0 +1,12 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <rect x="4" y="6" width="28" height="24" rx="6" fill="url(#orches-cli-bg)" />
+  <path d="M10.5 14L15 18L10.5 22" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M17.5 22H24.5" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" />
+  <circle cx="25.5" cy="12.5" r="2.2" fill="#A6F4FF" />
+  <defs>
+    <linearGradient id="orches-cli-bg" x1="4" y1="6" x2="32" y2="30" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#5877EC" />
+      <stop offset="1" stop-color="#2BB5D6" />
+    </linearGradient>
+  </defs>
+</svg>

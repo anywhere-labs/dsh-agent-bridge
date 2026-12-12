@@ -2,3 +2,7 @@
     - id: agents-anywhere-agent-bridge
       name: '@agents-anywhere/dsh-agent-bridge'
       config: {}
+    - id: agents-anywhere-orches-cli
+      name: '@agents-anywhere/dsh-agent-bridge/orches-cli'
+      disabled: true
+      config: {}

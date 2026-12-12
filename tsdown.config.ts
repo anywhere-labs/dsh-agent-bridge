@@ -13,7 +13,12 @@ const officialStyles = new Map<string, { key: string, filename: string, keep: Re
 
 export default defineConfig([{
   name: 'plugin',
-  entry: { index: 'src/index.ts', client: 'src/client.ts', stdio: 'src/stdio.ts' },
+  entry: {
+    index: 'src/index.ts',
+    client: 'src/client.ts',
+    stdio: 'src/stdio.ts',
+    'orches-cli': 'src/orches-cli-plugin.ts',
+  },
   tsconfig: 'tsconfig.host.json',
   outDir: 'lib',
   platform: 'node',

@@ -40,21 +40,23 @@ async function main(): Promise<void> {
 
   installSqliteWarningFilter()
 
-  // Backup watchdog in case the parent DSH process dies abruptly without closing stdin.
-  const parent = process.ppid
-  const watchdog = setInterval(() => {
-    try {
-      process.kill(parent, 0)
-    } catch {
-      clearInterval(watchdog)
+  // Backup watchdog for the long-lived `serve` child in case DSH dies abruptly without closing stdin.
+  if (process.argv[2] === 'serve') {
+    const parent = process.ppid
+    const watchdog = setInterval(() => {
       try {
-        process.kill(process.pid, 'SIGTERM')
+        process.kill(parent, 0)
       } catch {
-        process.exit(1)
+        clearInterval(watchdog)
+        try {
+          process.kill(process.pid, 'SIGTERM')
+        } catch {
+          process.exit(1)
+        }
       }
-    }
-  }, 5_000)
-  watchdog.unref()
+    }, 5_000)
+    watchdog.unref()
+  }
 
   const code = await runCli(process.argv.slice(2))
   process.exit(code)

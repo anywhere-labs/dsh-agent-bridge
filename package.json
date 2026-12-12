@@ -1,6 +1,6 @@
 {
   "name": "@agents-anywhere/dsh-agent-bridge",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "Agent protocol bridge (ACP & AAP v0.1) for a running DeepSeek Harness: applications, scripts and automation tools use DSH sessions over an embedded local MeshCall Router or stdio",
   "keywords": [
     "dsh",
@@ -42,6 +42,12 @@
     },
     "./stdio": "./lib/stdio.js",
     "./connector": "./lib/connector.js",
+    "./orches-cli": {
+      "types": "./lib/orches-cli.d.ts",
+      "default": "./lib/orches-cli.js"
+    },
+    "./orches-cli/icon": "./orches-cli-icon.svg",
+    "./orches-cli/locale/*.json": "./locale/orches-cli/*.json",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./icon": "./icon.svg",
     "./locale/*.json": "./locale/*.json",
@@ -50,6 +56,7 @@
   "files": [
     "lib",
     "icon.svg",
+    "orches-cli-icon.svg",
     "locale",
     "docs",
     "cordis.patch.yml",
