@@ -31,7 +31,7 @@
 
 ## 安装
 
-DSH 需要 0.2.2 或 0.2.3 版本线（`engines.dsh`：`>=0.2.2-rc.1 <0.3.0-0`），自动化检查只覆盖 0.2.3-alpha.4。
+DSH 需要 0.2.2 至 0.3.x 版本线（`engines.dsh`：`>=0.2.2-rc.1 <0.4.0-0`），自动化检查只覆盖 0.2.3-alpha.4。
 
 - **DeepSeek Harness Desktop（从 npm）**：在左侧边栏打开「插件」→「添加插件」，填入包名 `@agents-anywhere/dsh-agent-bridge` 并安装，启用后重启。
 - **命令行安装的 DSH（从 npm）**：以 `desktop` profile 为例：
