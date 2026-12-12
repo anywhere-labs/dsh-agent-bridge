@@ -5,6 +5,7 @@ import {
   applicationDisplay,
   applicationInstallPath,
   applicationTooltip,
+  buildAutoStartPreferenceSettings,
   formatApplicationIssue,
   formatDetectionSummary,
 } from '../../src/panel/applications-view.js'
@@ -183,5 +184,46 @@ test('applicationTooltip, formatApplicationIssue, and formatDetectionSummary loc
       ],
     }, 'en-US'),
     { ok: false, text: 'Checked 2: 1 available, 1 with issues, removed 1 stale' },
+  )
+})
+
+test('buildAutoStartPreferenceSettings allows re-enabling without apps, fills active defaultApp, and clears stale defaultApp', () => {
+  const appA = makeApp({ id: 'a'.repeat(24) })
+  const staleId = 'f'.repeat(24)
+  const base = { enabled: true, mode: 'desktop' as const, timeoutSeconds: 90, profile: '' }
+
+  // Turning off preserves existing settings while setting enabled: false.
+  assert.deepEqual(
+    buildAutoStartPreferenceSettings({ ...base, defaultApp: staleId }, false, [appA], appA.id),
+    { ...base, enabled: false, defaultApp: staleId },
+  )
+
+  // Re-enabling in Web with no registered applications keeps enabled: true and drops stale defaultApp.
+  assert.deepEqual(
+    buildAutoStartPreferenceSettings({ ...base, enabled: false, defaultApp: staleId }, true, [], undefined),
+    { ...base, enabled: true },
+  )
+  assert.deepEqual(
+    buildAutoStartPreferenceSettings({ ...base, enabled: false }, true, [], undefined),
+    { ...base, enabled: true },
+  )
+
+  // Re-enabling with a stale defaultApp falls back to the currently available app.
+  assert.deepEqual(
+    buildAutoStartPreferenceSettings({ ...base, enabled: false, defaultApp: staleId }, true, [appA], appA.id),
+    { ...base, enabled: true, defaultApp: appA.id },
+  )
+
+  // Re-enabling without defaultApp populates the resolved fallback defaultApp when present.
+  assert.deepEqual(
+    buildAutoStartPreferenceSettings({ ...base, enabled: false }, true, [appA], appA.id),
+    { ...base, enabled: true, defaultApp: appA.id },
+  )
+
+  // Existing valid defaultApp is preserved over fallback.
+  const appB = makeApp({ id: 'b'.repeat(24) })
+  assert.deepEqual(
+    buildAutoStartPreferenceSettings({ ...base, enabled: false, defaultApp: appB.id }, true, [appA, appB], appA.id),
+    { ...base, enabled: true, defaultApp: appB.id },
   )
 })
