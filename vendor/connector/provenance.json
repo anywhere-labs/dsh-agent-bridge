@@ -1,10 +1,10 @@
 {
   "package": "@anywhere-labs/aa-connector-v3",
-  "version": "3.0.0-beta.5",
-  "artifact": "anywhere-labs-aa-connector-v3-3.0.0-beta.5.tgz",
+  "version": "3.0.0-beta.6",
+  "artifact": "anywhere-labs-aa-connector-v3-3.0.0-beta.6.tgz",
   "sourceDir": "Agents-Anywhere/connector-v3",
-  "commit": "c40efd06eae85f7b772c4d662ba911dfbb1452ee",
-  "sha256": "5ff134c45a596fbc2f56d83ae4c54925c87b7edb788b204e5351c4f97669a27b",
+  "commit": "d2ff9ffa546c3954e9d44cff3fe953c08c48fc30",
+  "sha256": "2481041d379d072c6fd7370870b647b7a13e5cc81f7a9d0599974287afa40af5",
   "bundledPackages": [
     "@anywhere-labs/aap",
     "@anywhere-labs/aap-adapter-acp",
