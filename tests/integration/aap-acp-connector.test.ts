@@ -257,6 +257,9 @@ function createMockPiHandler(workspace: string): AapHandler {
     async getSnapshot(params) { return engine.getSnapshot(params.session_id, params.max_turns) },
     async getTimeline(params) { return engine.getTimeline(params) },
     watchSession(params, ctx) { return engine.watchSession(params.session_id, params.max_turns, ctx.signal) },
+    async getCommands(params) { return { commands: engine.getCommands(params.session_id) } },
+    async getSlots(params) { return { slots: engine.getSlots(params.session_id, params.kinds) } },
+    watchSlots(params, ctx) { return engine.watchSlots(params.session_id, params.kinds, ctx.signal) },
     async send(params) {
       return engine.deduplicateSend(params.session_id, params.client_msg_id, async () => {
         const turnId = `turn-${++seq}`

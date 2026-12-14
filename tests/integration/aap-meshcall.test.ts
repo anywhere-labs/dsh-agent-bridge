@@ -181,6 +181,17 @@ test('MeshCall Router hosts aap.v1.Agents & aap.v1.Sessions with direct AA Conne
       const { session: stillRunning } = await directAap.getSession(sid)
       assert.equal(stillRunning.status, 'running')
 
+      // Verify on-demand get_commands, get_slots, and watch_slots over MeshCall Router
+      const meshCmds = await directAap.getCommands(sid)
+      assert.ok(Array.isArray(meshCmds.commands))
+      const meshSlots = await directAap.getSlots({ session_id: sid, kinds: ['document', 'checklist', 'log'] })
+      assert.ok(Array.isArray(meshSlots.slots))
+      const meshWatchSlotsAc = new AbortController()
+      for await (const ev of directAap.watchSlots({ session_id: sid, kinds: ['document', 'checklist', 'log'] }, { signal: meshWatchSlotsAc.signal })) {
+        assert.equal(ev.type, 'slots_snapshot')
+        meshWatchSlotsAc.abort()
+      }
+
       await directAap.interrupt(sid)
       await waitFor(async () => {
         const snap = await directAap.getSnapshot({ session_id: sid, max_turns: 10 })

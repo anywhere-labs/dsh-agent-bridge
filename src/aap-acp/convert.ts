@@ -388,7 +388,7 @@ export function aapChecklistToAcpPlan(entries: readonly ChecklistEntry[]): PlanE
   return entries.map(entry => ({
     content: entry.text,
     priority: 'medium',
-    status: entry.status === 'skipped' ? 'completed' : entry.status,
+    status: entry.status === 'skipped' || entry.status === 'failed' ? 'completed' : entry.status,
   }))
 }
 

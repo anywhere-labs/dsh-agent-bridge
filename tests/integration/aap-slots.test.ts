@@ -375,3 +375,103 @@ test('AAP Invariant #6: subagent tool approval & question bubble to parent Snaps
     await fixture.close()
   }
 })
+
+test('AAP on-demand getCommands, getSlots, watchSlots, slot_kinds filtering, and deferred token coalescing', async () => {
+  const fixture = await startHost()
+
+  // Emit 50 rapid text-delta chunks over ~60ms when prompted with 「高速流式」
+  const origStream = fixture.adapter.stream.bind(fixture.adapter)
+  fixture.adapter.stream = async function* (options) {
+    const msgs = options.messages as readonly { role?: string, content?: readonly { type: string, text?: string }[] }[]
+    const last = msgs.at(-1)
+    const userText = last?.role === 'user' ? (last.content ?? []).map(b => b.text ?? '').join('') : ''
+    if (userText.includes('高速流式')) {
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      let full = ''
+      for (let i = 1; i <= 50; i++) {
+        const piece = `tok${i} `
+        full += piece
+        yield { type: 'text-delta', index: 0, text: piece }
+        if (i % 10 === 0) {
+          await new Promise(resolve => setTimeout(resolve, 12))
+        }
+      }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: full } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
+    }
+    yield* origStream(options)
+  }
+
+  const host = new DshHost(fixture.ctx, silentLog)
+  const hub = new InteractionHub(fixture.ctx, silentLog)
+  const handler = new DshAapHandler(host, hub, silentLog)
+
+  try {
+    const { session } = await handler.createSession({ cwd: fixture.workspace }, {})
+    const sid = session.id
+
+    // 1. On-demand getCommands works and matches session commands
+    const { commands } = await handler.getCommands({ session_id: sid }, {})
+    assert.ok(Array.isArray(commands))
+
+    // 2. watchSlots streams checklist updates live while timeline-only watchSession filters them out
+    const slotsAc = new AbortController()
+    const slotEvents: string[] = []
+    const slotsWatcher = (async () => {
+      for await (const ev of handler.watchSlots({ session_id: sid, kinds: ['checklist', 'document'] }, { signal: slotsAc.signal })) {
+        slotEvents.push(ev.type === 'slot_summary_upsert' ? `${ev.type}:${ev.slot.id}` : ev.type)
+      }
+    })()
+
+    const timelineAc = new AbortController()
+    const streamItemUpserts: string[] = []
+    const timelineSlotKinds: string[] = []
+    const timelineWatcher = (async () => {
+      for await (const ev of handler.watchSession({ session_id: sid, max_turns: 5, include_commands: false, slot_kinds: ['timeline'] }, { signal: timelineAc.signal })) {
+        if (ev.type === 'snapshot') {
+          assert.deepEqual(ev.snapshot.session.commands, [], 'include_commands=false omits commands catalog')
+          for (const s of ev.snapshot.slots) timelineSlotKinds.push(s.kind)
+        } else if (ev.type === 'slot_summary_upsert') {
+          timelineSlotKinds.push(ev.slot.kind)
+        } else if (ev.type === 'item_upsert' && ev.item.type === 'message') {
+          streamItemUpserts.push(ev.item.parts[0]?.type === 'text' ? ev.item.parts[0].text : '')
+        }
+      }
+    })()
+
+    await waitFor(() => slotEvents.includes('slots_snapshot'))
+
+    // Trigger todos checklist slot via "计划"
+    await handler.send({ session_id: sid, client_msg_id: 'cmsg-ondemand-todo', parts: [{ type: 'text', text: '计划' }] }, {})
+    await waitFor(() => slotEvents.includes('slot_summary_upsert:todos'))
+    const { slots } = await handler.getSlots({ session_id: sid, kinds: ['checklist'] }, {})
+    assert.deepEqual(slots.map(s => s.id), ['todos'])
+    assert.ok(!timelineSlotKinds.includes('checklist'), 'timeline-only watchSession must omit checklist slots')
+
+    // Wait for first turn to settle, then test 50-token high-frequency streaming coalescing
+    await waitFor(async () => (await handler.getSnapshot({ session_id: sid, max_turns: 5 }, {})).session.status === 'idle')
+    streamItemUpserts.length = 0
+
+    await handler.send({ session_id: sid, client_msg_id: 'cmsg-fast-stream', parts: [{ type: 'text', text: '高速流式' }] }, {})
+    await waitFor(async () => {
+      const snap = await handler.getSnapshot({ session_id: sid, max_turns: 5 }, {})
+      return snap.session.status === 'idle' && snap.turns.length >= 2
+    })
+
+    // 50 rapid token deltas must coalesce into far fewer than 50 item_upserts and end with full text.
+    assert.ok(
+      streamItemUpserts.length >= 1 && streamItemUpserts.length <= 15,
+      `expected 50 rapid tokens to coalesce into <= 15 upserts, got ${streamItemUpserts.length}`,
+    )
+    assert.ok(streamItemUpserts.at(-1)?.includes('tok50 '))
+
+    slotsAc.abort()
+    timelineAc.abort()
+    await Promise.allSettled([slotsWatcher, timelineWatcher])
+  } finally {
+    handler.close()
+    await hub.close()
+    await fixture.close()
+  }
+})

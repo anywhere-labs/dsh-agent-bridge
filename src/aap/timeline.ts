@@ -204,6 +204,8 @@ interface ActiveAttemptState {
   turnNumber: number
   step: number
   blocks: Map<number, { kind: 'thought' | 'text' | 'other', text: string }>
+  dirtyThoughts: Set<number>
+  dirtyText: boolean
 }
 
 interface ToolCallMemo {
@@ -463,16 +465,22 @@ export class DshTimelineProjector {
       turnNumber: active.turn,
       step: active.step,
       blocks: new Map(),
+      dirtyThoughts: new Set(),
+      dirtyText: false,
     }
     this.ensureTurn(active.turn, Number(active.startedAfterSeq), undefined, mutation)
     for (const chunk of chunks) {
-      this.applyStreamChunk(this.activeAttempt, chunk, mutation)
+      this.applyStreamChunk(this.activeAttempt, chunk, mutation, true)
     }
+    this.materializeDirtyStreamItems(this.activeAttempt, mutation)
     return mutation
   }
 
-  /** Apply one live assistant stream frame. */
-  applyAssistantStream(frame: SessionAssistantStreamFrame): TimelineMutation {
+  /** Apply one live assistant stream frame. Pass `deferItems: true` to coalesce O(N) item materialization until flush. */
+  applyAssistantStream(
+    frame: SessionAssistantStreamFrame,
+    options?: { deferItems?: boolean },
+  ): TimelineMutation {
     const mutation = this.emptyMutation()
     if (frame.type === 'start') {
       this.activeAttempt = {
@@ -480,6 +488,8 @@ export class DshTimelineProjector {
         turnNumber: frame.turn,
         step: frame.step,
         blocks: new Map(),
+        dirtyThoughts: new Set(),
+        dirtyText: false,
       }
       this.ensureTurn(frame.turn, Number(frame.startedAfterSeq), undefined, mutation)
       return mutation
@@ -487,11 +497,27 @@ export class DshTimelineProjector {
     const attempt = this.activeAttempt
     if (!attempt || attempt.attemptId !== frame.attemptId) return mutation
     if (frame.type === 'chunk') {
-      this.applyStreamChunk(attempt, record(frame.chunk), mutation)
+      this.applyStreamChunk(attempt, record(frame.chunk), mutation, options?.deferItems === true)
       return mutation
     }
+    this.materializeDirtyStreamItems(attempt, mutation)
     this.activeAttempt = undefined
     return mutation
+  }
+
+  /** Materializes any deferred streaming delta blocks accumulated since the previous flush. */
+  flushPendingStreamItems(): { turnId: string, item: TimelineItem }[] {
+    const attempt = this.activeAttempt
+    if (!attempt || (attempt.dirtyThoughts.size === 0 && !attempt.dirtyText)) return []
+    const mutation = this.emptyMutation()
+    this.materializeDirtyStreamItems(attempt, mutation)
+    return mutation.itemsUpserted
+  }
+
+  /** True when deferred streaming deltas are waiting to be materialized into TimelineItems. */
+  hasPendingStreamItems(): boolean {
+    const attempt = this.activeAttempt
+    return Boolean(attempt && (attempt.dirtyThoughts.size > 0 || attempt.dirtyText))
   }
 
   /** Apply one committed DSH wire event. */
@@ -875,7 +901,12 @@ export class DshTimelineProjector {
     return mutation
   }
 
-  private applyStreamChunk(attempt: ActiveAttemptState, chunk: Fields, mutation: TimelineMutation): void {
+  private applyStreamChunk(
+    attempt: ActiveAttemptState,
+    chunk: Fields,
+    mutation: TimelineMutation,
+    deferItems = false,
+  ): void {
     const index = typeof chunk.index === 'number' ? chunk.index : 0
     if (chunk.type === 'block-start') {
       const kind = chunk.blockType === 'reasoning' ? 'thought' : chunk.blockType === 'text' ? 'text' : 'other'
@@ -891,19 +922,40 @@ export class DshTimelineProjector {
     attempt.blocks.set(index, entry)
 
     if (kind === 'thought') {
-      let thoughtIndex = 0
-      for (const [k, v] of attempt.blocks.entries()) {
-        if (k < index && v.kind === 'thought') thoughtIndex++
-      }
-      const thoughtId = `asst:${attempt.turnNumber}:${attempt.step}:thought:${thoughtIndex}`
-      const item: TimelineItem = {
-        id: thoughtId,
-        seq: this.seqForItem(attempt.turnNumber, thoughtId),
-        type: 'thinking',
-        text: clip(entry.text),
-      }
-      this.putItem(attempt.turnNumber, item, mutation, true)
+      attempt.dirtyThoughts.add(index)
     } else {
+      attempt.dirtyText = true
+    }
+
+    if (!deferItems) {
+      this.materializeDirtyStreamItems(attempt, mutation)
+    }
+  }
+
+  private materializeDirtyStreamItems(attempt: ActiveAttemptState, mutation: TimelineMutation): void {
+    if (attempt.dirtyThoughts.size > 0) {
+      const sortedDirty = [...attempt.dirtyThoughts].sort((a, b) => a - b)
+      attempt.dirtyThoughts.clear()
+      for (const index of sortedDirty) {
+        const entry = attempt.blocks.get(index)
+        if (!entry || entry.kind !== 'thought' || !entry.text) continue
+        let thoughtIndex = 0
+        for (const [k, v] of attempt.blocks.entries()) {
+          if (k < index && v.kind === 'thought') thoughtIndex++
+        }
+        const thoughtId = `asst:${attempt.turnNumber}:${attempt.step}:thought:${thoughtIndex}`
+        const item: TimelineItem = {
+          id: thoughtId,
+          seq: this.seqForItem(attempt.turnNumber, thoughtId),
+          type: 'thinking',
+          text: clip(entry.text),
+        }
+        this.putItem(attempt.turnNumber, item, mutation, true)
+      }
+    }
+
+    if (attempt.dirtyText) {
+      attempt.dirtyText = false
       const combined = [...attempt.blocks.entries()]
         .filter(([, v]) => v.kind === 'text' && v.text.length > 0)
         .sort((a, b) => a[0] - b[0])

@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "artifact": "anywhere-labs-aap-0.1.0.tgz",
   "repository": "https://github.com/anywhere-labs/anywhere-agent-protocol",
-  "commit": "f4fbcd3b9aff139d3894ef0b7ca5cc3560342a8e",
-  "sha256": "513c8907da789ccf5cd89f2f3cdc209580293f1953cc95d7586ae010243d5626",
+  "commit": "2d553f17e4268e9a850bfb30f684b4a7fa5abbb3",
+  "sha256": "9566c64434d83fb89cba7a4fdf6177edcb6bd3d2910ac546a6679eb0e5e9e0fd",
   "note": "Vendored as a devDependency until @anywhere-labs/aap@0.1.0 is published to npm; tsdown bundles it into lib/ so published/local installs stay self-contained."
 }

@@ -395,7 +395,7 @@ packages:
     version: 3.0.0-beta.7
 
   '@anywhere-labs/aap@file:vendor/aap/anywhere-labs-aap-0.1.0.tgz':
-    resolution: {integrity: sha512-RSwQeLxn0M3tDDxeUb5ceEX9hbLsX7vxoiTtP3aihpwNeNMWOR4u7DuyWwdUAbTTYqqRM51/Y4eUr/GYOUJCkQ==, tarball: file:vendor/aap/anywhere-labs-aap-0.1.0.tgz}
+    resolution: {integrity: sha512-3ANfGuU1Y3JjkeOuZHLoFJUQtZFRdpWSFkuBhcKS45HOKGS4sEi0+z+zaryw9GY7KQLSp/PwncNQrk1iNOvogQ==, tarball: file:vendor/aap/anywhere-labs-aap-0.1.0.tgz}
     version: 0.1.0
     engines: {node: '>=20'}
     peerDependencies:

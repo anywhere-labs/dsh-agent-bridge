@@ -269,6 +269,15 @@ function createMockAap(agentId = 'pi'): MockHarness {
     watchSession(params, ctx) {
       return engine.watchSession(params.session_id, params.max_turns, ctx.signal)
     },
+    async getCommands(params) {
+      return { commands: engine.getCommands(params.session_id) }
+    },
+    async getSlots(params) {
+      return { slots: engine.getSlots(params.session_id, params.kinds) }
+    },
+    watchSlots(params, ctx) {
+      return engine.watchSlots(params.session_id, params.kinds, ctx.signal)
+    },
     async send(params) {
       for (const part of params.parts) {
         if (part.type === 'attachment') uploadedAttachmentPaths.push(part.path)

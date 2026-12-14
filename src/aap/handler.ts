@@ -8,12 +8,14 @@ import {
   AapError,
   AapSessionEngine,
   cap,
+  projectSessionSummary,
   type AapHandler,
   type AgentDescriptor,
   type AgentsWatchEvent,
   type AuthenticateResult,
   type CallOptions,
   type ChecklistEntry,
+  type Command,
   type CommandInvocation,
   type ContentPart,
   type CreateSessionRequest,
@@ -27,8 +29,10 @@ import {
   type SendResult,
   type Session,
   type SessionsWatchEvent,
+  type SlotKind,
   type SlotSnapshot,
   type SlotSummary,
+  type SlotsWatchEvent,
   type SlotWatchEvent,
   type Snapshot,
   type TimelineSlice,
@@ -368,7 +372,7 @@ export class DshAapHandler implements AapHandler {
   // ── Sessions lifecycle & list ───────────────────────────────────────────
 
   async getSessions(
-    params: { agent?: string, cwd?: string, cursor?: string, limit?: number },
+    params: { agent?: string, cwd?: string, cursor?: string, limit?: number, summary_only?: boolean },
     ctx: CallOptions,
   ): Promise<{ sessions: Session[], next_cursor?: string }> {
     if (params.agent && params.agent !== DSH_AGENT_ID) return { sessions: [] }
@@ -390,7 +394,7 @@ export class DshAapHandler implements AapHandler {
         if (!session.cwd) continue
         if (await canonicalPath(session.cwd) !== filterCwd) continue
       }
-      filtered.push(session)
+      filtered.push(params.summary_only ? projectSessionSummary(session) : session)
     }
 
     const slice = filtered.slice(offset, offset + limit)
@@ -401,10 +405,14 @@ export class DshAapHandler implements AapHandler {
     }
   }
 
-  watchSessions(params: { agent?: string, cwd?: string }, ctx: CallOptions): AsyncIterable<SessionsWatchEvent> {
+  watchSessions(
+    params: { agent?: string, cwd?: string, summary_only?: boolean },
+    ctx: CallOptions,
+  ): AsyncIterable<SessionsWatchEvent> {
     this.ensureControlLoop()
     const self = this
     const signal = this.watchSignal(ctx.signal)
+    const summaryOnly = params.summary_only === true
     return this.trackWatcher({
       async *[Symbol.asyncIterator](): AsyncGenerator<SessionsWatchEvent> {
         if (params.agent && params.agent !== DSH_AGENT_ID) {
@@ -413,7 +421,7 @@ export class DshAapHandler implements AapHandler {
         }
         await self.syncSessionListFromDsh(signal)
         const filterCwd = params.cwd ? await canonicalPath(params.cwd) : undefined
-        for await (const event of self.engine.watchSessions({ agent: DSH_AGENT_ID }, signal)) {
+        for await (const event of self.engine.watchSessions({ agent: DSH_AGENT_ID, summaryOnly }, signal)) {
           if (!filterCwd) {
             yield event
             continue
@@ -559,7 +567,10 @@ export class DshAapHandler implements AapHandler {
 
   // ── Snapshot, Timeline & Live Watch ─────────────────────────────────────
 
-  async getSnapshot(params: { session_id: ID, max_turns?: number }, ctx: CallOptions): Promise<Snapshot> {
+  async getSnapshot(
+    params: { session_id: ID, max_turns?: number, include_commands?: boolean, slot_kinds?: SlotKind[] },
+    ctx: CallOptions,
+  ): Promise<Snapshot> {
     const maxTurns = params.max_turns ?? DEFAULT_MAX_TURNS
     if (!Number.isInteger(maxTurns) || maxTurns <= 0) {
       throw new AapError('invalid_argument', 'max_turns must be a positive integer')
@@ -568,7 +579,10 @@ export class DshAapHandler implements AapHandler {
     if (this.engine.getTurns(params.session_id).length < maxTurns && track.hasMoreHistory) {
       await track.ensureHistoryBefore(undefined, maxTurns)
     }
-    const snap = this.engine.getSnapshot(params.session_id, maxTurns)
+    const snap = this.engine.getSnapshot(params.session_id, maxTurns, {
+      ...(params.include_commands !== undefined ? { includeCommands: params.include_commands } : {}),
+      ...(params.slot_kinds !== undefined ? { slotKinds: params.slot_kinds } : {}),
+    })
     return {
       ...snap,
       has_more: snap.has_more || track.hasMoreHistory,
@@ -614,10 +628,17 @@ export class DshAapHandler implements AapHandler {
     }
   }
 
-  watchSession(params: { session_id: ID, max_turns?: number }, ctx: CallOptions): AsyncIterable<WatchEvent> {
+  watchSession(
+    params: { session_id: ID, max_turns?: number, include_commands?: boolean, slot_kinds?: SlotKind[] },
+    ctx: CallOptions,
+  ): AsyncIterable<WatchEvent> {
     const self = this
     const maxTurns = params.max_turns ?? DEFAULT_MAX_TURNS
     const signal = this.watchSignal(ctx.signal)
+    const projection = {
+      ...(params.include_commands !== undefined ? { includeCommands: params.include_commands } : {}),
+      ...(params.slot_kinds !== undefined ? { slotKinds: params.slot_kinds } : {}),
+    }
     return this.trackWatcher({
       async *[Symbol.asyncIterator](): AsyncGenerator<WatchEvent> {
         const track = await self.ensureTrackReady(params.session_id, signal, maxTurns)
@@ -625,7 +646,7 @@ export class DshAapHandler implements AapHandler {
           await track.ensureHistoryBefore(undefined, maxTurns)
         }
         // Per AAP Invariant #7, aborting watchSession only releases the observer and never cancels the running DSH turn.
-        for await (const event of self.engine.watchSession(params.session_id, maxTurns, signal)) {
+        for await (const event of self.engine.watchSession(params.session_id, maxTurns, signal, projection)) {
           if (event.type === 'snapshot') {
             yield {
               type: 'snapshot',
@@ -1013,6 +1034,29 @@ export class DshAapHandler implements AapHandler {
       throw new AapError('interaction_closed', `Interaction '${params.interaction_id}' was already settled elsewhere`)
     }
     return { resolved: true }
+  }
+
+  // ── On-demand Commands & Slots ─────────────────────────────────────────
+
+  async getCommands(params: { session_id: ID }, ctx: CallOptions): Promise<{ commands: Command[] }> {
+    await this.ensureTrackReady(params.session_id, ctx.signal)
+    return { commands: this.engine.getCommands(params.session_id) }
+  }
+
+  async getSlots(params: { session_id: ID, kinds?: SlotKind[] }, ctx: CallOptions): Promise<{ slots: SlotSummary[] }> {
+    await this.ensureTrackReady(params.session_id, ctx.signal)
+    return { slots: this.engine.getSlots(params.session_id, params.kinds) }
+  }
+
+  watchSlots(params: { session_id: ID, kinds?: SlotKind[] }, ctx: CallOptions): AsyncIterable<SlotsWatchEvent> {
+    const self = this
+    const signal = this.watchSignal(ctx.signal)
+    return this.trackWatcher({
+      async *[Symbol.asyncIterator](): AsyncGenerator<SlotsWatchEvent> {
+        await self.ensureTrackReady(params.session_id, signal)
+        yield* self.engine.watchSlots(params.session_id, params.kinds, signal)
+      },
+    })
   }
 
   // ── Slots (Subagent timeline, Todo checklist, Plan document) ───────────
