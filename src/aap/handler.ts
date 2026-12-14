@@ -46,9 +46,14 @@ import type { SubagentRunEndInfo, SubagentRunInfo } from '@deepseek-ai/dsh-subag
 import { randomUUID } from 'node:crypto'
 import { realpath } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
-import { hostMessage, type DshHost } from '../host/dsh-host.js'
+import { performance } from 'node:perf_hooks'
+import {
+  hostMessage, type DshHost, type DshJobChunk, type DshJobEvent, type DshJobStatus, type DshJobView,
+  type JobRegistryService,
+} from '../host/dsh-host.js'
 import type { InteractionOutcome } from '../host/interaction-stream.js'
 import type { InteractionHub, InteractionObserver, PendingInteractionEvent } from '../host/interactions.js'
+import { selectionLabels } from '../host/locale.js'
 import type { Log } from '../host/log.js'
 import { carriedEffort, catalogEntry, DEFAULT_EFFORT, findModel, OPTION, switchValue } from '../host/options.js'
 import { record } from '../host/types.js'
@@ -60,10 +65,13 @@ import { DshSessionTrack } from './session-track.js'
 import { DshSubagentTrack, type LocalSubagentMode } from './subagent-track.js'
 import {
   firstMarkdownHeading, isoInstant, mergeUsageSummary, parseContextPressureProjection,
-  type PlanDocumentUpdate, type SubagentCatalogItem, type SubagentMode,
+  type HistoricalBackgroundJob, type PlanDocumentUpdate, type SubagentCatalogItem, type SubagentMode,
+  type SubagentToolLink,
 } from './timeline.js'
 
 const DEFAULT_MAX_TURNS = 50
+const JOB_OUTPUT_FLUSH_MS = 100
+const MAX_LOG_SLOT_BYTES = 256 * 1024
 const NEVER_ABORTED = new AbortController().signal
 
 function callSignal(signal?: AbortSignal): AbortSignal {
@@ -109,16 +117,91 @@ interface PendingInteractionEntry {
 }
 
 interface SubagentSlotMeta {
-  readonly parentSessionId: string
+  readonly rootSessionId: string
+  readonly directParentSessionId: string
   readonly childSessionId: string
+  depth: number
   mode: SubagentMode
   title: string
+  label?: string
+  name?: string
+  path?: string
+  parentTurnId?: string
+  parentItemId?: string
   status: SlotSummary['status']
   track?: DshSubagentTrack
 }
 
+interface JobSlotMeta {
+  readonly sessionId: string
+  readonly jobId: string
+  readonly slotId: string
+  live: boolean
+  view: DshJobView
+  parentTurnId?: string | undefined
+  parentItemId?: string | undefined
+  cursor: number
+  lastChannel?: string | undefined
+  text: string
+  truncated: boolean
+  watchers: number
+  flushTimer?: ReturnType<typeof setTimeout> | undefined
+  cooldownUntil: number
+}
+
 const TODO_SLOT_ID = 'todos'
 const PLAN_SLOT_ID = 'plan'
+const JOB_SLOT_PREFIX = 'job:'
+
+function jobSlotId(jobId: string): string {
+  return `${JOB_SLOT_PREFIX}${jobId}`
+}
+
+function jobSlotKey(sessionId: string, slotId: string): string {
+  return `${sessionId}\0${slotId}`
+}
+
+function jobStatusToSlotStatus(status: DshJobStatus): SlotSummary['status'] {
+  if (status === 'running' || status === 'stopping') return 'running'
+  if (status === 'completed') return 'completed'
+  if (status === 'killed') return 'cancelled'
+  return 'failed'
+}
+
+function jobKindToSlotRole(kind: string): string {
+  return kind === 'bash' || kind === 'pwsh' || kind === 'terminal' ? 'terminal' : 'background_task'
+}
+
+function appendBoundedLogChunks(
+  prevText: string,
+  prevChannel: string | undefined,
+  prevTruncated: boolean,
+  chunks: readonly DshJobChunk[],
+  lossy: boolean,
+): { text: string, lastChannel: string | undefined, truncated: boolean } {
+  let text = prevText
+  let lastChannel = prevChannel
+  let truncated = prevTruncated || lossy
+  for (const chunk of chunks) {
+    if (!chunk.text) continue
+    if (chunk.gapBefore) truncated = true
+    const ch = chunk.channel ?? lastChannel
+    if (text.length > 0 && lastChannel && ch && ch !== lastChannel && !text.endsWith('\n')) {
+      text += '\n'
+    }
+    text += chunk.text
+    if (ch) lastChannel = ch
+  }
+  if (Buffer.byteLength(text, 'utf8') > MAX_LOG_SLOT_BYTES) {
+    const buf = Buffer.from(text, 'utf8')
+    let start = buf.length - MAX_LOG_SLOT_BYTES
+    // Advance past UTF-8 continuation bytes (10xxxxxx) so we never split a multi-byte character.
+    while (start < buf.length && (buf[start]! & 0xc0) === 0x80) start++
+    text = buf.subarray(start).toString('utf8')
+    truncated = true
+  }
+  return { text, lastChannel, truncated }
+}
 
 function subagentStopReasonToStatus(stopReason: string): SlotSummary['status'] {
   if (stopReason === 'completed' || stopReason === 'max-tokens') return 'completed'
@@ -171,6 +254,10 @@ export class DshAapHandler implements AapHandler {
   private readonly tracks = new Map<string, DshSessionTrack>()
   private readonly subagentSlots = new Map<string, SubagentSlotMeta>()
   private readonly sessionSubagentIds = new Map<string, Set<string>>()
+  private readonly jobSlots = new Map<string, JobSlotMeta>()
+  private readonly sessionJobSlotIds = new Map<string, Set<string>>()
+  private subscribedJobs: JobRegistryService | undefined
+  private jobsUnsubscribe: (() => void) | undefined
   private readonly createDedup = new Map<string, Promise<CreateSessionResponse>>()
   private readonly sendInFlight = new Map<string, Promise<SendResult>>()
   private readonly pendingInteractions = new Map<string, PendingInteractionEntry>()
@@ -243,6 +330,11 @@ export class DshAapHandler implements AapHandler {
       this.host.ctx.on('llm/adapters-updated', () => {
         if (!this.closed) void this.refreshAgentDescriptor()
       }, { global: true }),
+      (this.host.ctx as unknown as {
+        on(event: string, listener: (...args: unknown[]) => void, options?: { global?: boolean }): () => void
+      }).on('settings/document-updated', (ns: unknown) => {
+        if (!this.closed && ns === 'locale') void this.handleLocaleUpdated()
+      }, { global: true }),
       this.host.ctx.on('subagent/start', (info: SubagentRunInfo) => {
         if (!this.closed) this.handleSubagentStart(info)
       }, { global: true }),
@@ -279,6 +371,7 @@ export class DshAapHandler implements AapHandler {
         }))
       }, { global: true }),
     )
+    this.ensureJobsSubscribed()
   }
 
   /** Close all background session tracks and control watchers when the plugin unloads. */
@@ -287,12 +380,20 @@ export class DshAapHandler implements AapHandler {
     this.closed = true
     this.closeAbort.abort()
     for (const dispose of this.disposers.splice(0)) dispose()
+    this.jobsUnsubscribe?.()
+    this.jobsUnsubscribe = undefined
+    this.subscribedJobs = undefined
     this.hub.removeObserver(this.interactionObserver)
     this.pendingInteractions.clear()
     this.controlAbort.abort()
     for (const meta of this.subagentSlots.values()) meta.track?.close()
     this.subagentSlots.clear()
     this.sessionSubagentIds.clear()
+    for (const meta of this.jobSlots.values()) {
+      if (meta.flushTimer) clearTimeout(meta.flushTimer)
+    }
+    this.jobSlots.clear()
+    this.sessionJobSlotIds.clear()
     for (const track of this.tracks.values()) track.close()
     this.tracks.clear()
     this.createDedup.clear()
@@ -329,16 +430,18 @@ export class DshAapHandler implements AapHandler {
   async inspectContext(params: InspectContextRequest, ctx: CallOptions): Promise<InspectContextResponse> {
     this.assertAgent(params.agent)
     const cwd = params.cwd ? resolve(params.cwd) : undefined
+    const locale = this.host.locale()
     const [catalog, presetChoices, defaultPreset, hostCommands] = await Promise.all([
       this.host.catalog(),
-      this.host.presetChoices(),
+      this.host.presetChoices(locale),
       this.host.initialPreset(),
       this.host.commands(undefined, cwd ?? process.cwd()),
     ])
-    const permissionChoices = this.host.permissionChoices()
+    const permissionChoices = this.host.permissionChoices(locale)
     const defaultPermission = this.host.defaultPermission() ?? permissionChoices[0]?.id
 
     const baseState: AapSelectionState = {
+      locale,
       catalog,
       model: this.host.defaultModel() ?? catalog?.default,
       ...(permissionChoices.length && defaultPermission
@@ -833,8 +936,31 @@ export class DshAapHandler implements AapHandler {
   async interrupt(params: { session_id: ID, slot_id?: ID }, ctx: CallOptions): Promise<{ ok: true }> {
     await this.ensureTrackReady(params.session_id, ctx.signal)
     if (params.slot_id) {
+      if (params.slot_id.startsWith(JOB_SLOT_PREFIX)) {
+        const jobMeta = this.jobSlots.get(jobSlotKey(params.session_id, params.slot_id))
+        if (!jobMeta) {
+          throw new AapError('not_found', `Slot '${params.slot_id}' not found in session '${params.session_id}'`)
+        }
+        if (!jobMeta.live) {
+          throw new AapError('unsupported_capability', `Background job slot '${params.slot_id}' is already settled`)
+        }
+        const jobs = this.host.jobs()
+        if (!jobs) {
+          throw new AapError('unsupported_capability', 'DSH background job runtime is unavailable')
+        }
+        try {
+          jobs.kill(jobMeta.jobId, params.session_id, 'cancelled by the user')
+        } catch (error) {
+          const message = hostMessage(error)
+          if (/unknown job|belongs to another session/iu.test(message)) {
+            return { ok: true }
+          }
+          throw new AapError('internal', message)
+        }
+        return { ok: true }
+      }
       const meta = this.subagentSlots.get(params.slot_id)
-      if (!meta || meta.parentSessionId !== params.session_id) {
+      if (!meta || meta.rootSessionId !== params.session_id) {
         if (params.slot_id === TODO_SLOT_ID || params.slot_id === PLAN_SLOT_ID) {
           throw new AapError('unsupported_capability', `Slot '${params.slot_id}' does not support interrupt`)
         }
@@ -1067,6 +1193,11 @@ export class DshAapHandler implements AapHandler {
       throw new AapError('invalid_argument', 'max_turns must be a positive integer')
     }
     await this.ensureTrackReady(params.session_id, ctx.signal)
+    if (params.slot_id.startsWith(JOB_SLOT_PREFIX)) {
+      const jobMeta = this.jobSlots.get(jobSlotKey(params.session_id, params.slot_id))
+      if (jobMeta?.live) this.drainJobOutput(jobMeta)
+      return this.engine.getSlotSnapshot(params.session_id, params.slot_id, maxTurns)
+    }
     const subTrack = await this.ensureSubagentTrackReady(params.session_id, params.slot_id, maxTurns)
     if (subTrack && this.engine.getTurns(params.session_id, params.slot_id).length < maxTurns && subTrack.hasMoreHistory) {
       await subTrack.ensureHistoryBefore(undefined, maxTurns)
@@ -1085,6 +1216,25 @@ export class DshAapHandler implements AapHandler {
     return this.trackWatcher({
       async *[Symbol.asyncIterator](): AsyncGenerator<SlotWatchEvent> {
         await self.ensureTrackReady(params.session_id, signal)
+        if (params.slot_id.startsWith(JOB_SLOT_PREFIX)) {
+          const jobMeta = self.jobSlots.get(jobSlotKey(params.session_id, params.slot_id))
+          if (jobMeta) {
+            jobMeta.watchers++
+            if (jobMeta.live) self.drainJobOutput(jobMeta)
+          }
+          try {
+            yield* self.engine.watchSlot(params.session_id, params.slot_id, maxTurns, signal)
+          } finally {
+            if (jobMeta) {
+              jobMeta.watchers = Math.max(0, jobMeta.watchers - 1)
+              if (jobMeta.watchers === 0 && jobMeta.flushTimer) {
+                clearTimeout(jobMeta.flushTimer)
+                jobMeta.flushTimer = undefined
+              }
+            }
+          }
+          return
+        }
         const subTrack = await self.ensureSubagentTrackReady(params.session_id, params.slot_id, maxTurns)
         if (subTrack && self.engine.getTurns(params.session_id, params.slot_id).length < maxTurns && subTrack.hasMoreHistory) {
           await subTrack.ensureHistoryBefore(undefined, maxTurns)
@@ -1260,11 +1410,13 @@ export class DshAapHandler implements AapHandler {
       })
     }
 
+    const locale = this.host.locale()
     const model = this.host.defaultModel() ?? catalog?.default
     const modelAcceptsImage = await this.modelAcceptsImage(model, signal)
-    const permissionChoices = this.host.permissionChoices()
+    const permissionChoices = this.host.permissionChoices(locale)
     const defaultPermission = this.host.defaultPermission() ?? permissionChoices[0]?.id
     const selections = buildSelections({
+      locale,
       catalog,
       model,
       ...(permissionChoices.length && defaultPermission
@@ -1338,12 +1490,17 @@ export class DshAapHandler implements AapHandler {
         onTodosUpdated: (id, entries) => this.handleTodosUpdated(id, entries),
         onPlanUpdated: (id, plan) => this.handlePlanUpdated(id, plan),
         onSubagentsDiscovered: (id, entries) => this.handleSubagentsDiscovered(id, entries),
+        onSubagentToolLinked: (id, link) => this.handleSubagentToolLinked(id, link),
+        onHistoricalJobsDiscovered: (id, jobs) => this.handleHistoricalJobsDiscovered(id, jobs),
         onSessionDeleted: id => this.removeSession(id),
       })
       this.tracks.set(sessionId, track)
       this.options.onActivityChanged?.()
     }
     await track.ensureReady(minTurns)
+    this.ensureJobsSubscribed()
+    this.syncSessionJobs(sessionId)
+    void this.syncSubagentDescendants(sessionId, signal)
     const hadWaiting = this.hub.redeliverIfWaiting(sessionId)
     if (hadWaiting && this.engine.getInteractions(sessionId).length === 0) {
       const deadline = Date.now() + 400
@@ -1396,14 +1553,15 @@ export class DshAapHandler implements AapHandler {
     if (!this.engine.hasSession(sessionId)) return
     const current = this.engine.getSession(sessionId)
     const live = this.host.live(sessionId)
+    const locale = this.host.locale()
     const [catalog, presetChoices, hostCommands, projValues] = await Promise.all([
       this.host.catalog(),
-      this.host.presetChoices(),
+      this.host.presetChoices(locale),
       this.host.commands(live, current.cwd ?? process.cwd()),
       this.readProjections(sessionId),
     ])
     const model = await this.currentSessionModel(sessionId, catalog, projValues)
-    const permissionChoices = this.host.permissionChoices()
+    const permissionChoices = this.host.permissionChoices(locale)
     const projectedPermission = record(projValues.permissions).currentValue
     const currentPermission = this.host.currentPermission(live)
       ?? (typeof projectedPermission === 'string' && projectedPermission ? projectedPermission : undefined)
@@ -1421,6 +1579,7 @@ export class DshAapHandler implements AapHandler {
     const hasTurns = this.engine.getTurns(sessionId).length > 0
 
     const selectionState: AapSelectionState = {
+      locale,
       catalog,
       model,
       ...(permissionChoices.length && currentPermission
@@ -1480,8 +1639,8 @@ export class DshAapHandler implements AapHandler {
   ): Promise<SendResult> {
     await this.ensureTrackReady(params.session_id, ctx.signal)
     const meta = this.subagentSlots.get(params.slot_id)
-    if (!meta || meta.parentSessionId !== params.session_id) {
-      if (params.slot_id === TODO_SLOT_ID || params.slot_id === PLAN_SLOT_ID) {
+    if (!meta || meta.rootSessionId !== params.session_id) {
+      if (params.slot_id === TODO_SLOT_ID || params.slot_id === PLAN_SLOT_ID || params.slot_id.startsWith(JOB_SLOT_PREFIX)) {
         throw new AapError('unsupported_capability', `Slot '${params.slot_id}' does not accept messages`)
       }
       throw new AapError('not_found', `Slot '${params.slot_id}' not found in session '${params.session_id}'`)
@@ -1610,23 +1769,162 @@ export class DshAapHandler implements AapHandler {
     }, 'text/markdown', plan.content)
   }
 
-  private handleSubagentsDiscovered(parentSessionId: string, entries: readonly SubagentCatalogItem[]): void {
-    if (!this.engine.hasSession(parentSessionId)) return
+  private async handleLocaleUpdated(): Promise<void> {
+    if (this.closed) return
+    await this.refreshAgentDescriptor().catch(() => undefined)
+    for (const sessionId of [...this.tracks.keys()]) {
+      if (this.closed) break
+      await this.refreshSessionMeta(sessionId).catch(() => undefined)
+    }
+    const locale = this.host.locale()
+    const fallbackTitle = selectionLabels(locale).subagentFallback
+    for (const meta of this.subagentSlots.values()) {
+      if (!meta.label && !meta.name) {
+        meta.title = fallbackTitle
+        this.upsertSubagentSlotSummary(meta)
+      }
+    }
+    for (const jobMeta of this.jobSlots.values()) {
+      this.upsertJobLogSlot(jobMeta)
+    }
+  }
+
+  private resolveRootForParent(directParentSessionId: string): { rootSessionId: string, depth: number } | undefined {
+    if (this.tracks.has(directParentSessionId) && this.engine.hasSession(directParentSessionId)) {
+      return { rootSessionId: directParentSessionId, depth: 1 }
+    }
+    const visited = new Set<string>([directParentSessionId])
+    let cursor: string | undefined = directParentSessionId
+    let depth = 1
+    while (cursor) {
+      const sub = this.subagentSlots.get(cursor)
+      if (sub) {
+        if (this.tracks.has(sub.rootSessionId) && this.engine.hasSession(sub.rootSessionId)) {
+          return { rootSessionId: sub.rootSessionId, depth: sub.depth + depth }
+        }
+        return undefined
+      }
+      const live = this.host.live(cursor)
+      const nextParent = live?.session.header.origin === 'subagent'
+        ? live.session.header.parentSession
+        : undefined
+      if (!nextParent || visited.has(nextParent)) break
+      visited.add(nextParent)
+      depth++
+      if (this.tracks.has(nextParent) && this.engine.hasSession(nextParent)) {
+        return { rootSessionId: nextParent, depth }
+      }
+      cursor = nextParent
+    }
+    return undefined
+  }
+
+  private claimedSubagentParentItems(rootSessionId: string, excludeChildId: string): Set<string> {
+    const claimed = new Set<string>()
+    const ids = this.sessionSubagentIds.get(rootSessionId)
+    if (!ids) return claimed
+    for (const childId of ids) {
+      if (childId === excludeChildId) continue
+      const itemId = this.subagentSlots.get(childId)?.parentItemId
+      if (itemId) claimed.add(itemId)
+    }
+    return claimed
+  }
+
+  private attachSubagentToolLink(meta: SubagentSlotMeta): boolean {
+    if (meta.depth !== 1) return false
+    const track = this.tracks.get(meta.rootSessionId)
+    if (!track) return false
+    const claimed = this.claimedSubagentParentItems(meta.rootSessionId, meta.childSessionId)
+    const found = track.projector.resolveSubagentToolLink(
+      { id: meta.childSessionId, name: meta.name, label: meta.label },
+      claimed,
+    )
+    if (!found) return false
+    if (meta.parentTurnId === found.turnId && meta.parentItemId === found.itemId) return false
+    meta.parentTurnId = found.turnId
+    meta.parentItemId = found.itemId
+    return true
+  }
+
+  private handleSubagentToolLinked(sessionId: string, _link: SubagentToolLink): void {
+    const ids = this.sessionSubagentIds.get(sessionId)
+    if (!ids) return
+    for (const childId of ids) {
+      const meta = this.subagentSlots.get(childId)
+      if (!meta || meta.depth !== 1) continue
+      if (this.attachSubagentToolLink(meta)) {
+        this.upsertSubagentSlotSummary(meta)
+      }
+    }
+  }
+
+  private async syncSubagentDescendants(rootSessionId: string, signal?: AbortSignal): Promise<void> {
+    if (this.closed || !this.engine.hasSession(rootSessionId)) return
+    const descendants = await this.host.listSubagentDescendants(rootSessionId, signal)
+    if (this.closed || !this.engine.hasSession(rootSessionId) || descendants.length === 0) return
+    const fallbackTitle = selectionLabels(this.host.locale()).subagentFallback
+    for (const row of descendants) {
+      const existing = this.subagentSlots.get(row.id)
+      const live = this.host.live(row.id)
+      const label = row.label ?? existing?.label
+      const name = row.name ?? existing?.name
+      const title = label ?? name ?? existing?.title ?? fallbackTitle
+      const status: SlotSummary['status'] = existing?.status === 'waiting_interaction'
+        ? 'waiting_interaction'
+        : (row.activity === 'running' || live?.status === 'running'
+          ? 'running'
+          : (existing?.status ?? 'completed'))
+      const meta: SubagentSlotMeta = existing ?? {
+        rootSessionId,
+        directParentSessionId: row.parentId,
+        childSessionId: row.id,
+        depth: row.depth,
+        mode: row.mode,
+        title,
+        status,
+      }
+      meta.depth = row.depth
+      meta.mode = row.mode !== 'unknown' ? row.mode : meta.mode
+      if (label) meta.label = label
+      if (name) meta.name = name
+      if (row.path) meta.path = row.path
+      meta.title = title
+      meta.status = status
+      this.attachSubagentToolLink(meta)
+      this.registerSubagentMeta(meta)
+      if (status === 'running') this.hub.redeliverIfWaiting(row.id)
+    }
+  }
+
+  private handleSubagentsDiscovered(directParentSessionId: string, entries: readonly SubagentCatalogItem[]): void {
+    const resolved = this.resolveRootForParent(directParentSessionId)
+    if (!resolved) return
+    const { rootSessionId, depth } = resolved
+    const fallbackTitle = selectionLabels(this.host.locale()).subagentFallback
     for (const entry of entries) {
       const live = this.host.live(entry.id)
       const existing = this.subagentSlots.get(entry.id)
-      const title = entry.label ?? entry.name ?? existing?.title ?? '子代理'
+      const label = entry.label ?? existing?.label
+      const name = entry.name ?? existing?.name
+      const title = label ?? name ?? existing?.title ?? fallbackTitle
       const status: SlotSummary['status'] = existing?.status
         ?? (live?.status === 'running' ? 'running' : 'completed')
       const meta: SubagentSlotMeta = existing ?? {
-        parentSessionId,
+        rootSessionId,
+        directParentSessionId,
         childSessionId: entry.id,
+        depth,
         mode: entry.mode,
         title,
         status,
       }
       meta.mode = entry.mode
+      meta.depth = depth
+      if (label) meta.label = label
+      if (name) meta.name = name
       meta.title = title
+      this.attachSubagentToolLink(meta)
       this.registerSubagentMeta(meta)
       if (live?.status === 'running') {
         this.hub.redeliverIfWaiting(entry.id)
@@ -1635,8 +1933,9 @@ export class DshAapHandler implements AapHandler {
   }
 
   private handleSubagentStart(info: SubagentRunInfo): void {
-    const parentSessionId = info.parentSessionId
-    if (!this.tracks.has(parentSessionId) || !this.engine.hasSession(parentSessionId)) return
+    const resolved = this.resolveRootForParent(info.parentSessionId)
+    if (!resolved) return
+    const { rootSessionId, depth } = resolved
     const existing = this.subagentSlots.get(info.id)
     const live = this.host.live(info.id)
     const mode: SubagentMode = existing?.mode && existing.mode !== 'unknown'
@@ -1644,47 +1943,64 @@ export class DshAapHandler implements AapHandler {
       : info.local
         ? 'continuable'
         : 'external'
+    const fallbackTitle = selectionLabels(this.host.locale()).subagentFallback
     const meta: SubagentSlotMeta = existing ?? {
-      parentSessionId,
+      rootSessionId,
+      directParentSessionId: info.parentSessionId,
       childSessionId: info.id,
+      depth,
       mode,
-      title: '子代理',
+      title: fallbackTitle,
       status: 'running',
     }
     if (meta.mode === 'unknown' && info.local) meta.mode = 'continuable'
     meta.status = 'running'
+    this.attachSubagentToolLink(meta)
     this.registerSubagentMeta(meta)
     if (live) this.hub.redeliverIfWaiting(info.id)
   }
 
   private handleSubagentEnd(info: SubagentRunEndInfo): void {
     const meta = this.subagentSlots.get(info.id)
-    if (!meta || !this.engine.hasSession(meta.parentSessionId)) return
+    if (!meta || !this.engine.hasSession(meta.rootSessionId)) return
     meta.status = subagentStopReasonToStatus(info.stopReason)
     this.upsertSubagentSlotSummary(meta)
   }
 
   private registerSubagentMeta(meta: SubagentSlotMeta): void {
     this.subagentSlots.set(meta.childSessionId, meta)
-    let set = this.sessionSubagentIds.get(meta.parentSessionId)
+    let set = this.sessionSubagentIds.get(meta.rootSessionId)
     if (!set) {
       set = new Set()
-      this.sessionSubagentIds.set(meta.parentSessionId, set)
+      this.sessionSubagentIds.set(meta.rootSessionId, set)
     }
     set.add(meta.childSessionId)
     this.upsertSubagentSlotSummary(meta)
   }
 
   private upsertSubagentSlotSummary(meta: SubagentSlotMeta): void {
-    if (!this.engine.hasSession(meta.parentSessionId)) return
+    if (!this.engine.hasSession(meta.rootSessionId)) return
     const running = meta.status === 'running' || meta.status === 'waiting_interaction'
     const continuable = meta.mode === 'continuable'
+    const summaryParts: string[] = []
+    if (meta.depth > 1 && meta.path) {
+      summaryParts.push(meta.path)
+    } else if (meta.name && meta.name !== meta.title) {
+      summaryParts.push(meta.name)
+    }
+    if (meta.mode === 'external') {
+      summaryParts.push('external')
+    }
+    const summaryText = summaryParts.length > 0 ? summaryParts.join(' · ') : undefined
     const summary: SlotSummary & { kind: 'timeline' } = {
       id: meta.childSessionId,
       kind: 'timeline',
       role: 'subagent',
       title: meta.title,
       status: meta.status,
+      ...(summaryText ? { summary: summaryText } : {}),
+      ...(meta.parentTurnId ? { parent_turn_id: meta.parentTurnId } : {}),
+      ...(meta.parentItemId ? { parent_item_id: meta.parentItemId } : {}),
       capabilities: {
         interrupt: cap(true, running, running ? undefined : 'slot_not_running'),
         send: continuable ? cap(true, !running, running ? 'turn_running' : undefined) : cap(false),
@@ -1693,9 +2009,11 @@ export class DshAapHandler implements AapHandler {
       updated_at: new Date().toISOString(),
       ext: {
         'dsh/subagent_mode': meta.mode,
+        ...(meta.name ? { 'dsh/subagent_name': meta.name } : {}),
+        ...(meta.depth > 1 ? { 'dsh/parent_slot_id': meta.directParentSessionId, 'dsh/subagent_depth': meta.depth } : {}),
       },
     }
-    this.engine.upsertTimelineSlot(meta.parentSessionId, summary, { epoch: 'epoch_1' })
+    this.engine.upsertTimelineSlot(meta.rootSessionId, summary, { epoch: 'epoch_1' })
   }
 
   private async ensureSubagentTrackReady(
@@ -1704,14 +2022,15 @@ export class DshAapHandler implements AapHandler {
     minTurns?: number,
   ): Promise<DshSubagentTrack | undefined> {
     const meta = this.subagentSlots.get(slotId)
-    if (!meta || meta.parentSessionId !== parentSessionId) return undefined
+    if (!meta || meta.rootSessionId !== parentSessionId) return undefined
     if (meta.mode === 'external') return undefined
     if (!meta.track) {
       const localMode: LocalSubagentMode = meta.mode === 'one-shot' || meta.mode === 'continuable'
         ? meta.mode
         : 'unknown'
       meta.track = new DshSubagentTrack(
-        parentSessionId,
+        meta.rootSessionId,
+        meta.directParentSessionId,
         slotId,
         localMode,
         this.host,
@@ -1724,6 +2043,9 @@ export class DshAapHandler implements AapHandler {
             current.status = nextStatus
             this.upsertSubagentSlotSummary(current)
           },
+          onSubagentsDiscovered: (childParentId, entries) => {
+            this.handleSubagentsDiscovered(childParentId, entries)
+          },
         },
       )
     }
@@ -1731,28 +2053,312 @@ export class DshAapHandler implements AapHandler {
     return meta.track
   }
 
+  // ── Background Jobs (`ctx.jobs`) -> AAP `log` Slots ────────────────────
+
+  private ensureJobsSubscribed(): void {
+    if (this.closed) return
+    const jobs = this.host.jobs()
+    if (!jobs || jobs === this.subscribedJobs) return
+    this.jobsUnsubscribe?.()
+    this.subscribedJobs = jobs
+    try {
+      this.jobsUnsubscribe = jobs.events.subscribe({ owners: 'all' }, (event) => {
+        if (!this.closed) this.handleJobEvent(event)
+      })
+    } catch (error) {
+      this.subscribedJobs = undefined
+      this.log.debug('agent-bridge/aap: background job event subscription unavailable', error)
+    }
+  }
+
+  private syncSessionJobs(sessionId: string): void {
+    if (this.closed || !this.engine.hasSession(sessionId)) return
+    const jobs = this.host.jobs()
+    if (!jobs) return
+    let visible: DshJobView[]
+    try {
+      visible = jobs.list(sessionId)
+    } catch {
+      return
+    }
+    const visibleSlotIds = new Set<string>()
+    for (const view of visible) {
+      const sId = jobSlotId(view.id)
+      visibleSlotIds.add(sId)
+      this.upsertLiveJob(sessionId, view, false)
+    }
+    const existingIds = this.sessionJobSlotIds.get(sessionId)
+    if (existingIds) {
+      for (const sId of [...existingIds]) {
+        if (visibleSlotIds.has(sId)) continue
+        const meta = this.jobSlots.get(jobSlotKey(sessionId, sId))
+        if (meta?.live) this.removeJobSlot(sessionId, sId)
+      }
+    }
+  }
+
+  private handleHistoricalJobsDiscovered(sessionId: string, jobs: readonly HistoricalBackgroundJob[]): void {
+    if (this.closed || !this.engine.hasSession(sessionId)) return
+    for (const job of jobs) {
+      const sId = jobSlotId(job.jobId)
+      const key = jobSlotKey(sessionId, sId)
+      const existing = this.jobSlots.get(key)
+      if (existing?.live) {
+        if (!existing.parentTurnId && job.turnId) existing.parentTurnId = job.turnId
+        if (!existing.parentItemId && job.itemId) existing.parentItemId = job.itemId
+        this.upsertJobLogSlot(existing)
+        continue
+      }
+      const view: DshJobView = {
+        id: job.jobId,
+        kind: job.kind,
+        label: job.label,
+        owner: sessionId,
+        status: job.status === 'running' || job.status === 'stopping' ? 'completed' : job.status,
+        ...(job.detail !== undefined ? { detail: job.detail } : {}),
+        ...(job.exitCode !== undefined ? { exitCode: job.exitCode } : {}),
+        startedAt: job.startedAt,
+        ...(job.finishedAt !== undefined ? { finishedAt: job.finishedAt } : {}),
+        output: { total: 0, earliest: 0 },
+      }
+      const meta: JobSlotMeta = existing ?? {
+        sessionId,
+        jobId: job.jobId,
+        slotId: sId,
+        live: false,
+        view,
+        cursor: 0,
+        text: job.detail ?? '',
+        truncated: false,
+        watchers: 0,
+        cooldownUntil: 0,
+      }
+      meta.view = view
+      if (job.turnId) meta.parentTurnId = job.turnId
+      if (job.itemId) meta.parentItemId = job.itemId
+      if (!meta.text && job.detail) meta.text = job.detail
+      this.registerJobMeta(meta)
+      this.upsertJobLogSlot(meta)
+    }
+  }
+
+  private targetSessionsForJobOwner(owner: string | undefined): string[] {
+    if (owner) {
+      return this.tracks.has(owner) && this.engine.hasSession(owner) ? [owner] : []
+    }
+    const out: string[] = []
+    for (const sid of this.tracks.keys()) {
+      if (this.engine.hasSession(sid)) out.push(sid)
+    }
+    return out
+  }
+
+  private handleJobEvent(event: DshJobEvent): void {
+    if (event.type === 'output') {
+      const sId = jobSlotId(event.id)
+      for (const sessionId of this.targetSessionsForJobOwner(event.owner)) {
+        const meta = this.jobSlots.get(jobSlotKey(sessionId, sId))
+        if (meta?.live && meta.watchers > 0) {
+          this.scheduleJobOutputFlush(meta)
+        }
+      }
+      return
+    }
+    const sId = jobSlotId(event.job.id)
+    const targets = this.targetSessionsForJobOwner(event.job.owner)
+    if (event.type === 'removed') {
+      for (const sessionId of targets) {
+        this.removeJobSlot(sessionId, sId)
+      }
+      return
+    }
+    for (const sessionId of targets) {
+      this.upsertLiveJob(sessionId, event.job, event.type === 'settled')
+    }
+  }
+
+  private upsertLiveJob(sessionId: string, view: DshJobView, settled: boolean): void {
+    if (!this.engine.hasSession(sessionId)) return
+    const sId = jobSlotId(view.id)
+    const key = jobSlotKey(sessionId, sId)
+    let meta = this.jobSlots.get(key)
+    if (!meta) {
+      const toolLink = this.tracks.get(sessionId)?.projector.findJobToolCall(view.id)
+      meta = {
+        sessionId,
+        jobId: view.id,
+        slotId: sId,
+        live: true,
+        view,
+        ...(toolLink ? { parentTurnId: toolLink.turnId, parentItemId: toolLink.itemId } : {}),
+        cursor: view.output.earliest,
+        text: '',
+        truncated: view.output.earliest > 0,
+        watchers: 0,
+        cooldownUntil: 0,
+      }
+      this.registerJobMeta(meta)
+    } else {
+      meta.live = true
+      meta.view = view
+      if (!meta.parentItemId) {
+        const toolLink = this.tracks.get(sessionId)?.projector.findJobToolCall(view.id)
+        if (toolLink) {
+          meta.parentTurnId = toolLink.turnId
+          meta.parentItemId = toolLink.itemId
+        }
+      }
+    }
+    if (settled && (meta.watchers > 0 || meta.cursor > 0 || meta.text.length > 0)) {
+      this.drainJobOutput(meta)
+      return
+    }
+    this.upsertJobLogSlot(meta)
+  }
+
+  private registerJobMeta(meta: JobSlotMeta): void {
+    this.jobSlots.set(jobSlotKey(meta.sessionId, meta.slotId), meta)
+    let set = this.sessionJobSlotIds.get(meta.sessionId)
+    if (!set) {
+      set = new Set()
+      this.sessionJobSlotIds.set(meta.sessionId, set)
+    }
+    set.add(meta.slotId)
+  }
+
+  private removeJobSlot(sessionId: string, slotId: string): void {
+    const key = jobSlotKey(sessionId, slotId)
+    const meta = this.jobSlots.get(key)
+    if (meta?.flushTimer) {
+      clearTimeout(meta.flushTimer)
+      meta.flushTimer = undefined
+    }
+    this.jobSlots.delete(key)
+    this.sessionJobSlotIds.get(sessionId)?.delete(slotId)
+    if (this.engine.hasSession(sessionId)) {
+      this.engine.deleteSlot(sessionId, slotId)
+    }
+  }
+
+  private scheduleJobOutputFlush(meta: JobSlotMeta): void {
+    const now = performance.now()
+    if (!meta.flushTimer && now >= meta.cooldownUntil) {
+      meta.cooldownUntil = now + JOB_OUTPUT_FLUSH_MS
+      this.drainJobOutput(meta)
+      return
+    }
+    if (meta.flushTimer) return
+    this.armJobOutputFlushTimer(meta, Math.max(1, Math.ceil(meta.cooldownUntil - now)))
+  }
+
+  private armJobOutputFlushTimer(meta: JobSlotMeta, delayMs: number): void {
+    meta.flushTimer = setTimeout(() => {
+      meta.flushTimer = undefined
+      if (this.closed || !meta.live || meta.watchers === 0) return
+      const remaining = meta.cooldownUntil - performance.now()
+      if (remaining > 1) {
+        this.armJobOutputFlushTimer(meta, Math.ceil(remaining))
+        return
+      }
+      meta.cooldownUntil = performance.now() + JOB_OUTPUT_FLUSH_MS
+      this.drainJobOutput(meta)
+    }, delayMs)
+    meta.flushTimer.unref?.()
+  }
+
+  private drainJobOutput(meta: JobSlotMeta): void {
+    if (!meta.live) return
+    const jobs = this.host.jobs()
+    if (!jobs) return
+    try {
+      const read = jobs.readAt(meta.jobId, meta.cursor, meta.sessionId)
+      if (read.chunks.length > 0 || read.lossy) {
+        const next = appendBoundedLogChunks(meta.text, meta.lastChannel, meta.truncated, read.chunks, read.lossy)
+        meta.text = next.text
+        meta.lastChannel = next.lastChannel
+        meta.truncated = next.truncated
+      }
+      meta.cursor = read.next
+      try {
+        meta.view = jobs.get(meta.jobId, meta.sessionId)
+      } catch {
+        // Keep last known projection if job was removed concurrently.
+      }
+    } catch {
+      // Job may have settled and been removed concurrently; keep already captured output.
+    }
+    this.upsertJobLogSlot(meta)
+  }
+
+  private upsertJobLogSlot(meta: JobSlotMeta): void {
+    if (!this.engine.hasSession(meta.sessionId)) return
+    const labels = selectionLabels(this.host.locale())
+    const view = meta.view
+    const status = jobStatusToSlotStatus(view.status)
+    const canInterrupt = meta.live && view.status === 'running'
+    const interruptReason = !meta.live
+      ? 'slot_not_running'
+      : view.status === 'stopping'
+        ? 'slot_stopping'
+        : canInterrupt
+          ? undefined
+          : 'slot_not_running'
+    const summaryText = view.status === 'stopping'
+      ? labels.stopping
+      : (view.progress || view.detail || undefined)
+    const summary: SlotSummary & { kind: 'log' } = {
+      id: meta.slotId,
+      kind: 'log',
+      role: jobKindToSlotRole(view.kind),
+      title: view.label || labels.backgroundTaskFallback,
+      status,
+      ...(summaryText ? { summary: summaryText } : {}),
+      ...(meta.parentTurnId ? { parent_turn_id: meta.parentTurnId } : {}),
+      ...(meta.parentItemId ? { parent_item_id: meta.parentItemId } : {}),
+      capabilities: {
+        interrupt: meta.live ? cap(true, canInterrupt, interruptReason) : cap(false),
+      },
+      updated_at: isoInstant(view.finishedAt ?? view.startedAt),
+      ext: {
+        'dsh/job_id': view.id,
+        'dsh/job_kind': view.kind,
+        'dsh/job_status': view.status,
+        ...(view.detail ? { 'dsh/job_detail': view.detail } : {}),
+      },
+    }
+    this.engine.upsertLogSlot(meta.sessionId, summary, meta.text, {
+      ...(meta.truncated ? { truncated: true } : {}),
+      ...(view.exitCode !== undefined ? { exit_code: view.exitCode } : {}),
+    })
+  }
+
   private resolveInteractionTarget(agentId: string): { sessionId: string, slotId?: string } | undefined {
     if (this.tracks.has(agentId) && this.engine.hasSession(agentId)) {
       return { sessionId: agentId }
     }
     const existingSub = this.subagentSlots.get(agentId)
-    if (existingSub && this.tracks.has(existingSub.parentSessionId) && this.engine.hasSession(existingSub.parentSessionId)) {
-      return { sessionId: existingSub.parentSessionId, slotId: agentId }
+    if (existingSub && this.tracks.has(existingSub.rootSessionId) && this.engine.hasSession(existingSub.rootSessionId)) {
+      return { sessionId: existingSub.rootSessionId, slotId: agentId }
     }
-    // Race guard: if a subagent emits an approval/question before `subagent/start` or
-    // `subagent/catalog` arrives, resolve its durable parent from the live agent header.
+    // Race guard: if a subagent (or nested descendant) emits an approval/question before
+    // `subagent/start` or `subagent/catalog` arrives, resolve its tracked root from live headers.
     const live = this.host.live(agentId)
-    const parentId = live?.session.header.origin === 'subagent' ? live.session.header.parentSession : undefined
-    if (parentId && this.tracks.has(parentId) && this.engine.hasSession(parentId)) {
-      const meta: SubagentSlotMeta = {
-        parentSessionId: parentId,
-        childSessionId: agentId,
-        mode: 'unknown',
-        title: '子代理',
-        status: 'running',
+    const directParentId = live?.session.header.origin === 'subagent' ? live.session.header.parentSession : undefined
+    if (directParentId) {
+      const resolved = this.resolveRootForParent(directParentId)
+      if (resolved) {
+        const meta: SubagentSlotMeta = {
+          rootSessionId: resolved.rootSessionId,
+          directParentSessionId: directParentId,
+          childSessionId: agentId,
+          depth: resolved.depth,
+          mode: 'unknown',
+          title: selectionLabels(this.host.locale()).subagentFallback,
+          status: 'running',
+        }
+        this.registerSubagentMeta(meta)
+        return { sessionId: resolved.rootSessionId, slotId: agentId }
       }
-      this.registerSubagentMeta(meta)
-      return { sessionId: parentId, slotId: agentId }
     }
     return undefined
   }
@@ -1867,6 +2473,16 @@ export class DshAapHandler implements AapHandler {
         this.subagentSlots.delete(childId)
       }
       this.sessionSubagentIds.delete(sessionId)
+    }
+    const jobIds = this.sessionJobSlotIds.get(sessionId)
+    if (jobIds) {
+      for (const sId of jobIds) {
+        const key = jobSlotKey(sessionId, sId)
+        const meta = this.jobSlots.get(key)
+        if (meta?.flushTimer) clearTimeout(meta.flushTimer)
+        this.jobSlots.delete(key)
+      }
+      this.sessionJobSlotIds.delete(sessionId)
     }
     const track = this.tracks.get(sessionId)
     if (track) {

@@ -185,6 +185,8 @@ test('AAP Slots: Subagent timeline lazy loading, pagination, direct continuable 
     assert.equal(subSummary.status, 'running')
     assert.equal(subSummary.capabilities?.interrupt?.available, true)
     assert.equal(subSummary.capabilities?.send?.supported, true)
+    assert.ok(subSummary.parent_turn_id, 'direct subagent slot should link to parent_turn_id')
+    assert.ok(subSummary.parent_item_id?.startsWith('tool:'), 'direct subagent slot should link to spawning tool item')
 
     // Lazy hydration: getSlot opens child follow stream on demand and returns timeline turns
     const lazySlot = await handler.getSlot({ session_id: sid, slot_id: childId, max_turns: 10 }, {})
@@ -469,6 +471,228 @@ test('AAP on-demand getCommands, getSlots, watchSlots, slot_kinds filtering, and
     slotsAc.abort()
     timelineAc.abort()
     await Promise.allSettled([slotsWatcher, timelineWatcher])
+  } finally {
+    handler.close()
+    await hub.close()
+    await fixture.close()
+  }
+})
+
+test('DSH Host locale localizes permission & agent preset options and hot-refreshes on settings/document-updated', { timeout: 20_000 }, async () => {
+  const fixture = await startHost()
+  let localePref = 'zh'
+  fixture.ctx.provide('settings' as never, {
+    describe: () => [{ ns: 'locale', value: { preference: localePref } }],
+  } as never)
+  // Override agentPresets.list() to return shipped preset ids (no custom `name`) plus a user-authored preset.
+  const origPresets = fixture.ctx.get('agentPresets')!
+  const origList = origPresets.list.bind(origPresets)
+  ;(origPresets as { list: () => Promise<unknown[]> }).list = async () => [
+    { id: 'standard', broken: false },
+    { id: 'chat', broken: false },
+    { id: 'custom-team', name: '研发自定义', description: '保留用户命名', broken: false },
+  ]
+  void origList
+
+  const host = new DshHost(fixture.ctx, silentLog)
+  const hub = new InteractionHub(fixture.ctx, silentLog)
+  const handler = new DshAapHandler(host, hub, silentLog)
+
+  try {
+    const zhCtx = await handler.inspectContext({ cwd: fixture.workspace }, {})
+    const zhPerm = zhCtx.selections.find(s => s.id === 'permission')
+    const zhPreset = zhCtx.selections.find(s => s.id === 'agent_preset')
+    assert.equal(zhPerm?.label, '权限')
+    assert.equal(zhPerm?.options?.find(o => o.value === 'workspace-write')?.label, '工作区内修改')
+    assert.equal(zhPerm?.options?.find(o => o.value === 'danger-full-access')?.label, '完全权限')
+    assert.equal(zhPreset?.label, 'Agent 模式')
+    assert.equal(zhPreset?.options?.find(o => o.value === 'standard')?.label, '标准模式')
+    assert.equal(zhPreset?.options?.find(o => o.value === 'chat')?.label, '聊天模式')
+    assert.equal(zhPreset?.options?.find(o => o.value === 'custom-team')?.label, '研发自定义')
+
+    const { session } = await handler.createSession({ cwd: fixture.workspace }, {})
+    await handler.getSnapshot({ session_id: session.id, max_turns: 5 }, {})
+
+    // Switch DSH locale from zh -> en at runtime and emit settings/document-updated.
+    localePref = 'en'
+    ;(fixture.ctx as unknown as { emit(event: string, ...args: unknown[]): void }).emit('settings/document-updated', 'locale', 2)
+
+    await waitFor(async () => {
+      const snap = await handler.getSnapshot({ session_id: session.id, max_turns: 5 }, {})
+      return snap.session.selections.find(s => s.id === 'permission')?.label === 'Permission'
+    })
+
+    const enCtx = await handler.inspectContext({ cwd: fixture.workspace }, {})
+    const enPerm = enCtx.selections.find(s => s.id === 'permission')
+    const enPreset = enCtx.selections.find(s => s.id === 'agent_preset')
+    assert.equal(enPerm?.label, 'Permission')
+    assert.equal(enPerm?.options?.find(o => o.value === 'workspace-write')?.label, 'Workspace Write')
+    assert.equal(enPerm?.options?.find(o => o.value === 'danger-full-access')?.label, 'Full access')
+    assert.equal(enPreset?.label, 'Agent preset')
+    assert.equal(enPreset?.options?.find(o => o.value === 'standard')?.label, 'Standard mode')
+    assert.equal(enPreset?.options?.find(o => o.value === 'custom-team')?.label, '研发自定义')
+  } finally {
+    handler.close()
+    await hub.close()
+    await fixture.close()
+  }
+})
+
+test('AAP Slots: Background jobs (ctx.jobs) project into live streaming log slots with non-consuming readAt and interrupt kill', { timeout: 20_000 }, async () => {
+  const fixture = await startHost()
+
+  // Minimal in-memory JobRegistry matching @deepseek-ai/dsh-jobs contract.
+  type MockJobRecord = {
+    view: {
+      id: string
+      kind: string
+      label: string
+      owner?: string
+      status: 'running' | 'stopping' | 'completed' | 'killed' | 'failed'
+      progress?: string
+      detail?: string
+      exitCode?: number
+      startedAt: number
+      finishedAt?: number
+      output: { total: number, earliest: number }
+    }
+    chunks: { at: number, text: string, channel?: 'stdout' | 'stderr' | 'log' }[]
+    killReasons: string[]
+  }
+  const records = new Map<string, MockJobRecord>()
+  const listeners = new Set<(event: unknown) => void>()
+  const emitJob = (ev: unknown) => { for (const fn of listeners) fn(ev) }
+  let modelCursorTouched = false
+
+  fixture.ctx.provide('jobs' as never, {
+    events: {
+      subscribe(_filter: unknown, listener: (event: unknown) => void) {
+        listeners.add(listener)
+        return () => { listeners.delete(listener) }
+      },
+    },
+    list(caller?: string) {
+      return [...records.values()]
+        .filter(r => r.view.owner === undefined || r.view.owner === caller)
+        .map(r => structuredClone(r.view))
+    },
+    get(id: string, caller?: string) {
+      const rec = records.get(id)
+      if (!rec || (rec.view.owner !== undefined && rec.view.owner !== caller)) throw new Error(`unknown job: ${id}`)
+      return structuredClone(rec.view)
+    },
+    read() {
+      modelCursorTouched = true
+      throw new Error('observer must never call consuming read()')
+    },
+    readAt(id: string, from: number, caller?: string) {
+      const rec = records.get(id)
+      if (!rec || (rec.view.owner !== undefined && rec.view.owner !== caller)) throw new Error(`unknown job: ${id}`)
+      const chunks = rec.chunks.filter(c => c.at + Buffer.byteLength(c.text, 'utf8') > from)
+      return { chunks: structuredClone(chunks), next: rec.view.output.total, lossy: from < rec.view.output.earliest }
+    },
+    kill(id: string, caller?: string, reason?: string) {
+      const rec = records.get(id)
+      if (!rec || (rec.view.owner !== undefined && rec.view.owner !== caller)) throw new Error(`unknown job: ${id}`)
+      if (rec.view.status !== 'running' && rec.view.status !== 'stopping') return 'already-finished'
+      rec.killReasons.push(reason ?? '')
+      rec.view.status = 'killed'
+      rec.view.detail = reason ?? 'killed'
+      rec.view.finishedAt = Date.now()
+      emitJob({ type: 'settled', job: structuredClone(rec.view), cause: 'kill', awaited: false })
+      return 'requested'
+    },
+  } as never)
+
+  const host = new DshHost(fixture.ctx, silentLog)
+  const hub = new InteractionHub(fixture.ctx, silentLog)
+  const handler = new DshAapHandler(host, hub, silentLog)
+
+  try {
+    const { session } = await handler.createSession({ cwd: fixture.workspace }, {})
+    const sid = session.id
+
+    const slotsAc = new AbortController()
+    const slotsEvents: string[] = []
+    const slotsTask = (async () => {
+      for await (const ev of handler.watchSlots({ session_id: sid, kinds: ['log'] }, { signal: slotsAc.signal })) {
+        slotsEvents.push(ev.type === 'slot_summary_upsert'
+          ? `upsert:${ev.slot.id}:${ev.slot.status}`
+          : ev.type === 'slot_deleted'
+            ? `delete:${ev.slot_id}`
+            : ev.type)
+      }
+    })()
+
+    await waitFor(() => slotsEvents.includes('slots_snapshot'))
+
+    // 1. Register a running background bash job
+    const job1: MockJobRecord = {
+      view: {
+        id: 'bash-live1',
+        kind: 'bash',
+        label: 'yarn test --watch',
+        owner: sid,
+        status: 'running',
+        startedAt: Date.now(),
+        output: { total: 0, earliest: 0 },
+      },
+      chunks: [],
+      killReasons: [],
+    }
+    const appendChunk = (rec: MockJobRecord, text: string, channel: 'stdout' | 'stderr') => {
+      const at = rec.view.output.total
+      rec.chunks.push({ at, text, channel })
+      rec.view.output.total += Buffer.byteLength(text, 'utf8')
+      emitJob({ type: 'output', id: rec.view.id, owner: rec.view.owner, total: rec.view.output.total })
+    }
+    records.set(job1.view.id, job1)
+    emitJob({ type: 'registered', job: structuredClone(job1.view) })
+    appendChunk(job1, 'line 1\n', 'stdout')
+
+    await waitFor(() => slotsEvents.includes('upsert:job:bash-live1:running'))
+    const { slots } = await handler.getSlots({ session_id: sid, kinds: ['log'] }, {})
+    assert.equal(slots.length, 1)
+    assert.equal(slots[0]!.id, 'job:bash-live1')
+    assert.equal(slots[0]!.kind, 'log')
+    assert.equal(slots[0]!.role, 'terminal')
+    assert.equal(slots[0]!.title, 'yarn test --watch')
+    assert.equal(slots[0]!.capabilities?.interrupt?.available, true)
+
+    // 2. Watch slot live: initial snapshot + streamed stdout/stderr appends
+    const logAc = new AbortController()
+    const logTexts: string[] = []
+    const logWatch = (async () => {
+      for await (const ev of handler.watchSlot({ session_id: sid, slot_id: 'job:bash-live1' }, { signal: logAc.signal })) {
+        if (ev.type === 'slot_snapshot' && ev.snapshot.kind === 'log') {
+          SlotSnapshotSchema.parse(ev.snapshot)
+          logTexts.push(ev.snapshot.text)
+        }
+      }
+    })()
+
+    await waitFor(() => logTexts.some(t => t.includes('line 1')))
+    appendChunk(job1, 'warning: slow', 'stderr')
+    await waitFor(() => logTexts.some(t => t.includes('warning: slow')))
+    assert.equal(modelCursorTouched, false, 'job observation must be strictly non-consuming')
+
+    // 3. Interrupt log slot -> calls ctx.jobs.kill and transitions slot to cancelled
+    await handler.interrupt({ session_id: sid, slot_id: 'job:bash-live1' }, {})
+    await waitFor(() => slotsEvents.includes('upsert:job:bash-live1:cancelled'))
+    assert.deepEqual(job1.killReasons, ['cancelled by the user'])
+    const cancelledSlot = await handler.getSlot({ session_id: sid, slot_id: 'job:bash-live1' }, {})
+    assert.equal(cancelledSlot.kind, 'log')
+    assert.equal(cancelledSlot.slot.status, 'cancelled')
+    assert.equal(cancelledSlot.slot.capabilities?.interrupt?.available, false)
+
+    // 4. Removed event (e.g. foreground job cleanup / teardown) deletes the log slot cleanly
+    records.delete(job1.view.id)
+    emitJob({ type: 'removed', job: structuredClone(job1.view) })
+    await waitFor(() => slotsEvents.includes('delete:job:bash-live1'))
+
+    logAc.abort()
+    slotsAc.abort()
+    await Promise.allSettled([logWatch, slotsTask])
   } finally {
     handler.close()
     await hub.close()

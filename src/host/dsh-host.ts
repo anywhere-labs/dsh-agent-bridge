@@ -19,6 +19,9 @@ import type {} from '@deepseek-ai/dsh-session-title'
 import type {} from '@deepseek-ai/dsh-skill'
 import type {} from '@deepseek-ai/dsh-workspace'
 import type { Log } from './log.js'
+import {
+  localizeAgentPreset, localizePermissionPreset, resolveHostLocale, type DshLocale,
+} from './locale.js'
 import { McpMounts } from './mcp.js'
 import type { Choice } from './options.js'
 import { imageMediaType, record, type HostCommand, type HostImage } from './types.js'
@@ -38,6 +41,65 @@ export interface TeamService {
   isEnabled(agent: Agent): boolean
   /** Save the root Session's choice; subagents and tasks stay. */
   setEnabled(agent: Agent, enabled: boolean, signal?: AbortSignal): Promise<void>
+}
+
+export type DshJobStatus = 'running' | 'stopping' | 'completed' | 'killed' | 'failed'
+
+export interface DshJobChunk {
+  readonly at: number
+  readonly text: string
+  readonly channel?: 'stdout' | 'stderr' | 'log'
+  readonly gapBefore?: true
+}
+
+export interface DshJobView {
+  readonly id: string
+  readonly kind: string
+  readonly label: string
+  readonly owner?: string
+  readonly status: DshJobStatus
+  readonly progress?: string
+  readonly detail?: string
+  readonly exitCode?: number
+  readonly startedAt: number
+  readonly finishedAt?: number
+  readonly output: { readonly total: number, readonly earliest: number, readonly spillPaths?: readonly string[] }
+}
+
+export interface DshJobOutputRead {
+  readonly chunks: readonly DshJobChunk[]
+  readonly next: number
+  readonly lossy: boolean
+}
+
+export type DshJobEvent =
+  | { readonly type: 'registered' | 'progress' | 'stopping' | 'removed', readonly job: DshJobView }
+  | { readonly type: 'settled', readonly job: DshJobView, readonly cause: string, readonly awaited: boolean }
+  | { readonly type: 'output', readonly id: string, readonly owner?: string, readonly total: number }
+
+/** DSH's background job registry (`@deepseek-ai/dsh-jobs`), read structurally so older hosts keep working. */
+export interface JobRegistryService {
+  readonly events: {
+    subscribe(
+      filter: { readonly owner: string } | { readonly owners: 'all' | 'scope' },
+      listener: (event: DshJobEvent) => void,
+    ): () => void
+  }
+  list(caller?: string): DshJobView[]
+  get(id: string, caller?: string): DshJobView
+  readAt(id: string, from: number, caller?: string): DshJobOutputRead
+  kill(id: string, caller?: string, reason?: string): 'requested' | 'already-finished'
+}
+
+export interface DshSubagentDescendant {
+  readonly id: string
+  readonly parentId: string
+  readonly depth: number
+  readonly mode: 'one-shot' | 'continuable' | 'external' | 'unknown'
+  readonly activity: 'running' | 'inactive'
+  readonly label?: string
+  readonly name?: string
+  readonly path?: string
 }
 
 /** A DSH failure the protocol client should see with its message. */
@@ -184,12 +246,17 @@ export class DshHost {
     }
   }
 
-  permissionChoices(): Choice[] {
+  /** Active DSH locale from Host user settings (`locale.preference`), falling back to OS locale. */
+  locale(): DshLocale {
+    return resolveHostLocale(this.ctx)
+  }
+
+  permissionChoices(locale = this.locale()): Choice[] {
     const presets = this.ctx.get('permissionPresets')
     if (!presets) return []
     return presets.names.map(name => {
       const option = presets.optionOf(name)
-      return { id: name, name: option.name, ...(option.description ? { description: option.description } : {}) }
+      return localizePermissionPreset(name, option.name, option.description, locale)
     })
   }
 
@@ -199,12 +266,12 @@ export class DshHost {
     return agent ? this.ctx.get('permissionPresets')?.current(agent.session) : undefined
   }
 
-  async presetChoices(): Promise<Choice[]> {
+  async presetChoices(locale = this.locale()): Promise<Choice[]> {
     const presets = this.ctx.get('agentPresets')
     if (!presets) return []
-    return (await presets.list()).filter(preset => !preset.broken).map(preset => ({
-      id: preset.id, name: preset.name ?? preset.id, ...(preset.description ? { description: preset.description } : {}),
-    }))
+    return (await presets.list())
+      .filter(preset => !preset.broken)
+      .map(preset => localizeAgentPreset(preset, locale))
   }
 
   defaultPreset(): string | undefined { return this.ctx.get('agentPresets')?.defaultId }
@@ -229,6 +296,56 @@ export class DshHost {
     const value = (this.ctx as unknown as { get(name: string): unknown }).get('agentTeams')
     const service = record(value)
     return typeof service.isEnabled === 'function' && typeof service.setEnabled === 'function' ? value as TeamService : undefined
+  }
+
+  /** DSH's background job registry (`@deepseek-ai/dsh-jobs`), when composed into the Host. */
+  jobs(): JobRegistryService | undefined {
+    const value = (this.ctx as unknown as { get(name: string): unknown }).get('jobs')
+    const service = record(value)
+    const events = record(service.events)
+    return typeof service.list === 'function'
+      && typeof service.get === 'function'
+      && typeof service.readAt === 'function'
+      && typeof service.kill === 'function'
+      && typeof events.subscribe === 'function'
+      ? value as JobRegistryService
+      : undefined
+  }
+
+  /** Recursively list catalog descendants for a root session, when DSH exposes `subagents.listDescendants`. */
+  async listSubagentDescendants(rootSessionId: string, signal?: AbortSignal): Promise<DshSubagentDescendant[]> {
+    const subagents = (this.ctx as unknown as { get(name: string): unknown }).get('subagents') as {
+      listDescendants?(root: SessionId, signal?: AbortSignal): Promise<readonly unknown[]>
+    } | undefined
+    if (typeof subagents?.listDescendants !== 'function') return []
+    try {
+      const rows = await subagents.listDescendants(rootSessionId as SessionId, signal)
+      const result: DshSubagentDescendant[] = []
+      for (const raw of rows) {
+        const row = record(raw)
+        if (row.kind !== 'child') continue
+        const id = typeof row.id === 'string' && row.id ? row.id : undefined
+        const parentId = typeof row.parentId === 'string' && row.parentId ? row.parentId : undefined
+        if (!id || !parentId) continue
+        const mode = row.mode === 'one-shot' || row.mode === 'continuable' || row.mode === 'external'
+          ? row.mode
+          : 'unknown'
+        result.push({
+          id,
+          parentId,
+          depth: typeof row.depth === 'number' && Number.isInteger(row.depth) && row.depth >= 1 ? row.depth : 1,
+          mode,
+          activity: row.activity === 'running' ? 'running' : 'inactive',
+          ...(typeof row.label === 'string' && row.label ? { label: row.label } : {}),
+          ...(typeof row.name === 'string' && row.name ? { name: row.name } : {}),
+          ...(typeof row.path === 'string' && row.path ? { path: row.path } : {}),
+        })
+      }
+      return result
+    } catch (error) {
+      this.log.debug('agent-bridge: subagent descendant listing unavailable', error)
+      return []
+    }
   }
 
   presentCall(agent: Agent | undefined, name: string, args: unknown): ToolCallView | undefined {

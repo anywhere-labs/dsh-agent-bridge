@@ -4,6 +4,9 @@ import type { Command, Selection, SelectionOption, SelectionValue } from '@anywh
 import type { ModelSelection } from '@deepseek-ai/dsh-api-session-controller'
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller'
 import {
+  localizeAgentPreset, localizePermissionPreset, selectionLabels, type DshLocale,
+} from '../host/locale.js'
+import {
   carriedEffort, catalogEntry, DEFAULT_EFFORT, findModel, modelValue, OPTION, switchValue, visibleReasoningEfforts,
   type Choice,
 } from '../host/options.js'
@@ -11,6 +14,7 @@ import { record, type HostCommand } from '../host/types.js'
 import { permissionToneForId } from '../shared/aap-semantics.js'
 
 export interface AapSelectionState {
+  locale?: DshLocale | undefined
   catalog?: ModelCatalog | undefined
   model?: ModelSelection | undefined
   permission?: { choices: readonly Choice[], current: string } | undefined
@@ -55,6 +59,8 @@ function modelSelectionOptions(catalog: ModelCatalog | undefined, current: Model
 
 /** Build declarative AAP Selections matching DSH's model, effort, permission, preset, plan and team controls. */
 export function buildSelections(state: AapSelectionState): Selection[] {
+  const locale = state.locale ?? 'zh'
+  const labels = selectionLabels(locale)
   const selections: Selection[] = []
   const model = state.model ?? state.catalog?.default
   if (model) {
@@ -63,7 +69,7 @@ export function buildSelections(state: AapSelectionState): Selection[] {
       id: OPTION.model,
       kind: 'single',
       role: 'model',
-      label: '模型',
+      label: labels.model,
       placement: 'primary',
       value: currentModelVal,
       options: modelSelectionOptions(state.catalog, model),
@@ -74,7 +80,9 @@ export function buildSelections(state: AapSelectionState): Selection[] {
     const visibleEfforts = visibleReasoningEfforts(model.provider, entry)
     if (visibleEfforts.length) {
       const current = model.reasoningEffort ?? reasoning?.defaultEffort ?? DEFAULT_EFFORT
-      const options: SelectionOption[] = reasoning?.defaultEffort ? [] : [{ value: DEFAULT_EFFORT, label: '默认', short_label: '默认' }]
+      const options: SelectionOption[] = reasoning?.defaultEffort
+        ? []
+        : [{ value: DEFAULT_EFFORT, label: labels.effortDefault, short_label: labels.effortDefault }]
       for (const effort of visibleEfforts) {
         options.push({
           value: effort.id,
@@ -93,7 +101,7 @@ export function buildSelections(state: AapSelectionState): Selection[] {
         id: OPTION.effort,
         kind: 'single',
         role: 'effort',
-        label: '推理强度',
+        label: labels.effort,
         placement: 'primary',
         value: current,
         options,
@@ -111,14 +119,21 @@ export function buildSelections(state: AapSelectionState): Selection[] {
       ...(permissionToneForId(item.id) ? { tone: permissionToneForId(item.id) } : {}),
     }))
     if (!options.some(option => option.value === current)) {
-      options.push({ value: current, label: current, short_label: current })
+      const fallback = localizePermissionPreset(current, undefined, undefined, locale)
+      options.push({
+        value: current,
+        label: fallback.name,
+        short_label: fallback.name,
+        ...(fallback.description ? { description: fallback.description } : {}),
+        ...(permissionToneForId(current) ? { tone: permissionToneForId(current) } : {}),
+      })
     }
     const tone = permissionToneForId(current)
     selections.push({
       id: OPTION.permission,
       kind: 'single',
       role: 'permission',
-      label: '权限',
+      label: labels.permission,
       placement: 'primary',
       ...(tone ? { tone } : {}),
       value: current,
@@ -139,15 +154,21 @@ export function buildSelections(state: AapSelectionState): Selection[] {
       ...(item.description ? { description: item.description } : {}),
     }))
     if (!options.some(option => option.value === current)) {
-      options.push({ value: current, label: current, short_label: current })
+      const fallback = localizeAgentPreset({ id: current }, locale)
+      options.push({
+        value: current,
+        label: fallback.name,
+        short_label: fallback.name,
+        ...(fallback.description ? { description: fallback.description } : {}),
+      })
     }
     selections.push({
       id: OPTION.preset,
       kind: 'single',
       role: 'mode',
-      label: 'Agent 模式',
+      label: labels.preset,
       placement: 'overflow',
-      ...(locked ? { disabled: true, disabled_reason: '只能在发送第一条消息前选择。' } : {}),
+      ...(locked ? { disabled: true, disabled_reason: labels.presetLockedReason } : {}),
       value: current,
       options,
     })
@@ -158,7 +179,7 @@ export function buildSelections(state: AapSelectionState): Selection[] {
       id: OPTION.plan,
       kind: 'toggle',
       role: 'mode',
-      label: '计划模式',
+      label: labels.plan,
       placement: 'primary',
       value: state.plan.active,
     })
@@ -169,7 +190,7 @@ export function buildSelections(state: AapSelectionState): Selection[] {
       id: OPTION.team,
       kind: 'toggle',
       role: 'toolset',
-      label: '智能体团队协作',
+      label: labels.team,
       placement: 'overflow',
       value: state.team.active,
     })

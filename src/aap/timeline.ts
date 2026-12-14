@@ -275,6 +275,30 @@ export function parseSubagentCatalogProjection(raw: unknown): SubagentCatalogIte
   return items
 }
 
+export interface SubagentToolLink {
+  readonly callId: string
+  readonly turnId: string
+  readonly itemId: string
+  readonly seq: number
+  childId?: string
+  name?: string
+  requestedName?: string
+  label?: string
+}
+
+export interface HistoricalBackgroundJob {
+  readonly jobId: string
+  readonly kind: string
+  readonly label: string
+  readonly status: 'running' | 'stopping' | 'completed' | 'killed' | 'failed'
+  readonly startedAt: number
+  readonly finishedAt?: number
+  readonly detail?: string
+  readonly exitCode?: number
+  readonly turnId?: string
+  readonly itemId?: string
+}
+
 export interface TimelineMutation {
   turnsUpserted: Turn[]
   itemsUpserted: { turnId: string, item: TimelineItem }[]
@@ -282,6 +306,8 @@ export interface TimelineMutation {
   todosChanged?: ChecklistEntry[]
   planChanged?: PlanDocumentUpdate
   subagentCatalogAdded?: SubagentCatalogItem
+  subagentToolLinked?: SubagentToolLink
+  historicalJobExposed?: HistoricalBackgroundJob
   inboxChanged?: boolean
   configChanged?: boolean
   contextChanged?: boolean
@@ -302,6 +328,21 @@ export class DshTimelineProjector {
   private readonly itemsByTurn = new Map<number, Map<string, TimelineItem>>()
   private readonly nextItemSeq = new Map<number, number>()
   private readonly toolCalls = new Map<string, ToolCallMemo>()
+  private readonly subagentToolLinks = new Map<string, SubagentToolLink>()
+  private readonly jobRecords = new Map<string, {
+    jobId: string
+    kind: string
+    label: string
+    status: HistoricalBackgroundJob['status']
+    startedAt: number
+    finishedAt?: number
+    detail?: string
+    exitCode?: number
+    toolCallId?: string
+    turnId?: string
+    itemId?: string
+    exposed: boolean
+  }>()
   private readonly compactions = new Map<string, CompactionMemo>()
   private readonly userItemsByClientMsgId = new Map<string, { turnNum: number, item: Extract<TimelineItem, { type: 'user' }> }>()
   private readonly pendingCommands = new Map<string, CommandInvocation>()
@@ -344,6 +385,62 @@ export class DshTimelineProjector {
     const found = this.userItemsByClientMsgId.get(clientMsgId)
     if (!found) return undefined
     return { turnId: turnIdOf(found.turnNum), itemId: found.item.id }
+  }
+
+  /** Match a subagent slot to the parent timeline tool call that spawned it. */
+  resolveSubagentToolLink(
+    target: { id: string, name?: string | undefined, label?: string | undefined },
+    claimedItemIds?: ReadonlySet<string>,
+  ): { turnId: string, itemId: string } | undefined {
+    const links = [...this.subagentToolLinks.values()].sort((a, b) => a.seq - b.seq)
+    const available = (link: SubagentToolLink) => !claimedItemIds?.has(link.itemId)
+    const byChild = links.find(link => link.childId === target.id)
+    if (byChild) return { turnId: byChild.turnId, itemId: byChild.itemId }
+    if (target.name) {
+      const byName = links.find(link => link.name === target.name)
+      if (byName) return { turnId: byName.turnId, itemId: byName.itemId }
+      const byRequested = links.find(link => available(link) && link.requestedName === target.name)
+      if (byRequested) return { turnId: byRequested.turnId, itemId: byRequested.itemId }
+    }
+    if (target.label) {
+      const byLabel = links.find(link => available(link) && !link.name && !link.childId && link.label === target.label)
+      if (byLabel) return { turnId: byLabel.turnId, itemId: byLabel.itemId }
+    }
+    return undefined
+  }
+
+  /** Resolve the spawning tool call for a DSH background job, when recorded in this timeline window. */
+  findJobToolCall(jobId: string): { turnId: string, itemId: string } | undefined {
+    const rec = this.jobRecords.get(jobId)
+    if (rec?.turnId && rec.itemId) return { turnId: rec.turnId, itemId: rec.itemId }
+    if (rec?.toolCallId) {
+      const itemId = `tool:${rec.toolCallId}`
+      for (const [turnNum, items] of this.itemsByTurn.entries()) {
+        if (items.has(itemId)) return { turnId: turnIdOf(turnNum), itemId }
+      }
+    }
+    return undefined
+  }
+
+  /** Historical background/promoted jobs discovered in durable session events. */
+  getHistoricalBackgroundJobs(): HistoricalBackgroundJob[] {
+    const out: HistoricalBackgroundJob[] = []
+    for (const rec of this.jobRecords.values()) {
+      if (!rec.exposed) continue
+      const link = this.findJobToolCall(rec.jobId)
+      out.push({
+        jobId: rec.jobId,
+        kind: rec.kind,
+        label: rec.label,
+        status: rec.status,
+        startedAt: rec.startedAt,
+        ...(rec.finishedAt !== undefined ? { finishedAt: rec.finishedAt } : {}),
+        ...(rec.detail !== undefined ? { detail: rec.detail } : {}),
+        ...(rec.exitCode !== undefined ? { exitCode: rec.exitCode } : {}),
+        ...(link ? { turnId: link.turnId, itemId: link.itemId } : {}),
+      })
+    }
+    return out
   }
 
   /** Remember a command invocation for a queued message so it survives until DSH dequeues it. */
@@ -681,6 +778,19 @@ export class DshTimelineProjector {
         }
         this.toolCalls.set(data.callId, { turnNumber: turnNum, name, args, item })
         this.putItem(turnNum, item, mutation, trackMutations)
+        const argsObj = record(args)
+        const looksLikeSubagentCall = name.toLowerCase().includes('subagent')
+          || (typeof argsObj.prompt === 'string' && typeof argsObj.description === 'string')
+        if (looksLikeSubagentCall) {
+          this.subagentToolLinks.set(data.callId, {
+            callId: data.callId,
+            turnId: turnIdOf(turnNum),
+            itemId: toolId,
+            seq,
+            ...(typeof argsObj.description === 'string' && argsObj.description ? { label: argsObj.description } : {}),
+            ...(typeof argsObj.name === 'string' && argsObj.name ? { requestedName: argsObj.name } : {}),
+          })
+        }
         if (name === 'exit_plan_mode') {
           const planText = record(args).plan
           if (typeof planText === 'string' && planText.trim()) {
@@ -738,6 +848,75 @@ export class DshTimelineProjector {
         }
         this.toolCalls.delete(callId)
         this.putItem(turnNum, item, mutation, trackMutations)
+        const resultMeta = record(data.meta)
+        if (!failed) {
+          const existingLink = this.subagentToolLinks.get(callId)
+          const metaChildId = typeof resultMeta.childId === 'string' && resultMeta.childId
+            ? resultMeta.childId
+            : (resultMeta.kind === 'activation' && typeof resultMeta.sessionId === 'string' && resultMeta.sessionId
+              ? resultMeta.sessionId
+              : undefined)
+          const metaName = resultMeta.kind === 'activation' && typeof resultMeta.name === 'string' && resultMeta.name
+            ? resultMeta.name
+            : undefined
+          const textName = !metaName && (existingLink || memo?.name.toLowerCase().includes('subagent'))
+            ? /^started (?:connector )?subagent ([a-z][a-z0-9-]*)/iu.exec(rawText.trim())?.[1]
+            : undefined
+          const resolvedName = metaName ?? textName
+          if (resolvedName || metaChildId) {
+            const memoArgs = record(memo?.args)
+            const link: SubagentToolLink = existingLink ?? {
+              callId,
+              turnId: turnIdOf(turnNum),
+              itemId: toolId,
+              seq,
+              ...(typeof memoArgs.description === 'string' && memoArgs.description ? { label: memoArgs.description } : {}),
+              ...(typeof memoArgs.name === 'string' && memoArgs.name ? { requestedName: memoArgs.name } : {}),
+            }
+            if (resolvedName) link.name = resolvedName
+            if (metaChildId) link.childId = metaChildId
+            this.subagentToolLinks.set(callId, link)
+            if (trackMutations) mutation.subagentToolLinked = link
+          }
+
+          const resultJobId = typeof resultMeta.jobId === 'string' && resultMeta.jobId
+            ? resultMeta.jobId
+            : undefined
+          if (resultJobId) {
+            const existingJob = this.jobRecords.get(resultJobId)
+            const jobRec = existingJob ?? {
+              jobId: resultJobId,
+              kind: typeof resultMeta.jobKind === 'string' && resultMeta.jobKind ? resultMeta.jobKind : (memo?.name ?? 'job'),
+              label: typeof record(memo?.args).description === 'string' && record(memo?.args).description
+                ? String(record(memo?.args).description)
+                : (typeof record(memo?.args).command === 'string' && record(memo?.args).command
+                  ? String(record(memo?.args).command)
+                  : resultJobId),
+              status: 'completed' as const,
+              startedAt: typeof time === 'number' && Number.isFinite(time) ? time : Date.now(),
+              exposed: true,
+            }
+            jobRec.exposed = true
+            jobRec.toolCallId = callId
+            jobRec.turnId = turnIdOf(turnNum)
+            jobRec.itemId = toolId
+            this.jobRecords.set(resultJobId, jobRec)
+            if (trackMutations) {
+              mutation.historicalJobExposed = {
+                jobId: jobRec.jobId,
+                kind: jobRec.kind,
+                label: jobRec.label,
+                status: jobRec.status,
+                startedAt: jobRec.startedAt,
+                ...(jobRec.finishedAt !== undefined ? { finishedAt: jobRec.finishedAt } : {}),
+                ...(jobRec.detail !== undefined ? { detail: jobRec.detail } : {}),
+                ...(jobRec.exitCode !== undefined ? { exitCode: jobRec.exitCode } : {}),
+                turnId: jobRec.turnId,
+                itemId: jobRec.itemId,
+              }
+            }
+          }
+        }
         if (memo?.name === 'exit_plan_mode' && this.latestPlan) {
           const approved = !failed && (record(data.meta).approved === true || rawText.includes('Plan approved'))
           const planUpdate: PlanDocumentUpdate = {
@@ -761,6 +940,69 @@ export class DshTimelineProjector {
             createdAt: isoInstant(data.childCreatedAt, time),
           }
         }
+        break
+      }
+
+      case 'job/registered': {
+        const jobId = typeof data.jobId === 'string' && data.jobId ? data.jobId : undefined
+        if (!jobId) break
+        const toolCall = record(data.toolCall)
+        const toolCallId = typeof toolCall.rootCallId === 'string' && toolCall.rootCallId
+          ? toolCall.rootCallId
+          : (typeof toolCall.callId === 'string' && toolCall.callId ? toolCall.callId : undefined)
+        const existing = this.jobRecords.get(jobId)
+        const nextRec = existing ?? {
+          jobId,
+          kind: typeof data.kind === 'string' && data.kind ? data.kind : 'job',
+          label: typeof data.label === 'string' && data.label ? data.label : jobId,
+          status: 'running' as const,
+          startedAt: typeof data.startedAt === 'number' && Number.isFinite(data.startedAt)
+            ? data.startedAt
+            : (typeof time === 'number' && Number.isFinite(time) ? time : Date.now()),
+          exposed: false,
+        }
+        if (typeof data.kind === 'string' && data.kind) nextRec.kind = data.kind
+        if (typeof data.label === 'string' && data.label) nextRec.label = data.label
+        if (toolCallId) nextRec.toolCallId = toolCallId
+        this.jobRecords.set(jobId, nextRec)
+        break
+      }
+
+      case 'job/settled': {
+        const jobId = typeof data.jobId === 'string' && data.jobId ? data.jobId : undefined
+        if (!jobId) break
+        const toolCall = record(data.toolCall)
+        const toolCallId = typeof toolCall.rootCallId === 'string' && toolCall.rootCallId
+          ? toolCall.rootCallId
+          : (typeof toolCall.callId === 'string' && toolCall.callId ? toolCall.callId : undefined)
+        const rawStatus = data.status
+        const status: HistoricalBackgroundJob['status'] = rawStatus === 'completed' || rawStatus === 'killed' || rawStatus === 'failed'
+          ? rawStatus
+          : 'completed'
+        const detail = typeof data.detail === 'string' && data.detail ? data.detail : undefined
+        const exitMatch = detail ? /\bexit code:\s*(-?\d+)/iu.exec(detail) : undefined
+        const exitCode = typeof data.exitCode === 'number' && Number.isInteger(data.exitCode)
+          ? data.exitCode
+          : (exitMatch ? Number.parseInt(exitMatch[1]!, 10) : undefined)
+        const existing = this.jobRecords.get(jobId)
+        const nextRec = existing ?? {
+          jobId,
+          kind: typeof data.kind === 'string' && data.kind ? data.kind : 'job',
+          label: typeof data.label === 'string' && data.label ? data.label : jobId,
+          status,
+          startedAt: typeof data.startedAt === 'number' && Number.isFinite(data.startedAt)
+            ? data.startedAt
+            : (typeof time === 'number' && Number.isFinite(time) ? time : Date.now()),
+          exposed: false,
+        }
+        nextRec.status = status
+        if (typeof data.kind === 'string' && data.kind) nextRec.kind = data.kind
+        if (typeof data.label === 'string' && data.label) nextRec.label = data.label
+        if (typeof data.finishedAt === 'number' && Number.isFinite(data.finishedAt)) nextRec.finishedAt = data.finishedAt
+        if (detail !== undefined) nextRec.detail = detail
+        if (exitCode !== undefined && Number.isFinite(exitCode)) nextRec.exitCode = exitCode
+        if (toolCallId) nextRec.toolCallId = toolCallId
+        this.jobRecords.set(jobId, nextRec)
         break
       }
 

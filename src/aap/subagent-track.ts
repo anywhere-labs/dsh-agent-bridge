@@ -15,7 +15,9 @@ import type { DshHost } from '../host/dsh-host.js'
 import type { Log } from '../host/log.js'
 import { record } from '../host/types.js'
 import { completeLeadingTurnWindow, oldestSeqOf } from './history-window.js'
-import { DshTimelineProjector, turnIdOf } from './timeline.js'
+import {
+  DshTimelineProjector, parseSubagentCatalogProjection, turnIdOf, type SubagentCatalogItem,
+} from './timeline.js'
 
 const STREAM_FLUSH_MS = 40
 const INITIAL_TURNS_MIN = 30
@@ -24,6 +26,7 @@ export type LocalSubagentMode = 'one-shot' | 'continuable' | 'unknown'
 
 export interface SubagentTrackCallbacks {
   onStatusChanged(childSessionId: string, status: SlotSummary['status']): void
+  onSubagentsDiscovered?(directParentSessionId: string, entries: readonly SubagentCatalogItem[]): void
 }
 
 export class DshSubagentTrack {
@@ -39,7 +42,8 @@ export class DshSubagentTrack {
   private paging: Promise<void> = Promise.resolve()
 
   constructor(
-    readonly parentSessionId: string,
+    readonly rootSessionId: string,
+    readonly directParentSessionId: string,
     readonly childSessionId: string,
     readonly mode: LocalSubagentMode,
     private readonly host: DshHost,
@@ -58,7 +62,7 @@ export class DshSubagentTrack {
   private address() {
     return {
       kind: 'subagent' as const,
-      parentSessionId: this.parentSessionId as SessionId,
+      parentSessionId: this.directParentSessionId as SessionId,
       childSessionId: this.childSessionId as SessionId,
       mode: this.mode,
     }
@@ -103,10 +107,10 @@ export class DshSubagentTrack {
       isSteer,
     )
     for (const turn of res.mutation.turnsUpserted) {
-      this.engine.upsertTurn(this.parentSessionId, turn, { slotId: this.childSessionId })
+      this.engine.upsertTurn(this.rootSessionId, turn, { slotId: this.childSessionId })
     }
     for (const entry of res.mutation.itemsUpserted) {
-      this.engine.upsertItem(this.parentSessionId, entry.turnId, entry.item, { slotId: this.childSessionId })
+      this.engine.upsertItem(this.rootSessionId, entry.turnId, entry.item, { slotId: this.childSessionId })
     }
     return { turnId: res.turnId, itemId: res.itemId }
   }
@@ -116,7 +120,7 @@ export class DshSubagentTrack {
     await this.ensureReady()
     const task = this.paging.then(async () => {
       while (this.hasMoreHistory && this.oldestEventSeq !== undefined && this.oldestEventSeq > 0) {
-        const turns = this.engine.getTurns(this.parentSessionId, this.childSessionId)
+        const turns = this.engine.getTurns(this.rootSessionId, this.childSessionId)
         const matching = beforeTurnSeq === undefined
           ? turns.length
           : turns.filter(t => t.seq < beforeTurnSeq).length
@@ -158,7 +162,7 @@ export class DshSubagentTrack {
           }
         }
         for (const turn of this.projector.getTurnsByNumbers(touched)) {
-          this.engine.upsertTurn(this.parentSessionId, turn, { slotId: this.childSessionId, silent: true })
+          this.engine.upsertTurn(this.rootSessionId, turn, { slotId: this.childSessionId, silent: true })
         }
         if (!this.hasMoreHistory) break
       }
@@ -234,7 +238,12 @@ export class DshSubagentTrack {
 
     const projectedTurns = this.projector.getTurnsSorted()
     for (const turn of projectedTurns) {
-      this.engine.upsertTurn(this.parentSessionId, turn, { slotId: this.childSessionId, silent: true })
+      this.engine.upsertTurn(this.rootSessionId, turn, { slotId: this.childSessionId, silent: true })
+    }
+
+    const nestedCatalog = parseSubagentCatalogProjection(record(snapshot.projections.values).subagentCatalog)
+    if (nestedCatalog.length > 0) {
+      this.callbacks.onSubagentsDiscovered?.(this.childSessionId, nestedCatalog)
     }
 
     const liveAgent = this.host.live(this.childSessionId)
@@ -275,7 +284,7 @@ export class DshSubagentTrack {
     if (frame.type === 'assistant-stream') {
       const mutation = this.projector.applyAssistantStream(frame.frame, { deferItems: true })
       for (const turn of mutation.turnsUpserted) {
-        this.engine.upsertTurn(this.parentSessionId, turn, { slotId: this.childSessionId })
+        this.engine.upsertTurn(this.rootSessionId, turn, { slotId: this.childSessionId })
       }
       for (const entry of mutation.itemsUpserted) {
         this.pendingStreamItems.set(`${entry.turnId}:${entry.item.id}`, entry)
@@ -295,10 +304,13 @@ export class DshSubagentTrack {
   private handleLiveEvent(event: SessionWireEvent): void {
     const mutation = this.projector.applyEvent(event, true)
     for (const turn of mutation.turnsUpserted) {
-      this.engine.upsertTurn(this.parentSessionId, turn, { slotId: this.childSessionId })
+      this.engine.upsertTurn(this.rootSessionId, turn, { slotId: this.childSessionId })
     }
     for (const entry of mutation.itemsUpserted) {
-      this.engine.upsertItem(this.parentSessionId, entry.turnId, entry.item, { slotId: this.childSessionId })
+      this.engine.upsertItem(this.rootSessionId, entry.turnId, entry.item, { slotId: this.childSessionId })
+    }
+    if (mutation.subagentCatalogAdded !== undefined) {
+      this.callbacks.onSubagentsDiscovered?.(this.childSessionId, [mutation.subagentCatalogAdded])
     }
     if (event.type === 'turn/start') {
       this.callbacks.onStatusChanged(this.childSessionId, 'running')
@@ -354,8 +366,8 @@ export class DshSubagentTrack {
     this.pendingStreamItems.clear()
     this.streamCooldownUntil = openCooldown ? performance.now() + STREAM_FLUSH_MS : 0
     for (const { turnId, item } of batch) {
-      if (this.engine.hasSession(this.parentSessionId)) {
-        this.engine.upsertItem(this.parentSessionId, turnId, item, { slotId: this.childSessionId })
+      if (this.engine.hasSession(this.rootSessionId)) {
+        this.engine.upsertItem(this.rootSessionId, turnId, item, { slotId: this.childSessionId })
       }
     }
   }

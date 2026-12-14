@@ -16,7 +16,8 @@ import { completeLeadingTurnWindow, oldestSeqOf } from './history-window.js'
 import {
   DshTimelineProjector, dshInboxToQueued, dshTodosToChecklist, isoInstant, mergeUsageSummary,
   parseContextPressureProjection, parseSubagentCatalogProjection, turnIdOf,
-  type PlanDocumentUpdate, type SubagentCatalogItem, type TimelineMutation,
+  type HistoricalBackgroundJob, type PlanDocumentUpdate, type SubagentCatalogItem, type SubagentToolLink,
+  type TimelineMutation,
 } from './timeline.js'
 
 const STREAM_FLUSH_MS = 40
@@ -37,6 +38,8 @@ export interface SessionTrackCallbacks {
   onTodosUpdated?(sessionId: string, entries: ReturnType<typeof dshTodosToChecklist>): void
   onPlanUpdated?(sessionId: string, plan: PlanDocumentUpdate): void
   onSubagentsDiscovered?(sessionId: string, entries: readonly SubagentCatalogItem[]): void
+  onSubagentToolLinked?(sessionId: string, link: SubagentToolLink): void
+  onHistoricalJobsDiscovered?(sessionId: string, jobs: readonly HistoricalBackgroundJob[]): void
   onSessionDeleted?(sessionId: string): void
 }
 
@@ -284,6 +287,9 @@ export class DshSessionTrack {
     const catalogSubagents = parseSubagentCatalogProjection(record(snapshot.projections.values).subagentCatalog)
     if (catalogSubagents.length > 0) this.callbacks.onSubagentsDiscovered?.(this.sessionId, catalogSubagents)
 
+    const historicalJobs = this.projector.getHistoricalBackgroundJobs()
+    if (historicalJobs.length > 0) this.callbacks.onHistoricalJobsDiscovered?.(this.sessionId, historicalJobs)
+
     const title = typeof snapshot.projections.values.title === 'string' && snapshot.projections.values.title
       ? snapshot.projections.values.title
       : undefined
@@ -413,6 +419,14 @@ export class DshSessionTrack {
 
     if (mutation.subagentCatalogAdded !== undefined) {
       this.callbacks.onSubagentsDiscovered?.(this.sessionId, [mutation.subagentCatalogAdded])
+    }
+
+    if (mutation.subagentToolLinked !== undefined) {
+      this.callbacks.onSubagentToolLinked?.(this.sessionId, mutation.subagentToolLinked)
+    }
+
+    if (mutation.historicalJobExposed !== undefined) {
+      this.callbacks.onHistoricalJobsDiscovered?.(this.sessionId, [mutation.historicalJobExposed])
     }
 
     if (mutation.inboxChanged) {

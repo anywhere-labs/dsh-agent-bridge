@@ -2,6 +2,7 @@
 
 import type { ModelSelection } from '@deepseek-ai/dsh-api-session-controller'
 import type { ModelCatalog, ModelCatalogModel, ModelReasoningEffort } from '@deepseek-ai/dsh-api-settings-controller'
+import type { DshLocale } from './locale.js'
 
 // DeepSeek's own routes accept `off` in requests, but conversations with thinking
 // disabled give poor results, so DSH's picker offers `off` only as the model's default.
@@ -25,6 +26,7 @@ export interface Choice { id: string, name: string, description?: string }
 export interface Switch { active: boolean, booleanOptions: boolean }
 
 export interface ConfigState {
+  locale?: DshLocale | undefined
   catalog?: ModelCatalog | undefined
   model?: ModelSelection | undefined
   permission?: { choices: readonly Choice[], current: string } | undefined
