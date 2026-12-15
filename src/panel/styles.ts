@@ -1636,6 +1636,61 @@ button.aaBridgeLoginBackBtn {
   align-items: center;
   gap: 8px;
 }
+
+.aaBridgeSimpleAlert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: var(--dsw-radius-xl);
+  border: .5px solid var(--dsw-alias-border-error, color-mix(in srgb, #e5484d 40%, var(--dsw-alias-settings-card-stroke)));
+  background: color-mix(in srgb, #e5484d 7%, var(--dsw-alias-settings-card-fill));
+}
+
+.aaBridgeSimpleAlertCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.aaBridgeSimpleAlertActions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.aaBridgeClientItem {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 0;
+}
+
+.aaBridgeClientItem + .aaBridgeClientItem {
+  border-top: .5px solid var(--dsw-alias-border-l2);
+}
+
+.aaBridgeClientHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.aaBridgeClientSessions {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
 `
 
 /** Install official compiled styles + thin Agent Bridge card/frame layout once; safe in headless tests. */

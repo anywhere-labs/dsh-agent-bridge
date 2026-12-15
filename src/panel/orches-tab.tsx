@@ -8,7 +8,7 @@ import {
   Button, Checkbox, IconChevronDownOutlineRegular, IconRefreshOutlineRegular,
   IconTrashOutlineRegular, StateDot, Switch, Tag, type StateDotState,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import { CopyActionButton, ExpandableCard, SettingsGroup, ToggleRow } from './controls.js'
+import { CopyActionButton, ExpandableCard } from './controls.js'
 import type { ConnectorController } from './connector-section.js'
 import { tCount } from './i18n.js'
 import { usePanelI18n } from './i18n-context.js'
@@ -16,7 +16,7 @@ import { callManagement, managementErrorText } from './management-client.js'
 import { detail, field } from './official-styles.js'
 import type {
   ConnectorAgentSummary, ConnectorManagementState, ManagementState,
-  OrchesAgentCatalogSummary, OrchesAgentModelPolicy, OrchesManagementState,
+  OrchesAgentCatalogSummary, OrchesAgentModelPolicy, OrchesManagementState, UiMode,
 } from '../management-contract.js'
 
 /** Prefix `v` only when the version starts with a digit so `codex-cli 0.172.0` doesn't become `vcodex-cli 0.172.0`. */
@@ -350,6 +350,7 @@ export function OrchesTab({
   connectorCtrl,
   launcher,
   disabled,
+  mode = 'detailed',
   onState,
 }: {
   orches: OrchesManagementState | undefined
@@ -357,10 +358,12 @@ export function OrchesTab({
   connectorCtrl: ConnectorController | undefined
   launcher: string
   disabled: boolean
+  mode?: UiMode
   onState: (state: ManagementState) => void
 }) {
+  const isDetailed = mode === 'detailed'
   const { t, language } = usePanelI18n()
-  const [busyAction, setBusyAction] = useState<'toggle' | 'clear' | string | null>(null)
+  const [busyAction, setBusyAction] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [expandedAgents, setExpandedAgents] = useState<Record<string, boolean>>({})
   const [uninstalledOpen, setUninstalledOpen] = useState(false)
@@ -397,7 +400,6 @@ export function OrchesTab({
     }
   }
 
-  const orchesEnabled = orches?.enabled ?? true
   const bindings = orches?.bindings ?? []
   const ownership = connector?.ownership ?? 'none'
   const connectorActive = ownership === 'managed'
@@ -422,8 +424,12 @@ export function OrchesTab({
       <div className="aaBridgeOrchesToolbar">
         <p className="aaBridgeOrchesSummary">
           {connectorActive
-            ? t('orches.summaryActive', { installedCount, readyCount })
-            : t('orches.summaryInactive')}
+            ? (isDetailed
+              ? t('orches.summaryActive', { installedCount, readyCount })
+              : t('orches.simpleSummaryActive', { installedCount, readyCount }))
+            : (isDetailed
+              ? t('orches.summaryInactive')
+              : t('orches.simpleSummaryInactive'))}
         </p>
         {connectorCtrl && connectorActive && (
           <Button
@@ -437,21 +443,6 @@ export function OrchesTab({
           </Button>
         )}
       </div>
-
-      <SettingsGroup>
-        <ToggleRow
-          label={t('orches.enableLabel')}
-          badge={
-            orchesEnabled
-              ? t('orches.readyBadge', { readyCount })
-              : t('orches.disabledBadge')
-          }
-          description={t('orches.enableDesc')}
-          checked={orchesEnabled}
-          disabled={disabled || busyAction !== null}
-          onChange={checked => { void runOrchesAction('toggle', { action: 'orchesToggle', enabled: checked }) }}
-        />
-      </SettingsGroup>
 
       {error && <p className={detail.reason}>{error}</p>}
 
@@ -489,16 +480,24 @@ export function OrchesTab({
                       <div className="aaBridgeAccordionMeta">
                         <StateDot state={dot} />
                         <span>{statusLabel}</span>
-                        <span>·</span>
-                        <code className="aaBridgeAccordionAgentId">{agent.agentId}</code>
+                        {isDetailed && (
+                          <>
+                            <span>·</span>
+                            <code className="aaBridgeAccordionAgentId">{agent.agentId}</code>
+                          </>
+                        )}
                         {versionText && (
                           <>
                             <span>·</span>
                             <span>{versionText}</span>
                           </>
                         )}
-                        <span>·</span>
-                        <span>{t('orches.agent.protocols')}</span>
+                        {isDetailed && (
+                          <>
+                            <span>·</span>
+                            <span>{t('orches.agent.protocols')}</span>
+                          </>
+                        )}
                       </div>
                     </div>
                   </button>
@@ -537,33 +536,37 @@ export function OrchesTab({
                   <div className="aaBridgeAccordionBody">
                     {hasEndpoints ? (
                       <>
-                        <div className="aaBridgeAccordionSubRow">
-                          <div className="aaBridgeAccordionSubCopy">
-                            <code className="aaBridgeAccordionSubCode">{route}</code>
-                            <span className="aaBridgeAccordionSubHint">
-                              {t('orches.agent.routeHint')}
-                            </span>
-                          </div>
-                          <CopyActionButton
-                            text={route}
-                            label={t('orches.agent.copyRoute')}
-                            copiedLabel={t('common.copied')}
-                          />
-                        </div>
+                        {isDetailed && (
+                          <>
+                            <div className="aaBridgeAccordionSubRow">
+                              <div className="aaBridgeAccordionSubCopy">
+                                <code className="aaBridgeAccordionSubCode">{route}</code>
+                                <span className="aaBridgeAccordionSubHint">
+                                  {t('orches.agent.routeHint')}
+                                </span>
+                              </div>
+                              <CopyActionButton
+                                text={route}
+                                label={t('orches.agent.copyRoute')}
+                                copiedLabel={t('common.copied')}
+                              />
+                            </div>
 
-                        <div className="aaBridgeAccordionSubRow">
-                          <div className="aaBridgeAccordionSubCopy">
-                            <code className="aaBridgeAccordionSubCode">{acpCommand}</code>
-                            <span className="aaBridgeAccordionSubHint">
-                              {t('orches.agent.acpHint')}
-                            </span>
-                          </div>
-                          <CopyActionButton
-                            text={acpCommand}
-                            label={t('orches.agent.copyAcp')}
-                            copiedLabel={t('common.copied')}
-                          />
-                        </div>
+                            <div className="aaBridgeAccordionSubRow">
+                              <div className="aaBridgeAccordionSubCopy">
+                                <code className="aaBridgeAccordionSubCode">{acpCommand}</code>
+                                <span className="aaBridgeAccordionSubHint">
+                                  {t('orches.agent.acpHint')}
+                                </span>
+                              </div>
+                              <CopyActionButton
+                                text={acpCommand}
+                                label={t('orches.agent.copyAcp')}
+                                copiedLabel={t('common.copied')}
+                              />
+                            </div>
+                          </>
+                        )}
 
                         <AgentModelPolicySection
                           agent={agent}
@@ -635,10 +638,14 @@ export function OrchesTab({
                         <div className="aaBridgeAccordionMeta">
                           <StateDot state="warning" />
                           <span>{t('orches.agent.notInstalled')}</span>
-                          <span>·</span>
-                          <code className="aaBridgeAccordionAgentId">{agent.agentId}</code>
-                          <span>·</span>
-                          <span>{t('orches.agent.protocols')}</span>
+                          {isDetailed && (
+                            <>
+                              <span>·</span>
+                              <code className="aaBridgeAccordionAgentId">{agent.agentId}</code>
+                              <span>·</span>
+                              <span>{t('orches.agent.protocols')}</span>
+                            </>
+                          )}
                         </div>
                         {agent.lastError && <p className={detail.reason}>{agent.lastError}</p>}
                       </div>
@@ -662,98 +669,100 @@ export function OrchesTab({
         </div>
       )}
 
-      <ExpandableCard
-        label={t('orches.bindingsTitle')}
-        badge={tCount(t, bindings.length, 'orches.bindingsCount.one', 'orches.bindingsCount.other')}
-        description={t('orches.bindingsHint')}
-        actions={bindings.length > 0 ? (
-          <Button
-            variant="outline"
-            size="sm"
-            className={detail.danger}
-            icon={<IconTrashOutlineRegular size={13} />}
-            disabled={disabled || busyAction !== null}
-            onClick={() => { void runOrchesAction('clear', { action: 'orchesClearBindings' }) }}
-          >
-            {busyAction === 'clear' ? t('orches.clearingBindings') : t('orches.clearBindings')}
-          </Button>
-        ) : undefined}
-        open={bindingsOpen}
-        onToggle={() => setBindingsOpen(current => !current)}
-        expandLabel={t('orches.expandBindings')}
-        collapseLabel={t('orches.collapseBindings')}
-      >
-        {bindings.length === 0 ? (
-          <div className="aaBridgeExpandCardRow">
-            <div className="aaBridgeExpandCardRowCopy">
-              <span className={field.hint}>{t('orches.bindingsEmpty')}</span>
-            </div>
-          </div>
-        ) : (
-          bindings.map((binding) => {
-            const agentLabel = agentNameById.get(binding.agentId) ?? binding.agentId
-            const primaryTitle = binding.title || binding.parentTitle || agentLabel
-            const shortCwd = formatBindingCwd(binding.cwd)
-            const formattedTime = formatBindingTimestamp(binding.updatedAt, language)
-            const parsedTime = Date.parse(binding.updatedAt)
-            const fullTime = Number.isNaN(parsedTime)
-              ? binding.updatedAt
-              : new Date(parsedTime).toLocaleString(language)
-            const fromSessionText = binding.parentTitle && binding.parentTitle !== primaryTitle
-              ? t('orches.binding.fromSession', { title: binding.parentTitle })
-              : ''
-            const metaTooltip = [binding.parentTitle, binding.cwd, fullTime].filter(Boolean).join(' · ')
-            const metaText = [fromSessionText, shortCwd, formattedTime].filter(Boolean).join(' · ')
-            return (
-              <div key={binding.dshSessionId} className="aaBridgeExpandCardRow">
-                <div className="aaBridgeExpandCardRowCopy">
-                  <span className="aaBridgeControlTitleRow">
-                    <span className={field.label}>{primaryTitle}</span>
-                    {primaryTitle !== agentLabel && (
-                      <Tag tone="neutral" className="aaBridgeStatusTag">{agentLabel}</Tag>
-                    )}
-                    {binding.name && binding.name !== primaryTitle && (
-                      <Tag tone="neutral" className="aaBridgeStatusTag">{binding.name}</Tag>
-                    )}
-                    {binding.modelId && (
-                      <Tag tone="neutral" className="aaBridgeStatusTag">{binding.modelId}</Tag>
-                    )}
-                    {binding.reasoningEffort && (
-                      <Tag tone="neutral" className="aaBridgeStatusTag">{binding.reasoningEffort}</Tag>
-                    )}
-                  </span>
-                  {metaText && (
-                    <span className={field.hint} title={metaTooltip || undefined}>
-                      {metaText}
-                    </span>
-                  )}
-                  <span
-                    className={detail.subjectSpec}
-                    title={`DSH: ${binding.dshSessionId} → Connector: ${binding.connectorSessionId}`}
-                  >
-                    {`DSH ${shortenSessionId(binding.dshSessionId)} → ${shortenSessionId(binding.connectorSessionId)}`}
-                  </span>
-                </div>
-                <div className="aaBridgeControlEnd">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={disabled || busyAction !== null}
-                    onClick={() => {
-                      void runOrchesAction(`remove:${binding.dshSessionId}`, {
-                        action: 'orchesRemoveBinding',
-                        dshSessionId: binding.dshSessionId,
-                      })
-                    }}
-                  >
-                    {t('orches.unbind')}
-                  </Button>
-                </div>
+      {isDetailed && (
+        <ExpandableCard
+          label={t('orches.bindingsTitle')}
+          badge={tCount(t, bindings.length, 'orches.bindingsCount.one', 'orches.bindingsCount.other')}
+          description={t('orches.bindingsHint')}
+          actions={bindings.length > 0 ? (
+            <Button
+              variant="outline"
+              size="sm"
+              className={detail.danger}
+              icon={<IconTrashOutlineRegular size={13} />}
+              disabled={disabled || busyAction !== null}
+              onClick={() => { void runOrchesAction('clear', { action: 'orchesClearBindings' }) }}
+            >
+              {busyAction === 'clear' ? t('orches.clearingBindings') : t('orches.clearBindings')}
+            </Button>
+          ) : undefined}
+          open={bindingsOpen}
+          onToggle={() => setBindingsOpen(current => !current)}
+          expandLabel={t('orches.expandBindings')}
+          collapseLabel={t('orches.collapseBindings')}
+        >
+          {bindings.length === 0 ? (
+            <div className="aaBridgeExpandCardRow">
+              <div className="aaBridgeExpandCardRowCopy">
+                <span className={field.hint}>{t('orches.bindingsEmpty')}</span>
               </div>
-            )
-          })
-        )}
-      </ExpandableCard>
+            </div>
+          ) : (
+            bindings.map((binding) => {
+              const agentLabel = agentNameById.get(binding.agentId) ?? binding.agentId
+              const primaryTitle = binding.title || binding.parentTitle || agentLabel
+              const shortCwd = formatBindingCwd(binding.cwd)
+              const formattedTime = formatBindingTimestamp(binding.updatedAt, language)
+              const parsedTime = Date.parse(binding.updatedAt)
+              const fullTime = Number.isNaN(parsedTime)
+                ? binding.updatedAt
+                : new Date(parsedTime).toLocaleString(language)
+              const fromSessionText = binding.parentTitle && binding.parentTitle !== primaryTitle
+                ? t('orches.binding.fromSession', { title: binding.parentTitle })
+                : ''
+              const metaTooltip = [binding.parentTitle, binding.cwd, fullTime].filter(Boolean).join(' · ')
+              const metaText = [fromSessionText, shortCwd, formattedTime].filter(Boolean).join(' · ')
+              return (
+                <div key={binding.dshSessionId} className="aaBridgeExpandCardRow">
+                  <div className="aaBridgeExpandCardRowCopy">
+                    <span className="aaBridgeControlTitleRow">
+                      <span className={field.label}>{primaryTitle}</span>
+                      {primaryTitle !== agentLabel && (
+                        <Tag tone="neutral" className="aaBridgeStatusTag">{agentLabel}</Tag>
+                      )}
+                      {binding.name && binding.name !== primaryTitle && (
+                        <Tag tone="neutral" className="aaBridgeStatusTag">{binding.name}</Tag>
+                      )}
+                      {binding.modelId && (
+                        <Tag tone="neutral" className="aaBridgeStatusTag">{binding.modelId}</Tag>
+                      )}
+                      {binding.reasoningEffort && (
+                        <Tag tone="neutral" className="aaBridgeStatusTag">{binding.reasoningEffort}</Tag>
+                      )}
+                    </span>
+                    {metaText && (
+                      <span className={field.hint} title={metaTooltip || undefined}>
+                        {metaText}
+                      </span>
+                    )}
+                    <span
+                      className={detail.subjectSpec}
+                      title={`DSH: ${binding.dshSessionId} → Connector: ${binding.connectorSessionId}`}
+                    >
+                      {`DSH ${shortenSessionId(binding.dshSessionId)} → ${shortenSessionId(binding.connectorSessionId)}`}
+                    </span>
+                  </div>
+                  <div className="aaBridgeControlEnd">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={disabled || busyAction !== null}
+                      onClick={() => {
+                        void runOrchesAction(`remove:${binding.dshSessionId}`, {
+                          action: 'orchesRemoveBinding',
+                          dshSessionId: binding.dshSessionId,
+                        })
+                      }}
+                    >
+                      {t('orches.unbind')}
+                    </Button>
+                  </div>
+                </div>
+              )
+            })
+          )}
+        </ExpandableCard>
+      )}
     </>
   )
 }

@@ -84,6 +84,11 @@ export const DEFAULT_PLACEMENT_SETTINGS: PlacementSettings = {
   sidebar: false,
   conversation: true,
 }
+export type UiMode = 'simple' | 'detailed'
+export interface UiSettings {
+  mode: UiMode
+}
+export const DEFAULT_UI_SETTINGS: UiSettings = { mode: 'simple' }
 export interface ConnectionDetails {
   id: string
   connectedAt: string
@@ -223,7 +228,7 @@ export interface OrchesSettings {
   enabled: boolean
   agentPolicies?: Record<string, OrchesAgentModelPolicy>
 }
-export const DEFAULT_ORCHES_SETTINGS: OrchesSettings = { enabled: true }
+export const DEFAULT_ORCHES_SETTINGS: OrchesSettings = { enabled: false }
 export interface OrchesSessionBindingSummary {
   dshSessionId: string
   agentId: string
@@ -310,6 +315,7 @@ export interface ManagementState {
   platform: string
   launcher: string
   settings: StartupSettings
+  uiSettings?: UiSettings
   routerSettings: RouterSettings
   routerPortOverridden?: boolean
   streamSettings?: StreamSettings

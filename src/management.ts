@@ -15,7 +15,7 @@ import { bundledCli, exists, listProfiles, checkProfile } from './cli-launch.js'
 import { processAlive, readRecords } from './endpoint.js'
 import {
   CONNECTOR_LOGS_PATH, CONNECTIONS_PATH, DEFAULT_ORCHES_SETTINGS, DEFAULT_PLACEMENT_SETTINGS, DEFAULT_ROUTER_SETTINGS,
-  DEFAULT_STARTUP, DEFAULT_STREAM_SETTINGS, MANAGEMENT_PATH, OPEN_LOGS_DIR_PATH, PLACEMENT_PATH, RUNTIME_LOGS_PATH,
+  DEFAULT_STARTUP, DEFAULT_STREAM_SETTINGS, DEFAULT_UI_SETTINGS, MANAGEMENT_PATH, OPEN_LOGS_DIR_PATH, PLACEMENT_PATH, RUNTIME_LOGS_PATH,
   STARTUP_DIAGNOSTICS_PATH,
   type ApplicationDetectionSummary, type ConnectorLogQuery, type LogDirectoryTarget, type ManagementState,
   type OpenLogsDirResult, type OrchesManagementState, type OrchesSessionBindingSummary, type RuntimeLogPage,
@@ -32,6 +32,7 @@ import { ConnectorProxyStore } from './proxy/store.js'
 import { readRouterSettings, writeRouterSettings } from './router-settings.js'
 import { parseStartup, readStartup, writeStartup } from './startup-settings.js'
 import { readStreamSettings, writeStreamSettings } from './stream-settings.js'
+import { readUiSettings, writeUiSettings } from './ui-settings.js'
 
 function trimNonEmpty(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
@@ -199,13 +200,16 @@ export async function managementState(
   const selectedApp = defaultApplication(apps, settings.defaultApp)
   const live = bridge.connectionState()
   const aapEndpoint = bridge.aapEndpointInfo()
-  const orches = await buildOrchesState(home, options?.proxy, options?.ctx)
+  const [orches, uiSettings] = await Promise.all([
+    buildOrchesState(home, options?.proxy, options?.ctx),
+    readUiSettings(home).catch(() => ({ ...DEFAULT_UI_SETTINGS })),
+  ])
   return { applications: apps, ...(selectedApp ? { defaultApp: selectedApp.id } : {}),
     ...(bridge.currentApplicationId ? { currentApp: bridge.currentApplicationId } : {}),
     ...(applicationDetection ? { applicationDetection } : {}),
     live, ready: live.ready, connections: live.connections, sessions: live.sessions, bridgeVersion: info.bridgeVersion,
     ...(info.runtimeVersion ? { runtimeVersion: info.runtimeVersion } : {}), profile: bridge.profileName, host: desktop?.name ?? 'DSH CLI', platform: process.platform, launcher,
-    settings, routerSettings, ...(bridge.routerPortOverridden ? { routerPortOverridden: true } : {}), streamSettings, desktopAvailable: Boolean(desktop),
+    settings, uiSettings, routerSettings, ...(bridge.routerPortOverridden ? { routerPortOverridden: true } : {}), streamSettings, desktopAvailable: Boolean(desktop),
     cliAvailable: Boolean(process.versions.electron && cli && await exists(cli)), profiles: await listProfiles(resolveDshHome()), checks,
     ...(lastStart ? { lastStart } : {}),
     ...(connectorState ? { connector: connectorState } : {}),
@@ -434,6 +438,7 @@ export function installManagement(
               dshSessionId?: unknown
               policy?: unknown
               refresh?: unknown
+              uiSettings?: unknown
             }
             const requireConnector = () => {
               if (!connector) throw new Error('Connector supervisor is not available')
@@ -554,6 +559,9 @@ export function installManagement(
                   const store = new ConnectorProxyStore(home)
                   for (const item of await store.list()) await store.delete(item.dshSessionId)
                 }
+              } else if (body.action === 'saveUiSettings') {
+                refreshConnector = false
+                await writeUiSettings(home, body.uiSettings)
               } else if (body.action === 'save') {
                 refreshConnector = false
                 const settings = parseStartup(body.settings)

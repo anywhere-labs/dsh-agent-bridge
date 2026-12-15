@@ -18,7 +18,7 @@ import {
 import { latestConnectionState, watchConnections, type LiveStatus } from './connections.js'
 import {
   ConnectorHeroCard, ConnectorPairingsCard, ConnectorResourcesGroup, ConnectorSettingsGroup,
-  useConnectorController, type ConnectorStateMode,
+  ConnectorSimpleUpdates, useConnectorController, type ConnectorStateMode,
 } from './connector-section.js'
 import {
   ControlRow, CopyActionButton, ExpandableCard, ExpandableRow, FactRow, RefreshIconButton,
@@ -30,15 +30,30 @@ import { PanelI18nProvider, usePanelI18n } from './i18n-context.js'
 import { callManagement, ManagementError, managementErrorText, readManagementWhenReady } from './management-client.js'
 import { OrchesTab } from './orches-tab.js'
 import { cua, detail, field } from './official-styles.js'
+import {
+  hasCustomAutoStartOverrides, resolveActiveTab, visibleTabsForMode, type BridgeTab,
+} from './panel-mode.js'
 import type { BridgePlacement, PlacementSettings } from './placement.js'
 import { applyCliWebDraft, parsePortInput, validateCliWebCommand, validateCliWebHost } from '../cli-web-options.js'
 import {
-  CONNECTIONS_PATH, type ApplicationDetectionSummary, type CliWebStartupOptions, type ConnectionState,
-  type ManagementState, type StartupSettings, type StreamSettings,
+  CONNECTIONS_PATH, DEFAULT_ORCHES_SETTINGS, DEFAULT_UI_SETTINGS,
+  type ApplicationDetectionSummary, type CliWebStartupOptions, type ConnectionState,
+  type ManagementState, type StartupSettings, type StreamSettings, type UiMode,
 } from '../management-contract.js'
 
-type Action = 'check' | 'save' | 'saveCliWeb' | 'saveRouter' | 'saveStream' | 'repair' | 'preference' | 'application' | 'detectApplications' | 'removeApplication'
-type BridgeTab = 'connections' | 'autostart' | 'settings' | 'orches' | 'logs'
+type Action =
+  | 'check'
+  | 'save'
+  | 'saveCliWeb'
+  | 'saveRouter'
+  | 'saveStream'
+  | 'saveUiSettings'
+  | 'orchesToggle'
+  | 'repair'
+  | 'preference'
+  | 'application'
+  | 'detectApplications'
+  | 'removeApplication'
 export type PanelFrame = 'section' | 'page' | 'view'
 
 const applicationIcons: Record<'next' | 'beta' | 'official' | 'cli' | 'other', string | undefined> = {
@@ -86,6 +101,10 @@ function actionLocks(action: Action): readonly string[] {
       return ['router']
     case 'saveStream':
       return ['stream']
+    case 'saveUiSettings':
+      return ['ui-settings']
+    case 'orchesToggle':
+      return ['orches-toggle']
     case 'check':
     case 'repair':
       return ['diagnostics']
@@ -115,6 +134,20 @@ function mergeManagementActionState(
         ...(value.streamSettings !== undefined ? { streamSettings: value.streamSettings } : {}),
         checks: value.checks,
       }
+    case 'saveUiSettings': {
+      const { uiSettings: _ui, ...rest } = previous
+      return {
+        ...rest,
+        ...(value.uiSettings !== undefined ? { uiSettings: value.uiSettings } : {}),
+      }
+    }
+    case 'orchesToggle': {
+      const { orches: _or, ...rest } = previous
+      return {
+        ...rest,
+        ...(value.orches !== undefined ? { orches: value.orches } : {}),
+      }
+    }
     case 'preference':
     case 'application':
     case 'save':
@@ -183,6 +216,8 @@ function PanelContent({ frame, placement }: {
   const [cliWebSaveError, setCliWebSaveError] = useState('')
   const [routerSaveError, setRouterSaveError] = useState('')
   const [streamSaveError, setStreamSaveError] = useState('')
+  const [uiModeError, setUiModeError] = useState('')
+  const [orchesToggleError, setOrchesToggleError] = useState('')
   const [preferenceError, setPreferenceError] = useState('')
   const [applicationError, setApplicationError] = useState('')
   const [detection, setDetection] = useState<ApplicationDetectionSummary>()
@@ -191,9 +226,12 @@ function PanelContent({ frame, placement }: {
   const [pendingEnabled, setPendingEnabled] = useState<boolean>()
   const [pendingStreamOptimize, setPendingStreamOptimize] = useState<boolean>()
   const [pendingDefaultApp, setPendingDefaultApp] = useState<string>()
-  const [selectedTab, setSelectedTab] = useState<BridgeTab>('connections')
+  const [pendingUiMode, setPendingUiMode] = useState<UiMode>()
+  const [pendingOrchesEnabled, setPendingOrchesEnabled] = useState<boolean>()
+  const [selectedTab, setSelectedTab] = useState<BridgeTab>('overview')
   const [logView, setLogView] = useState<LogViewMode>('all')
   const [aapDetailsOpen, setAapDetailsOpen] = useState(false)
+  const [activeClientsOpen, setActiveClientsOpen] = useState(false)
   const [diagnosticsOpen, setDiagnosticsOpen] = useState<boolean | undefined>(undefined)
   const [live, setLive] = useState<ConnectionState>()
   const [liveStatus, setLiveStatus] = useState<LiveStatus>('connecting')
@@ -306,7 +344,12 @@ function PanelContent({ frame, placement }: {
     }
   }
 
-  async function act(action: Action, settings?: StartupSettings, applicationId?: string, streamSettings?: StreamSettings) {
+  async function act(
+    action: Action,
+    settings?: StartupSettings,
+    applicationId?: string,
+    extra?: { uiMode?: UiMode; orchesEnabled?: boolean; targetTab?: BridgeTab; streamSettings?: StreamSettings },
+  ) {
     const locks = actionLocks(action)
     if (locks.some(lock => runningLocks.current.has(lock))) return
     running.current.add(action)
@@ -317,20 +360,29 @@ function PanelContent({ frame, placement }: {
         : action === 'saveCliWeb' ? setCliWebSaveError
           : action === 'save' ? setSaveError
             : action === 'saveRouter' ? setRouterSaveError
-              : action === 'saveStream' ? setStreamSaveError : setError
+              : action === 'saveStream' ? setStreamSaveError
+                : action === 'saveUiSettings' ? setUiModeError
+                  : action === 'orchesToggle' ? setOrchesToggleError : setError
     setActionError('')
     if (action === 'preference') setPendingEnabled(settings?.enabled)
-    if (action === 'saveStream') setPendingStreamOptimize(streamSettings?.optimizeLargeOutput)
+    if (action === 'saveStream') setPendingStreamOptimize(extra?.streamSettings?.optimizeLargeOutput)
     if (action === 'application') setPendingDefaultApp(settings?.defaultApp)
     if (action === 'removeApplication') setRemovingId(applicationId)
+    if (action === 'saveUiSettings' && extra?.uiMode) {
+      setPendingUiMode(extra.uiMode)
+      if (extra.targetTab) setSelectedTab(extra.targetTab)
+    }
+    if (action === 'orchesToggle') setPendingOrchesEnabled(extra?.orchesEnabled)
     const autosave = action === 'preference' || action === 'application'
     try {
       const value = await callManagement(action === 'check' ? undefined
         : action === 'detectApplications' ? { action: 'detectApplications' }
           : action === 'removeApplication' ? { action: 'removeApplication', applicationId }
             : action === 'saveRouter' ? { action: 'saveRouter', routerSettings: { port: parsePortInput(routerPortText).port ?? 0 } }
-              : action === 'saveStream' ? { action: 'saveStream', streamSettings }
-                : action === 'save' || action === 'saveCliWeb' || autosave ? { action: 'save', settings: settings ?? draft } : { action })
+              : action === 'saveStream' ? { action: 'saveStream', streamSettings: extra?.streamSettings }
+                : action === 'saveUiSettings' ? { action: 'saveUiSettings', uiSettings: { mode: extra?.uiMode } }
+                  : action === 'orchesToggle' ? { action: 'orchesToggle', enabled: extra?.orchesEnabled }
+                    : action === 'save' || action === 'saveCliWeb' || autosave ? { action: 'save', settings: settings ?? draft } : { action })
       if (!mounted.current) return
       managementLoaded.current = true
       const prevSavedTimeout = latestStateRef.current?.settings.timeoutSeconds
@@ -365,11 +417,15 @@ function PanelContent({ frame, placement }: {
         if (action === 'saveStream') setPendingStreamOptimize(undefined)
         if (action === 'application') setPendingDefaultApp(undefined)
         if (action === 'removeApplication') setRemovingId(undefined)
+        if (action === 'saveUiSettings') setPendingUiMode(undefined)
+        if (action === 'orchesToggle') setPendingOrchesEnabled(undefined)
         setBusy(new Set(running.current))
       }
     }
   }
 
+  const uiMode: UiMode = pendingUiMode ?? state?.uiSettings?.mode ?? DEFAULT_UI_SETTINGS.mode
+  const isDetailed = uiMode === 'detailed'
   const connections = state ? (live ? latestConnectionState(state.live, live) : state.live) : undefined
   const headerTag = !connections
     ? undefined
@@ -423,6 +479,8 @@ function PanelContent({ frame, placement }: {
   const saving = busy.has('save')
   const savingRouter = busy.has('saveRouter')
   const savingStream = busy.has('saveStream')
+  const savingUiMode = busy.has('saveUiSettings')
+  const savingOrchesToggle = busy.has('orchesToggle')
   const checkingDiagnostics = busy.has('check')
   const repairingLauncher = busy.has('repair')
   const selected = state.profiles.find(profile => profile.name === draft.profile)
@@ -437,6 +495,9 @@ function PanelContent({ frame, placement }: {
   const healthy = connections.ready && failedChecks.length === 0
   const autoStartEnabled = pendingEnabled ?? state.settings.enabled
   const streamOptimizeEnabled = pendingStreamOptimize ?? state.streamSettings?.optimizeLargeOutput ?? true
+  const orchesEnabled = pendingOrchesEnabled ?? state.orches?.enabled ?? DEFAULT_ORCHES_SETTINGS.enabled
+  const hasCustomAutoStart = hasCustomAutoStartOverrides(state.settings, activeDefaultAppId)
+  const needsAttention = !healthy || Boolean(error) || settingsDamaged || routerDamaged
   const passedChecks = state.checks.filter(check => check.ok).length
   const aapPort = extractUrlPort(state.aap?.routerUrl)
   const showDiagnostics = diagnosticsOpen ?? (!healthy || Boolean(error))
@@ -461,14 +522,47 @@ function PanelContent({ frame, placement }: {
     id: `${navId}-${value}`,
     panelId: `${navId}-${value}-panel`,
   })
-  const tabs: [SegmentedTab<BridgeTab>, ...SegmentedTab<BridgeTab>[]] = [
-    tabItem('connections', t('tabs.connections')),
-    tabItem('autostart', t('tabs.autostart')),
-    tabItem('settings', t('tabs.settings')),
-    tabItem('orches', t('tabs.orches')),
-    tabItem('logs', t('tabs.logs')),
+  const tabLabels: Record<BridgeTab, string> = {
+    overview: t('tabs.overview'),
+    connections: t('tabs.connections'),
+    autostart: t('tabs.autostart'),
+    settings: t('tabs.settings'),
+    orches: t('tabs.orches'),
+    logs: t('tabs.logs'),
+  }
+  const tabs = visibleTabsForMode(uiMode, orchesEnabled).map(value => tabItem(value, tabLabels[value])) as [
+    SegmentedTab<BridgeTab>,
+    ...SegmentedTab<BridgeTab>[],
   ]
-  const tab: BridgeTab = tabs.some(item => item.value === selectedTab) ? selectedTab : 'connections'
+  const tab = resolveActiveTab(uiMode, selectedTab, orchesEnabled)
+  const modeSwitchGroup = (
+    <SettingsGroup
+      title={t('uiMode.title')}
+      footer={uiModeError ? <p className={detail.reason} role="alert">{uiModeError}</p> : undefined}
+    >
+      <div id={`${navId}-mode-panel`}>
+        <ControlRow
+          label={t('uiMode.label')}
+          description={isDetailed ? t('uiMode.detailedDesc') : t('uiMode.simpleDesc')}
+        >
+          <SegmentedTabs
+            size="sm"
+            label={t('uiMode.label')}
+            value={uiMode}
+            items={[
+              { value: 'simple' as UiMode, label: t('uiMode.simple'), id: `${navId}-mode-simple`, panelId: `${navId}-mode-panel` },
+              { value: 'detailed' as UiMode, label: t('uiMode.detailed'), id: `${navId}-mode-detailed`, panelId: `${navId}-mode-panel` },
+            ]}
+            onChange={nextMode => {
+              if (nextMode !== uiMode && !savingUiMode) {
+                void act('saveUiSettings', undefined, undefined, { uiMode: nextMode })
+              }
+            }}
+          />
+        </ControlRow>
+      </div>
+    </SettingsGroup>
+  )
 
   return (
     <div className="aaBridgePage" data-agent-bridge="" data-frame={frame}>
@@ -485,12 +579,123 @@ function PanelContent({ frame, placement }: {
             items={tabs}
             onChange={setSelectedTab}
           />
-          {tab === 'logs' && (
+          {isDetailed && tab === 'logs' && (
             <LogSourceTabs view={logView} onChange={setLogView} />
           )}
         </div>
 
-        <div className="aaBridgeTabPanel" role="tabpanel" id={`${navId}-connections-panel`} aria-labelledby={`${navId}-connections`} hidden={tab !== 'connections'}>
+        {!isDetailed && (
+          <div className="aaBridgeTabPanel" role="tabpanel" id={`${navId}-overview-panel`} aria-labelledby={`${navId}-overview`} hidden={tab !== 'overview'}>
+            {needsAttention && (
+              <div className="aaBridgeSimpleAlert" role="alert">
+                <div className="aaBridgeSimpleAlertCopy">
+                  <span className={field.label}>{t('simple.alertTitle')}</span>
+                  <span className={detail.reason}>
+                    {Boolean(error)
+                      ? managementErrorText(error, t)
+                      : failedChecks[0]
+                        ? t('diagnostics.failedPrefix', { label: checkLabel(failedChecks[0].label), detail: failedChecks[0].detail })
+                        : t('diagnostics.notReady')}
+                  </span>
+                </div>
+                <div className="aaBridgeSimpleAlertActions">
+                  {failedChecks.some(check => check.label === 'Launcher') && (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={repairingLauncher || checkingDiagnostics || !connections.ready}
+                      onClick={() => { void act('repair') }}
+                    >
+                      {repairingLauncher ? t('diagnostics.repairing') : t('diagnostics.repairLauncher')}
+                    </Button>
+                  )}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={savingUiMode}
+                    onClick={() => { void act('saveUiSettings', undefined, undefined, { uiMode: 'detailed', targetTab: 'settings' }) }}
+                  >
+                    {t('simple.openDetailedDiagnostics')}
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            <SettingsGroup
+              title={t('simple.coreTitle')}
+              footer={(preferenceError || applicationError) ? (
+                <p className={detail.reason} role="alert">{preferenceError || applicationError}</p>
+              ) : undefined}
+            >
+              {connectorCtrl && (
+                connectorCtrl.connector.ownership === 'delegated' ? (
+                  <ControlRow
+                    label={t('simple.remoteTitle')}
+                    description={t('simple.remoteDelegatedDesc')}
+                  >
+                    <span className="aaBridgeStatusInline">
+                      <StateDot state={connectorCtrl.dotState} />
+                      <span>{connectorCtrl.connectionText}</span>
+                    </span>
+                  </ControlRow>
+                ) : (
+                  <ToggleRow
+                    label={t('simple.remoteTitle')}
+                    description={t('simple.remoteDesc')}
+                    checked={connectorCtrl.enabledChecked}
+                    disabled={connectorCtrl.connectionBusy}
+                    onChange={enabled => { void connectorCtrl.runAction('toggle', { action: 'connectorToggle', enabled }) }}
+                  />
+                )
+              )}
+
+              <ToggleRow
+                label={t('autostart.enableLabel')}
+                badge={hasCustomAutoStart ? t('simple.customConfigBadge') : undefined}
+                description={t('simple.autostartDesc')}
+                checked={autoStartEnabled}
+                disabled={savingPreference || removingApplication}
+                onChange={enabled => {
+                  void act('preference', buildAutoStartPreferenceSettings(state.settings, enabled, applications, selectedApp?.id))
+                }}
+              />
+
+              {autoStartEnabled && applications.length > 1 && (
+                <ControlRow
+                  label={t('simple.defaultAppLabel')}
+                  description={t('simple.defaultAppDesc')}
+                >
+                  <select
+                    className="aaBridgeSelect"
+                    aria-label={t('simple.defaultAppLabel')}
+                    value={activeDefaultAppId ?? ''}
+                    disabled={savingApplication || removingApplication}
+                    onChange={event => {
+                      const nextId = event.target.value
+                      if (nextId && nextId !== activeDefaultAppId) {
+                        void act('application', { ...state.settings, defaultApp: nextId, mode: 'desktop', profile: '' })
+                      }
+                    }}
+                  >
+                    {applications.map(app => {
+                      const display = applicationDisplay(app, applications)
+                      const suffix = state.currentApp === app.id ? t('simple.currentAppSuffix') : ''
+                      return (
+                        <option key={app.id} value={app.id}>
+                          {`${display.title}${display.disambiguator ? ` · ${display.disambiguator}` : ''}${suffix}`}
+                        </option>
+                      )
+                    })}
+                  </select>
+                </ControlRow>
+              )}
+            </SettingsGroup>
+          </div>
+        )}
+
+        {isDetailed && (
+          <>
+            <div className="aaBridgeTabPanel" role="tabpanel" id={`${navId}-connections-panel`} aria-labelledby={`${navId}-connections`} hidden={tab !== 'connections'}>
           {liveStatus !== 'live' && (
             <p className="aaBridgeNotice" role="status">
               <span>{liveStatus === 'connecting'
@@ -560,6 +765,50 @@ function PanelContent({ frame, placement }: {
                 </div>
               </ExpandableRow>
             )}
+
+            <ExpandableRow
+              label={t('connections.activeClients')}
+              description={t('connections.activeClientsDesc')}
+              summary={`${tCount(t, connections.connections, 'count.connections.one', 'count.connections.other')} · ${tCount(t, connections.sessions, 'count.sessions.one', 'count.sessions.other')}`}
+              open={activeClientsOpen}
+              onToggle={() => setActiveClientsOpen(current => !current)}
+              expandLabel={t('connections.activeClientsExpand')}
+              collapseLabel={t('connections.activeClientsCollapse')}
+            >
+              {connections.aap && (
+                <FactRow
+                  label={t('connections.aapWatchersFact')}
+                  value={`${tCount(t, connections.aap.activeWatchers, 'count.watchers.one', 'count.watchers.other')} · ${tCount(t, connections.aap.trackedSessions, 'count.sessions.one', 'count.sessions.other')}`}
+                />
+              )}
+              {connections.clients.length === 0 ? (
+                <p className={field.hint}>{t('connections.noActiveClients')}</p>
+              ) : (
+                connections.clients.map(client => (
+                  <div key={client.id} className="aaBridgeClientItem">
+                    <div className="aaBridgeClientHead">
+                      <span className={field.label}>
+                        {client.client
+                          ? `${client.client.title || client.client.name} v${client.client.version}`
+                          : client.id}
+                      </span>
+                      <Tag tone={client.initialized ? 'success' : 'neutral'} className={detail.statusTag}>
+                        {client.initialized ? t('connections.clientInitialized') : t('connections.clientConnecting')}
+                      </Tag>
+                    </div>
+                    {client.sessions.length > 0 && (
+                      <ul className="aaBridgeClientSessions">
+                        {client.sessions.map(session => (
+                          <li key={session.id}>
+                            {`${session.title || session.id} · ${session.cwd}`}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                ))
+              )}
+            </ExpandableRow>
           </SettingsGroup>
 
           {state.aap && (
@@ -797,130 +1046,206 @@ function PanelContent({ frame, placement }: {
             </div>
           </SettingsGroup>
         </div>
+          </>
+        )}
 
         <div className="aaBridgeTabPanel" role="tabpanel" id={`${navId}-settings-panel`} aria-labelledby={`${navId}-settings`} hidden={tab !== 'settings'}>
           {Boolean(error) && <p className="aaBridgeError" role="alert">{managementErrorText(error, t)}</p>}
 
+          {modeSwitchGroup}
+
           {placement !== undefined && <PlacementSection placement={placement} />}
 
+          {isDetailed && (
+            <SettingsGroup
+              title={t('performance.title')}
+              footer={streamSaveError ? <p className={detail.reason} role="alert">{streamSaveError}</p> : undefined}
+            >
+              <ToggleRow
+                label={t('performance.streamOptimizeLabel')}
+                description={t('performance.streamOptimizeDesc')}
+                checked={streamOptimizeEnabled}
+                disabled={savingStream}
+                onChange={next => { void act('saveStream', undefined, undefined, { streamSettings: { optimizeLargeOutput: next } }) }}
+              />
+            </SettingsGroup>
+          )}
+
           <SettingsGroup
-            title={t('performance.title')}
-            footer={streamSaveError ? <p className={detail.reason} role="alert">{streamSaveError}</p> : undefined}
+            title={t('settings.experimentalTitle')}
+            footer={orchesToggleError ? <p className={detail.reason} role="alert">{orchesToggleError}</p> : undefined}
           >
             <ToggleRow
-              label={t('performance.streamOptimizeLabel')}
-              description={t('performance.streamOptimizeDesc')}
-              checked={streamOptimizeEnabled}
-              disabled={savingStream}
-              onChange={next => { void act('saveStream', undefined, undefined, { optimizeLargeOutput: next }) }}
+              label={t('settings.orchesEnableLabel')}
+              badge={t('settings.experimentalTag')}
+              badgeTone="warning"
+              description={t('settings.orchesEnableDesc')}
+              checked={orchesEnabled}
+              disabled={savingOrchesToggle}
+              onChange={enabled => { void act('orchesToggle', undefined, undefined, { orchesEnabled: enabled }) }}
             />
           </SettingsGroup>
 
-          <SettingsGroup
-            title={t('diagnostics.title')}
-            badge={t('diagnostics.passedSummary', { passed: passedChecks, total: state.checks.length })}
-            bare
-          >
-            <ExpandableCard
-              label={t('diagnostics.runtimeTitle')}
-              description={healthy
-                ? t('diagnostics.allPassed')
-                : (failedChecks[0]
-                  ? t('diagnostics.failedPrefix', { label: checkLabel(failedChecks[0].label), detail: failedChecks[0].detail })
-                  : t('diagnostics.notReady'))}
-              actions={(
-                <>
-                  <span className="aaBridgeStatusInline">
-                    <StateDot state={healthy ? 'done' : 'error'} />
-                    <span>{healthy ? t('common.ok') : t('diagnostics.needsAttention')}</span>
-                  </span>
-                  <RefreshIconButton
-                    label={t('common.checkAgain')}
-                    spinning={checkingDiagnostics}
-                    disabled={checkingDiagnostics || repairingLauncher}
-                    onClick={() => { void act('check') }}
-                  />
-                  {failedChecks.some(check => check.label === 'Launcher') && (
-                    <Button variant="primary" size="sm" disabled={repairingLauncher || checkingDiagnostics || !connections.ready}
-                      onClick={() => { void act('repair') }}>
-                      {repairingLauncher ? t('diagnostics.repairing') : t('diagnostics.repairLauncher')}
-                    </Button>
-                  )}
-                  <CopyActionButton
-                    text={JSON.stringify({
-                      ...state, live: connections, ready: connections.ready,
-                      connections: connections.connections, sessions: connections.sessions,
-                    }, null, 2)}
-                    label={t('diagnostics.copy')}
-                    copiedLabel={t('common.copied')}
-                  />
-                  {!healthy && (
-                    <Button variant="outline" size="sm" onClick={() => setSelectedTab('logs')}>
-                      {t('diagnostics.viewLogs')}
-                    </Button>
-                  )}
-                </>
-              )}
-              open={showDiagnostics}
-              onToggle={() => setDiagnosticsOpen(!showDiagnostics)}
-              expandLabel={t('diagnostics.expandDetails')}
-              collapseLabel={t('diagnostics.collapseDetails')}
+          {!isDetailed ? (
+            <SettingsGroup title={t('simple.statusGroupTitle')}>
+              <ControlRow
+                label={t('simple.runtimeStatusLabel')}
+                description={healthy
+                  ? t('simple.runtimeAllOk')
+                  : (failedChecks[0]
+                    ? t('diagnostics.failedPrefix', { label: checkLabel(failedChecks[0].label), detail: failedChecks[0].detail })
+                    : t('diagnostics.notReady'))}
+              >
+                <span className="aaBridgeStatusInline">
+                  <StateDot state={healthy ? 'done' : 'error'} />
+                  <span>{healthy ? t('common.ok') : t('diagnostics.needsAttention')}</span>
+                </span>
+                <RefreshIconButton
+                  label={t('common.checkAgain')}
+                  spinning={checkingDiagnostics}
+                  disabled={checkingDiagnostics || repairingLauncher}
+                  onClick={() => { void act('check') }}
+                />
+                {failedChecks.some(check => check.label === 'Launcher') && (
+                  <Button variant="primary" size="sm" disabled={repairingLauncher || checkingDiagnostics || !connections.ready}
+                    onClick={() => { void act('repair') }}>
+                    {repairingLauncher ? t('diagnostics.repairing') : t('diagnostics.repairLauncher')}
+                  </Button>
+                )}
+                {!healthy && (
+                  <Button variant="outline" size="sm" disabled={savingUiMode}
+                    onClick={() => { void act('saveUiSettings', undefined, undefined, { uiMode: 'detailed', targetTab: 'settings' }) }}>
+                    {t('simple.viewDiagnostics')}
+                  </Button>
+                )}
+              </ControlRow>
+              {connectorCtrl && <ConnectorSimpleUpdates ctrl={connectorCtrl} />}
+            </SettingsGroup>
+          ) : (
+            <SettingsGroup
+              title={t('diagnostics.title')}
+              badge={t('diagnostics.passedSummary', { passed: passedChecks, total: state.checks.length })}
+              bare
             >
-              {settingsDamaged && (
+              <ExpandableCard
+                label={t('diagnostics.runtimeTitle')}
+                description={healthy
+                  ? t('diagnostics.allPassed')
+                  : (failedChecks[0]
+                    ? t('diagnostics.failedPrefix', { label: checkLabel(failedChecks[0].label), detail: failedChecks[0].detail })
+                    : t('diagnostics.notReady'))}
+                actions={(
+                  <>
+                    <span className="aaBridgeStatusInline">
+                      <StateDot state={healthy ? 'done' : 'error'} />
+                      <span>{healthy ? t('common.ok') : t('diagnostics.needsAttention')}</span>
+                    </span>
+                    <RefreshIconButton
+                      label={t('common.checkAgain')}
+                      spinning={checkingDiagnostics}
+                      disabled={checkingDiagnostics || repairingLauncher}
+                      onClick={() => { void act('check') }}
+                    />
+                    {failedChecks.some(check => check.label === 'Launcher') && (
+                      <Button variant="primary" size="sm" disabled={repairingLauncher || checkingDiagnostics || !connections.ready}
+                        onClick={() => { void act('repair') }}>
+                        {repairingLauncher ? t('diagnostics.repairing') : t('diagnostics.repairLauncher')}
+                      </Button>
+                    )}
+                    <CopyActionButton
+                      text={JSON.stringify({
+                        ...state, live: connections, ready: connections.ready,
+                        connections: connections.connections, sessions: connections.sessions,
+                      }, null, 2)}
+                      label={t('diagnostics.copy')}
+                      copiedLabel={t('common.copied')}
+                    />
+                    {!healthy && (
+                      <Button variant="outline" size="sm" onClick={() => setSelectedTab('logs')}>
+                        {t('diagnostics.viewLogs')}
+                      </Button>
+                    )}
+                  </>
+                )}
+                open={showDiagnostics}
+                onToggle={() => setDiagnosticsOpen(!showDiagnostics)}
+                expandLabel={t('diagnostics.expandDetails')}
+                collapseLabel={t('diagnostics.collapseDetails')}
+              >
                 <div className="aaBridgeExpandCardRow">
-                  <p className={detail.reason}>
-                    {t('diagnostics.repairSettingsHint')}
-                  </p>
-                </div>
-              )}
-              {state.checks.map(check => (
-                <div key={check.label} className="aaBridgeExpandCardRow">
                   <div className="aaBridgeExpandCardRowCopy">
-                    <span className={field.label}>{checkLabel(check.label)}</span>
-                    <span className={detail.subjectSpec}>{check.detail}</span>
+                    <span className={field.label}>{t('diagnostics.envSummary')}</span>
+                    <span className={detail.subjectSpec}>
+                      {[
+                        `${t('diagnostics.hostLabel')}: ${state.host}`,
+                        `${t('diagnostics.profileLabel')}: ${state.profile}`,
+                        `${t('diagnostics.platformLabel')}: ${state.platform}`,
+                        state.runtimeVersion ? `${t('diagnostics.dshVersionLabel')}: ${state.runtimeVersion}` : null,
+                      ].filter(Boolean).join(' · ')}
+                    </span>
                   </div>
-                  <span className={detail.rowState}>
-                    <StateDot state={check.ok ? 'done' : 'error'} />
-                    {check.ok ? t('common.ok') : t('diagnostics.checkFailed')}
-                  </span>
                 </div>
-              ))}
-              {state.lastStart && (
-                <div className="aaBridgeExpandCardRow">
-                  <div className="aaBridgeExpandCardRowCopy">
-                    <span className={field.label}>{t('diagnostics.lastStart')}</span>
-                    <span className={field.hint}>{new Date(state.lastStart.at).toLocaleString(language)}</span>
-                    <span className={detail.subjectMeta}>{state.lastStart.message}</span>
+                {settingsDamaged && (
+                  <div className="aaBridgeExpandCardRow">
+                    <p className={detail.reason}>
+                      {t('diagnostics.repairSettingsHint')}
+                    </p>
                   </div>
-                  <span className={detail.rowState}>
-                    <StateDot state={state.lastStart.ok ? 'done' : 'error'} />
-                    {state.lastStart.ok ? t('diagnostics.lastStartSucceeded') : t('common.failed')}
-                  </span>
+                )}
+                {state.checks.map(check => (
+                  <div key={check.label} className="aaBridgeExpandCardRow">
+                    <div className="aaBridgeExpandCardRowCopy">
+                      <span className={field.label}>{checkLabel(check.label)}</span>
+                      <span className={detail.subjectSpec}>{check.detail}</span>
+                    </div>
+                    <span className={detail.rowState}>
+                      <StateDot state={check.ok ? 'done' : 'error'} />
+                      {check.ok ? t('common.ok') : t('diagnostics.checkFailed')}
+                    </span>
+                  </div>
+                ))}
+                {state.lastStart && (
+                  <div className="aaBridgeExpandCardRow">
+                    <div className="aaBridgeExpandCardRowCopy">
+                      <span className={field.label}>{t('diagnostics.lastStart')}</span>
+                      <span className={field.hint}>{new Date(state.lastStart.at).toLocaleString(language)}</span>
+                      <span className={detail.subjectMeta}>{state.lastStart.message}</span>
+                    </div>
+                    <span className={detail.rowState}>
+                      <StateDot state={state.lastStart.ok ? 'done' : 'error'} />
+                      {state.lastStart.ok ? t('diagnostics.lastStartSucceeded') : t('common.failed')}
+                    </span>
+                  </div>
+                )}
+                <div className="aaBridgeExpandCardFooter">
+                  <p className={field.hint}>{t('diagnostics.privacyHint')}</p>
                 </div>
-              )}
-              <div className="aaBridgeExpandCardFooter">
-                <p className={field.hint}>{t('diagnostics.privacyHint')}</p>
-              </div>
-            </ExpandableCard>
-          </SettingsGroup>
+              </ExpandableCard>
+            </SettingsGroup>
+          )}
 
           {connectorCtrl && <ConnectorResourcesGroup />}
         </div>
 
-        <div className="aaBridgeTabPanel" role="tabpanel" id={`${navId}-orches-panel`} aria-labelledby={`${navId}-orches`} hidden={tab !== 'orches'}>
-          <OrchesTab
-            orches={state.orches}
-            connector={state.connector}
-            connectorCtrl={connectorCtrl}
-            launcher={state.launcher}
-            disabled={busy.size > 0}
-            onState={next => { setState(next) }}
-          />
-        </div>
+        {orchesEnabled && (
+          <div className="aaBridgeTabPanel" role="tabpanel" id={`${navId}-orches-panel`} aria-labelledby={`${navId}-orches`} hidden={tab !== 'orches'}>
+            <OrchesTab
+              mode={uiMode}
+              orches={state.orches}
+              connector={state.connector}
+              connectorCtrl={connectorCtrl}
+              launcher={state.launcher}
+              disabled={busy.size > 0}
+              onState={next => { setState(next) }}
+            />
+          </div>
+        )}
 
-        <div className="aaBridgeTabPanel" role="tabpanel" id={`${navId}-logs-panel`} aria-labelledby={`${navId}-logs`} hidden={tab !== 'logs'}>
-          <LogsSection active={tab === 'logs'} view={logView} onViewChange={setLogView} />
-        </div>
+        {isDetailed && (
+          <div className="aaBridgeTabPanel" role="tabpanel" id={`${navId}-logs-panel`} aria-labelledby={`${navId}-logs`} hidden={tab !== 'logs'}>
+            <LogsSection active={tab === 'logs'} view={logView} onViewChange={setLogView} />
+          </div>
+        )}
       </div>
     </div>
   )

@@ -16,6 +16,7 @@ import { findRouterBinary, LocalRouter, Mesh, mutates, query, Router, service, z
 import { generateApiKey } from '../../src/aap/local-router.js'
 import { interactionPeer } from '../../src/host/interaction-stream.js'
 import { MANAGEMENT_PATH, type ManagementState } from '../../src/management-contract.js'
+import { writeOrchesSettings } from '../../src/orches-settings.js'
 import { ConnectorProxyStore } from '../../src/proxy/store.js'
 import { CONNECTOR_TOOL_MIRROR_NAME } from '../../src/proxy/tool-mirror.js'
 import { startHost } from '../fixtures/host.js'
@@ -611,6 +612,7 @@ test('Connector proxy subagent runs pi inside native DSH subagent with tool card
     subagents: true,
     connectorAutoStart: false,
     connectorDataDir: connectorDir,
+    prepare: async (home) => { await writeOrchesSettings(home, { enabled: true }) },
   })
 
   try {
@@ -866,6 +868,7 @@ test('Orches per-agent model & reasoning policy governs inspect catalog, connect
     subagents: true,
     connectorAutoStart: false,
     connectorDataDir: connectorDir,
+    prepare: async (home) => { await writeOrchesSettings(home, { enabled: true }) },
   })
 
   try {

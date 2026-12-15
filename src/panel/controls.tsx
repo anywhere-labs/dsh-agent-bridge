@@ -5,7 +5,7 @@
 import { useId, type ReactNode } from 'react'
 import {
   Button, IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconCopyOutlineRegular,
-  IconRefreshOutlineRegular, Switch, Tag, useClipboardCopy,
+  IconRefreshOutlineRegular, Switch, Tag, useClipboardCopy, type TagTone,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { field } from './official-styles.js'
 
@@ -21,6 +21,7 @@ export function ToggleRow({
   label,
   description,
   badge,
+  badgeTone = 'neutral',
   checked,
   disabled,
   onChange,
@@ -28,6 +29,7 @@ export function ToggleRow({
   label: string
   description?: ReactNode
   badge?: ReactNode
+  badgeTone?: TagTone
   checked: boolean
   disabled?: boolean
   onChange: (checked: boolean) => void
@@ -37,7 +39,7 @@ export function ToggleRow({
       <div className="aaBridgeControlCopy">
         <span className="aaBridgeControlTitleRow">
           <span className="aaBridgeRowTitle">{label}</span>
-          {badge !== undefined && <Tag tone="neutral" className="aaBridgeStatusTag">{badge}</Tag>}
+          {badge !== undefined && <Tag tone={badgeTone} className="aaBridgeStatusTag">{badge}</Tag>}
         </span>
         {description !== undefined && <p className={field.hint}>{description}</p>}
       </div>

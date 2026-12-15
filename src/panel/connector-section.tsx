@@ -1156,6 +1156,67 @@ export function ConnectorSettingsGroup({ ctrl }: { ctrl: ConnectorController }) 
   )
 }
 
+export function ConnectorSimpleUpdates({ ctrl }: { ctrl: ConnectorController }) {
+  const { t, language } = usePanelI18n()
+  const { connector, checkingUpdate, checkUpdateError, autoUpdateBusy, autoUpdateChecked } = ctrl
+  const update = connector.update
+  if (connector.ownership === 'delegated' || !update) return null
+  const versionText = formatConnectorVersion(update.version, update.commit)
+  const updateFeedback = formatConnectorUpdateFeedback(update, {
+    checking: checkingUpdate,
+    checkError: checkUpdateError,
+    language,
+    t,
+  })
+  return (
+    <>
+      <ToggleRow
+        label={t('connector.autoUpdateLabel')}
+        description={t('connector.autoUpdateDesc')}
+        checked={autoUpdateChecked}
+        disabled={autoUpdateBusy}
+        onChange={enabled => { void ctrl.runAction('autoUpdate', { action: 'connectorAutoUpdate', enabled }) }}
+      />
+      <ControlRow
+        label={t('simple.connectorVersionLabel')}
+        description={updateFeedback?.detail ? (
+          <span className="aaBridgeUpdateDesc">
+            <span>{versionText}</span>
+            <span
+              className={`aaBridgeUpdateDetail aaBridgeUpdateDetail_${updateFeedback.detailTone ?? 'warning'}`}
+              role={updateFeedback.detailTone === 'error' ? 'alert' : 'status'}
+            >
+              · {updateFeedback.detail}
+            </span>
+          </span>
+        ) : versionText}
+      >
+        {updateFeedback && (
+          <span
+            className="aaBridgeStatusInline"
+            role={updateFeedback.dotState === 'error' ? 'alert' : 'status'}
+            title={updateFeedback.title}
+          >
+            <StateDot state={updateFeedback.dotState} />
+            {updateFeedback.label}
+          </span>
+        )}
+        <Button
+          variant="outline"
+          size="sm"
+          icon={checkingUpdate
+            ? <IconLoadingOutlineRegular size={13} className="aaBridgeSpin" />
+            : <IconRefreshOutlineRegular size={13} />}
+          disabled={checkingUpdate}
+          onClick={() => { void ctrl.runAction('checkUpdate', { action: 'connectorCheckUpdate' }) }}
+        >
+          {t('connector.checkUpdates')}
+        </Button>
+      </ControlRow>
+    </>
+  )
+}
+
 export function ConnectorResourcesGroup() {
   const { t } = usePanelI18n()
   return (

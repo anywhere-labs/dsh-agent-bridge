@@ -376,14 +376,24 @@ test('management exposes orches orchestration state, toggles runtime, and manage
     const initialRes = await request()
     assert.equal(initialRes.status, 200)
     const initial = await initialRes.json() as ManagementState
-    assert.equal(initial.orches?.enabled, true)
-    assert.equal(initial.orches?.active, true)
+    assert.equal(initial.orches?.enabled, false)
+    assert.equal(initial.orches?.active, false)
     assert.equal(initial.orches?.providerId, 'connector')
-    assert.ok(initial.orches?.tools.includes('connector_subagent'))
+    assert.deepEqual(initial.orches?.tools, [])
+    assert.ok(!host.ctx.llm.listProviders().some(p => p.id === 'connector'))
     assert.equal(initial.orches?.bindings.length, 1)
     assert.equal(initial.orches?.bindings[0]?.agentId, 'pi')
     assert.equal(initial.orches?.bindings[0]?.title, 'Inspect local repo')
     assert.equal(initial.orches?.bindings[0]?.name, 'inspector')
+
+    // Enable experimental Orches -> adapter & tools mount dynamically
+    const initialEnableRes = await request({ action: 'orchesToggle', enabled: true })
+    assert.equal(initialEnableRes.status, 200)
+    const initialEnabled = await initialEnableRes.json() as ManagementState
+    assert.equal(initialEnabled.orches?.enabled, true)
+    assert.equal(initialEnabled.orches?.active, true)
+    assert.ok(initialEnabled.orches?.tools.includes('connector_subagent'))
+    assert.ok(host.ctx.llm.listProviders().some(p => p.id === 'connector'))
 
     // Save per-agent model policy and verify persistence across orchesToggle
     const savePolicyRes = await request({
@@ -673,5 +683,34 @@ test('management persists stream optimization preference and applies it live', {
     assert.equal(enableRes.status, 200)
     const enabled = await enableRes.json() as ManagementState
     assert.deepEqual(enabled.streamSettings, { optimizeLargeOutput: true })
+  } finally { await host.close() }
+})
+
+test('management defaults uiSettings to simple, persists saveUiSettings, migrates legacy developer, and rejects invalid modes', { timeout: 60_000 }, async () => {
+  const host = await startHost()
+  try {
+    const handler = host.ctx.connection.createSharedFetchHandler('/api')
+    const request = (body?: object) => handler.fetch(new Request(`http://localhost${MANAGEMENT_PATH}`, body
+      ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}), interactionPeer(host.ctx.connection))
+
+    const initial = await (await request()).json() as ManagementState
+    assert.deepEqual(initial.uiSettings, { mode: 'simple' })
+
+    const detailedRes = await request({ action: 'saveUiSettings', uiSettings: { mode: 'detailed' } })
+    assert.equal(detailedRes.status, 200)
+    const detailedState = await detailedRes.json() as ManagementState
+    assert.deepEqual(detailedState.uiSettings, { mode: 'detailed' })
+    assert.deepEqual(JSON.parse(await readFile(join(host.acpHome, 'ui-settings.json'), 'utf8')), { mode: 'detailed' })
+
+    const simpleRes = await request({ action: 'saveUiSettings', uiSettings: { mode: 'simple' } })
+    assert.equal(simpleRes.status, 200)
+    assert.deepEqual((await simpleRes.json() as ManagementState).uiSettings, { mode: 'simple' })
+
+    const legacyRes = await request({ action: 'saveUiSettings', uiSettings: { mode: 'developer' } })
+    assert.equal(legacyRes.status, 200)
+    assert.deepEqual((await legacyRes.json() as ManagementState).uiSettings, { mode: 'detailed' })
+
+    const badRes = await request({ action: 'saveUiSettings', uiSettings: { mode: 'pro' } })
+    assert.equal(badRes.status, 400)
   } finally { await host.close() }
 })

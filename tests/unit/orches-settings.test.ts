@@ -64,6 +64,9 @@ test('parseOrchesSettings preserves backward compatibility and validates agentPo
 
   const dir = await mkdtemp(join(tmpdir(), 'orches-settings-test-'))
   try {
+    assert.deepEqual(await readOrchesSettings(dir), { enabled: false })
+
+    await writeFile(orchesSettingsPath(dir), JSON.stringify({ enabled: true }), 'utf8')
     assert.deepEqual(await readOrchesSettings(dir), { enabled: true })
 
     await writeFile(orchesSettingsPath(dir), JSON.stringify({ enabled: false }), 'utf8')
