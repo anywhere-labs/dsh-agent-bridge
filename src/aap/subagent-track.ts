@@ -5,6 +5,7 @@
  * `get_timeline({ slot_id })`, keeping parent session snapshots lightweight.
  */
 
+import { performance } from 'node:perf_hooks'
 import {
   AapError, type AapSessionEngine, type CommandInvocation, type ContentPart, type SlotSummary, type TimelineItem,
 } from '@anywhere-labs/aap'
@@ -14,15 +15,18 @@ import type { DshHost } from '../host/dsh-host.js'
 import type { Log } from '../host/log.js'
 import { record } from '../host/types.js'
 import { completeLeadingTurnWindow, oldestSeqOf } from './history-window.js'
-import { DshTimelineProjector, turnIdOf } from './timeline.js'
+import { adaptiveStreamFlushMs, DEFAULT_STREAM_FLUSH_MS, estimateTimelineBatchBytes } from './stream-throttle.js'
+import {
+  DshTimelineProjector, parseSubagentCatalogProjection, turnIdOf, type SubagentCatalogItem,
+} from './timeline.js'
 
-const STREAM_FLUSH_MS = 32
 const INITIAL_TURNS_MIN = 30
 
 export type LocalSubagentMode = 'one-shot' | 'continuable' | 'unknown'
 
 export interface SubagentTrackCallbacks {
   onStatusChanged(childSessionId: string, status: SlotSummary['status']): void
+  onSubagentsDiscovered?(directParentSessionId: string, entries: readonly SubagentCatalogItem[]): void
 }
 
 export class DshSubagentTrack {
@@ -33,11 +37,13 @@ export class DshSubagentTrack {
   private readyPromise: Promise<void> | undefined
   private pendingStreamItems = new Map<string, { turnId: string, item: TimelineItem }>()
   private streamFlushTimer: ReturnType<typeof setTimeout> | undefined
+  private streamCooldownUntil = 0
   private closed = false
   private paging: Promise<void> = Promise.resolve()
 
   constructor(
-    readonly parentSessionId: string,
+    readonly rootSessionId: string,
+    readonly directParentSessionId: string,
     readonly childSessionId: string,
     readonly mode: LocalSubagentMode,
     private readonly host: DshHost,
@@ -56,7 +62,7 @@ export class DshSubagentTrack {
   private address() {
     return {
       kind: 'subagent' as const,
-      parentSessionId: this.parentSessionId as SessionId,
+      parentSessionId: this.directParentSessionId as SessionId,
       childSessionId: this.childSessionId as SessionId,
       mode: this.mode,
     }
@@ -101,10 +107,10 @@ export class DshSubagentTrack {
       isSteer,
     )
     for (const turn of res.mutation.turnsUpserted) {
-      this.engine.upsertTurn(this.parentSessionId, turn, { slotId: this.childSessionId })
+      this.engine.upsertTurn(this.rootSessionId, turn, { slotId: this.childSessionId })
     }
     for (const entry of res.mutation.itemsUpserted) {
-      this.engine.upsertItem(this.parentSessionId, entry.turnId, entry.item, { slotId: this.childSessionId })
+      this.engine.upsertItem(this.rootSessionId, entry.turnId, entry.item, { slotId: this.childSessionId })
     }
     return { turnId: res.turnId, itemId: res.itemId }
   }
@@ -114,7 +120,7 @@ export class DshSubagentTrack {
     await this.ensureReady()
     const task = this.paging.then(async () => {
       while (this.hasMoreHistory && this.oldestEventSeq !== undefined && this.oldestEventSeq > 0) {
-        const turns = this.engine.getTurns(this.parentSessionId, this.childSessionId)
+        const turns = this.engine.getTurns(this.rootSessionId, this.childSessionId)
         const matching = beforeTurnSeq === undefined
           ? turns.length
           : turns.filter(t => t.seq < beforeTurnSeq).length
@@ -156,7 +162,7 @@ export class DshSubagentTrack {
           }
         }
         for (const turn of this.projector.getTurnsByNumbers(touched)) {
-          this.engine.upsertTurn(this.parentSessionId, turn, { slotId: this.childSessionId, silent: true })
+          this.engine.upsertTurn(this.rootSessionId, turn, { slotId: this.childSessionId, silent: true })
         }
         if (!this.hasMoreHistory) break
       }
@@ -173,6 +179,7 @@ export class DshSubagentTrack {
       this.streamFlushTimer = undefined
     }
     this.pendingStreamItems.clear()
+    this.streamCooldownUntil = 0
     this.followAbort?.abort()
     this.followAbort = undefined
   }
@@ -231,7 +238,12 @@ export class DshSubagentTrack {
 
     const projectedTurns = this.projector.getTurnsSorted()
     for (const turn of projectedTurns) {
-      this.engine.upsertTurn(this.parentSessionId, turn, { slotId: this.childSessionId, silent: true })
+      this.engine.upsertTurn(this.rootSessionId, turn, { slotId: this.childSessionId, silent: true })
+    }
+
+    const nestedCatalog = parseSubagentCatalogProjection(record(snapshot.projections.values).subagentCatalog)
+    if (nestedCatalog.length > 0) {
+      this.callbacks.onSubagentsDiscovered?.(this.childSessionId, nestedCatalog)
     }
 
     const liveAgent = this.host.live(this.childSessionId)
@@ -270,14 +282,18 @@ export class DshSubagentTrack {
 
   private handleLiveFrame(frame: SessionFollowFrame): void {
     if (frame.type === 'assistant-stream') {
-      const mutation = this.projector.applyAssistantStream(frame.frame)
+      const mutation = this.projector.applyAssistantStream(frame.frame, { deferItems: true })
       for (const turn of mutation.turnsUpserted) {
-        this.engine.upsertTurn(this.parentSessionId, turn, { slotId: this.childSessionId })
+        this.engine.upsertTurn(this.rootSessionId, turn, { slotId: this.childSessionId })
       }
       for (const entry of mutation.itemsUpserted) {
-        this.scheduleStreamItem(entry.turnId, entry.item)
+        this.pendingStreamItems.set(`${entry.turnId}:${entry.item.id}`, entry)
       }
-      if (frame.frame.type === 'end') this.flushStreamItems()
+      if (frame.frame.type === 'end') {
+        this.flushStreamItems()
+      } else if (this.projector.hasPendingStreamItems() || this.pendingStreamItems.size > 0) {
+        this.scheduleStreamFlush()
+      }
       return
     }
     if (frame.type !== 'event') return
@@ -288,10 +304,13 @@ export class DshSubagentTrack {
   private handleLiveEvent(event: SessionWireEvent): void {
     const mutation = this.projector.applyEvent(event, true)
     for (const turn of mutation.turnsUpserted) {
-      this.engine.upsertTurn(this.parentSessionId, turn, { slotId: this.childSessionId })
+      this.engine.upsertTurn(this.rootSessionId, turn, { slotId: this.childSessionId })
     }
     for (const entry of mutation.itemsUpserted) {
-      this.engine.upsertItem(this.parentSessionId, entry.turnId, entry.item, { slotId: this.childSessionId })
+      this.engine.upsertItem(this.rootSessionId, entry.turnId, entry.item, { slotId: this.childSessionId })
+    }
+    if (mutation.subagentCatalogAdded !== undefined) {
+      this.callbacks.onSubagentsDiscovered?.(this.childSessionId, [mutation.subagentCatalogAdded])
     }
     if (event.type === 'turn/start') {
       this.callbacks.onStatusChanged(this.childSessionId, 'running')
@@ -308,26 +327,49 @@ export class DshSubagentTrack {
     }
   }
 
-  private scheduleStreamItem(turnId: string, item: TimelineItem): void {
-    this.pendingStreamItems.set(`${turnId}:${item.id}`, { turnId, item })
+  private scheduleStreamFlush(): void {
+    const now = performance.now()
+    if (!this.streamFlushTimer && now >= this.streamCooldownUntil) {
+      this.flushStreamItems(true)
+      return
+    }
     if (this.streamFlushTimer) return
-    this.streamFlushTimer = setTimeout(() => {
-      this.streamFlushTimer = undefined
-      this.flushStreamItems()
-    }, STREAM_FLUSH_MS)
+    this.armStreamFlushTimer(Math.max(1, Math.ceil(this.streamCooldownUntil - now)))
   }
 
-  private flushStreamItems(): void {
+  private armStreamFlushTimer(delayMs: number): void {
+    this.streamFlushTimer = setTimeout(() => {
+      this.streamFlushTimer = undefined
+      const remaining = this.streamCooldownUntil - performance.now()
+      if (remaining > 1) {
+        this.armStreamFlushTimer(Math.ceil(remaining))
+        return
+      }
+      this.flushStreamItems(true)
+    }, delayMs)
+    this.streamFlushTimer.unref?.()
+  }
+
+  private flushStreamItems(openCooldown = false): void {
     if (this.streamFlushTimer) {
       clearTimeout(this.streamFlushTimer)
       this.streamFlushTimer = undefined
     }
-    if (this.pendingStreamItems.size === 0) return
+    for (const entry of this.projector.flushPendingStreamItems()) {
+      this.pendingStreamItems.set(`${entry.turnId}:${entry.item.id}`, entry)
+    }
+    if (this.pendingStreamItems.size === 0) {
+      if (!openCooldown) this.streamCooldownUntil = 0
+      return
+    }
     const batch = [...this.pendingStreamItems.values()]
     this.pendingStreamItems.clear()
+    this.streamCooldownUntil = openCooldown
+      ? performance.now() + adaptiveStreamFlushMs(estimateTimelineBatchBytes(batch), DEFAULT_STREAM_FLUSH_MS)
+      : 0
     for (const { turnId, item } of batch) {
-      if (this.engine.hasSession(this.parentSessionId)) {
-        this.engine.upsertItem(this.parentSessionId, turnId, item, { slotId: this.childSessionId })
+      if (this.engine.hasSession(this.rootSessionId)) {
+        this.engine.upsertItem(this.rootSessionId, turnId, item, { slotId: this.childSessionId })
       }
     }
   }

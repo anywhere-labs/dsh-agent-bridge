@@ -344,6 +344,9 @@ async function startMockConnectorForProxy(connectorDataDir: string, workspace: s
     async getSnapshot(params) { return engine.getSnapshot(params.session_id, params.max_turns) },
     async getTimeline(params) { return engine.getTimeline(params) },
     watchSession(params, ctx) { return engine.watchSession(params.session_id, params.max_turns, ctx.signal) },
+    async getCommands(params) { return { commands: engine.getCommands(params.session_id) } },
+    async getSlots(params) { return { slots: engine.getSlots(params.session_id, params.kinds) } },
+    watchSlots(params, ctx) { return engine.watchSlots(params.session_id, params.kinds, ctx.signal) },
     async getSlot(params) { return engine.getSlotSnapshot(params.session_id, params.slot_id, params.max_turns) },
     watchSlot(params, ctx) { return engine.watchSlot(params.session_id, params.slot_id, params.max_turns, ctx.signal) },
     async send(params) {

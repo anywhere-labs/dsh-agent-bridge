@@ -91,6 +91,13 @@ try {
   const distDir = join(pkgDir, 'dist')
   await mkdir(distDir, { recursive: true })
 
+  const bundledAapPackages = Object.keys(sourceManifest.dependencies ?? {})
+    .filter(name => /^@anywhere-labs\/aap(?:[-/]|$)/u.test(name))
+    .sort()
+  if (bundledAapPackages.length === 0) {
+    throw new Error(`No @anywhere-labs/aap* dependencies found in ${sourcePkgPath}`)
+  }
+
   await build({
     config: false,
     entry: { cli: entryPath },
@@ -105,13 +112,7 @@ try {
     deps: {
       alwaysBundle: [/^@anywhere-labs\/aap(?:[-/]|$)/u],
       neverBundle: true,
-      onlyBundle: [
-        '@anywhere-labs/aap',
-        '@anywhere-labs/aap-adapter-acp',
-        '@anywhere-labs/aap-adapter-agy',
-        '@anywhere-labs/aap-adapter-claude',
-        '@anywhere-labs/aap-adapter-codex',
-      ],
+      onlyBundle: bundledAapPackages,
     },
     outExtensions: () => ({ js: '.js' }),
   })
@@ -173,13 +174,7 @@ try {
     sourceDir: 'Agents-Anywhere/connector-v3',
     ...(upstreamCommit ? { commit: upstreamCommit } : {}),
     sha256: await sha256File(tarballPath),
-    bundledPackages: [
-      '@anywhere-labs/aap',
-      '@anywhere-labs/aap-adapter-acp',
-      '@anywhere-labs/aap-adapter-agy',
-      '@anywhere-labs/aap-adapter-claude',
-      '@anywhere-labs/aap-adapter-codex',
-    ],
+    bundledPackages: bundledAapPackages,
     note: 'Vendored as a devDependency and bundled into lib/connector.js so GitHub/npm installs of dsh-agent-bridge stay standalone.',
   }
   await writeFile(join(vendorDir, 'provenance.json'), `${JSON.stringify(provenance, null, 2)}\n`)

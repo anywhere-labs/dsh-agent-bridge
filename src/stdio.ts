@@ -408,6 +408,9 @@ function clientAsAapHandler(client: AapClient): AapHandler {
     setSelections: (params, ctx) => client.setSelections(params.session_id, params.values, ctx),
     runCommand: (params, ctx) => client.runCommand(params, ctx),
     interact: (params, ctx) => client.interact(params, ctx),
+    getCommands: (params, ctx) => client.getCommands(params.session_id, ctx),
+    getSlots: (params, ctx) => client.getSlots(params, ctx),
+    watchSlots: (params, ctx) => client.watchSlots(params, ctx),
     getSlot: (params, ctx) => client.getSlot(params, ctx),
     watchSlot: (params, ctx) => client.watchSlot(params, ctx),
   }

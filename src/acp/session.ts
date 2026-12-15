@@ -1230,15 +1230,16 @@ export class AcpSession implements InteractionTarget {
   }
 
   private async configState(): Promise<ConfigState> {
+    const locale = this.host.locale()
     const catalog = await this.host.catalog()
     const model = await this.currentModel(catalog)
-    const choices = this.host.permissionChoices()
+    const choices = this.host.permissionChoices(locale)
     const teams = this.host.agentTeams()
     if (this.state === 'pending') {
       const permission = this.pending.permission ?? this.host.defaultPermission()
-      const presets = await this.host.presetChoices().catch(() => [])
+      const presets = await this.host.presetChoices(locale).catch(() => [])
       const preset = this.pending.preset ?? this.host.defaultPreset() ?? presets[0]?.id
-      return { catalog, model,
+      return { locale, catalog, model,
         ...(permission ? { permission: { choices, current: permission } } : {}),
         ...(preset && presets.length ? { preset: { choices: presets, current: preset } } : {}),
         // DSH starts new sessions without Team mode unless a deployment enables it by default.
@@ -1252,7 +1253,7 @@ export class AcpSession implements InteractionTarget {
     try { active = plan && agent ? plan.get(agent).active : undefined } catch { active = undefined }
     let team: boolean | undefined
     try { team = teams && agent ? teams.isEnabled(agent) : undefined } catch { team = undefined }
-    return { catalog, model,
+    return { locale, catalog, model,
       ...(permission ? { permission: { choices, current: permission } } : {}),
       ...(active !== undefined ? { plan: { active, booleanOptions: this.client.booleanOptions } } : {}),
       ...(team !== undefined ? { team: { active: team, booleanOptions: this.client.booleanOptions } } : {}) }

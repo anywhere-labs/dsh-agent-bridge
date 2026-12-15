@@ -53,13 +53,13 @@ test('declares upstream DSH bundle and client manifest fields cleanly', () => {
   assert.equal(manifest.exports['./icon'], './icon.svg')
 })
 
-test('engines.dsh covers supported 0.2.2 through 0.3.x releases including devDependencies runtime', () => {
+test('engines.dsh and peerDependencies declare minimum DSH version without an upper bound', () => {
   const range = manifest.engines.dsh
   assert.ok(range, 'engines.dsh must be declared')
-  const probes = ['0.2.1', '0.2.2-rc.1', '0.2.2', '0.2.3-alpha.1', '0.2.3-alpha.4', '0.2.9', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0', '0.3.9', '0.4.0-alpha.1', '0.4.0']
+  const probes = ['0.2.1', '0.2.2-rc.1', '0.2.2', '0.2.3-alpha.1', '0.2.3-alpha.4', '0.2.9', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0', '1.0.0']
   assert.deepEqual(
     probes.filter(version => dshSatisfies(version, range)),
-    ['0.2.2-rc.1', '0.2.2', '0.2.3-alpha.1', '0.2.3-alpha.4', '0.2.9', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0', '0.3.9'],
+    ['0.2.2-rc.1', '0.2.2', '0.2.3-alpha.1', '0.2.3-alpha.4', '0.2.9', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0', '1.0.0'],
   )
 
   const devDshVersions = [...new Set(
@@ -74,12 +74,10 @@ test('engines.dsh covers supported 0.2.2 through 0.3.x releases including devDep
 
   for (const [name, peerRange] of Object.entries(manifest.peerDependencies)) {
     if (name === '@deepseek-ai/dsh' || name.startsWith('@deepseek-ai/dsh-')) {
-      for (const version of [...devDshVersions, '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0']) {
+      for (const version of [...devDshVersions, '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0', '1.0.0']) {
         assert.equal(semver.satisfies(version, peerRange), true, `peer ${name} (${peerRange}) must accept ${version}`)
       }
-      for (const version of ['0.4.0-alpha.1', '0.4.0']) {
-        assert.equal(semver.satisfies(version, peerRange), false, `peer ${name} (${peerRange}) must reject ${version}`)
-      }
+      assert.equal(semver.satisfies('0.2.1', peerRange), false, `peer ${name} (${peerRange}) must reject 0.2.1`)
     }
   }
 

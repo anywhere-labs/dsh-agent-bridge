@@ -3,6 +3,7 @@
  * stream throttling, queue mirror and synchronization into AapSessionEngine.
  */
 
+import { performance } from 'node:perf_hooks'
 import {
   AapError, type AapSessionEngine, type CommandInvocation, type ContentPart, type Session, type TimelineItem,
 } from '@anywhere-labs/aap'
@@ -12,13 +13,14 @@ import type { DshHost } from '../host/dsh-host.js'
 import type { Log } from '../host/log.js'
 import { record, type Fields } from '../host/types.js'
 import { completeLeadingTurnWindow, oldestSeqOf } from './history-window.js'
+import { adaptiveStreamFlushMs, DEFAULT_STREAM_FLUSH_MS, estimateTimelineBatchBytes } from './stream-throttle.js'
 import {
   DshTimelineProjector, dshInboxToQueued, dshTodosToChecklist, isoInstant, mergeUsageSummary,
   parseContextPressureProjection, parseSubagentCatalogProjection, turnIdOf,
-  type PlanDocumentUpdate, type SubagentCatalogItem, type TimelineMutation,
+  type HistoricalBackgroundJob, type PlanDocumentUpdate, type SubagentCatalogItem, type SubagentToolLink,
+  type TimelineMutation,
 } from './timeline.js'
 
-const STREAM_FLUSH_MS = 32
 const INITIAL_TURNS_MIN = 50
 
 type InboxMirror = Record<'next-turn' | 'next-step', Fields[]>
@@ -36,6 +38,8 @@ export interface SessionTrackCallbacks {
   onTodosUpdated?(sessionId: string, entries: ReturnType<typeof dshTodosToChecklist>): void
   onPlanUpdated?(sessionId: string, plan: PlanDocumentUpdate): void
   onSubagentsDiscovered?(sessionId: string, entries: readonly SubagentCatalogItem[]): void
+  onSubagentToolLinked?(sessionId: string, link: SubagentToolLink): void
+  onHistoricalJobsDiscovered?(sessionId: string, jobs: readonly HistoricalBackgroundJob[]): void
   onSessionDeleted?(sessionId: string): void
 }
 
@@ -49,6 +53,7 @@ export class DshSessionTrack {
   private inbox: InboxMirror = { 'next-turn': [], 'next-step': [] }
   private pendingStreamItems = new Map<string, { turnId: string, item: TimelineItem }>()
   private streamFlushTimer: ReturnType<typeof setTimeout> | undefined
+  private streamCooldownUntil = 0
   private closed = false
   private paging: Promise<void> = Promise.resolve()
 
@@ -199,6 +204,7 @@ export class DshSessionTrack {
       this.streamFlushTimer = undefined
     }
     this.pendingStreamItems.clear()
+    this.streamCooldownUntil = 0
     this.followAbort?.abort()
     this.followAbort = undefined
   }
@@ -281,6 +287,9 @@ export class DshSessionTrack {
     const catalogSubagents = parseSubagentCatalogProjection(record(snapshot.projections.values).subagentCatalog)
     if (catalogSubagents.length > 0) this.callbacks.onSubagentsDiscovered?.(this.sessionId, catalogSubagents)
 
+    const historicalJobs = this.projector.getHistoricalBackgroundJobs()
+    if (historicalJobs.length > 0) this.callbacks.onHistoricalJobsDiscovered?.(this.sessionId, historicalJobs)
+
     const title = typeof snapshot.projections.values.title === 'string' && snapshot.projections.values.title
       ? snapshot.projections.values.title
       : undefined
@@ -343,14 +352,18 @@ export class DshSessionTrack {
 
   private handleLiveFrame(frame: SessionFollowFrame): void {
     if (frame.type === 'assistant-stream') {
-      const mutation = this.projector.applyAssistantStream(frame.frame)
+      const mutation = this.projector.applyAssistantStream(frame.frame, { deferItems: true })
       for (const turn of mutation.turnsUpserted) {
         this.engine.upsertTurn(this.sessionId, turn)
       }
       for (const entry of mutation.itemsUpserted) {
-        this.scheduleStreamItem(entry.turnId, entry.item)
+        this.pendingStreamItems.set(`${entry.turnId}:${entry.item.id}`, entry)
       }
-      if (frame.frame.type === 'end') this.flushStreamItems()
+      if (frame.frame.type === 'end') {
+        this.flushStreamItems()
+      } else if (this.projector.hasPendingStreamItems() || this.pendingStreamItems.size > 0) {
+        this.scheduleStreamFlush()
+      }
       return
     }
     if (frame.type !== 'event') return
@@ -408,6 +421,14 @@ export class DshSessionTrack {
       this.callbacks.onSubagentsDiscovered?.(this.sessionId, [mutation.subagentCatalogAdded])
     }
 
+    if (mutation.subagentToolLinked !== undefined) {
+      this.callbacks.onSubagentToolLinked?.(this.sessionId, mutation.subagentToolLinked)
+    }
+
+    if (mutation.historicalJobExposed !== undefined) {
+      this.callbacks.onHistoricalJobsDiscovered?.(this.sessionId, [mutation.historicalJobExposed])
+    }
+
     if (mutation.inboxChanged) {
       this.applyInboxSplice(record(event.data))
     }
@@ -442,23 +463,48 @@ export class DshSessionTrack {
     )
   }
 
-  private scheduleStreamItem(turnId: string, item: TimelineItem): void {
-    this.pendingStreamItems.set(`${turnId}:${item.id}`, { turnId, item })
+  private scheduleStreamFlush(): void {
+    const now = performance.now()
+    if (!this.streamFlushTimer && now >= this.streamCooldownUntil) {
+      // Leading edge: deliver the first token of a new burst immediately (0ms TTFT)
+      // and open an adaptive coalescing window (40ms -> up to 2000ms / 0.5Hz for large payloads).
+      this.flushStreamItems(true)
+      return
+    }
     if (this.streamFlushTimer) return
-    this.streamFlushTimer = setTimeout(() => {
-      this.streamFlushTimer = undefined
-      this.flushStreamItems()
-    }, STREAM_FLUSH_MS)
+    this.armStreamFlushTimer(Math.max(1, Math.ceil(this.streamCooldownUntil - now)))
   }
 
-  private flushStreamItems(): void {
+  private armStreamFlushTimer(delayMs: number): void {
+    this.streamFlushTimer = setTimeout(() => {
+      this.streamFlushTimer = undefined
+      const remaining = this.streamCooldownUntil - performance.now()
+      if (remaining > 1) {
+        this.armStreamFlushTimer(Math.ceil(remaining))
+        return
+      }
+      this.flushStreamItems(true)
+    }, delayMs)
+    this.streamFlushTimer.unref?.()
+  }
+
+  private flushStreamItems(openCooldown = false): void {
     if (this.streamFlushTimer) {
       clearTimeout(this.streamFlushTimer)
       this.streamFlushTimer = undefined
     }
-    if (this.pendingStreamItems.size === 0) return
+    for (const entry of this.projector.flushPendingStreamItems()) {
+      this.pendingStreamItems.set(`${entry.turnId}:${entry.item.id}`, entry)
+    }
+    if (this.pendingStreamItems.size === 0) {
+      if (!openCooldown) this.streamCooldownUntil = 0
+      return
+    }
     const batch = [...this.pendingStreamItems.values()]
     this.pendingStreamItems.clear()
+    this.streamCooldownUntil = openCooldown
+      ? performance.now() + adaptiveStreamFlushMs(estimateTimelineBatchBytes(batch), DEFAULT_STREAM_FLUSH_MS)
+      : 0
     for (const { turnId, item } of batch) {
       if (this.engine.hasSession(this.sessionId)) {
         this.engine.upsertItem(this.sessionId, turnId, item)
