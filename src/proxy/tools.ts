@@ -616,14 +616,20 @@ export function createConnectorTools(deps: ConnectorToolsDeps): ToolDefinition[]
 
         const ro = formatSessionReadOnly(snap.session)
         const pendingInteractions = summarizePendingInteractions(snap.interactions)
+        const blockingInteractions = pendingInteractions.filter(i => i.blocking !== false)
+        const nonBlockingInteractions = pendingInteractions.filter(i => i.blocking === false)
         const headerLines: string[] = [
           `Session: ${snap.session.id} (${snap.session.agent.id}) — ${snap.session.title || 'Untitled'} [${snap.session.status}]`,
           ...(snap.session.cwd ? [`Workspace: ${snap.session.cwd}`] : []),
           ...(snap.session.branch ? [`Branch: ${snap.session.branch}`] : []),
           ...(ro.read_only ? [`Read-only: true${ro.read_only_reason ? ` (${ro.read_only_reason})` : ''}`] : []),
-          ...(pendingInteractions.length > 0
-            ? [`Pending interactions (${pendingInteractions.length}): ${pendingInteractions.map(i => `${i.id}:${i.title}`).join('; ')}`]
-            : []),
+          ...(blockingInteractions.length > 0
+            ? [`Pending interactions (${pendingInteractions.length}): ${pendingInteractions.map(i => (
+              i.blocking === false ? `${i.id}:${i.title} (can respond later)` : `${i.id}:${i.title}`
+            )).join('; ')}`]
+            : nonBlockingInteractions.length > 0
+              ? [`Non-blocking questions (${nonBlockingInteractions.length}, can respond later): ${nonBlockingInteractions.map(i => `${i.id}:${i.title}`).join('; ')}`]
+              : []),
         ]
 
         const fitted = fitTurnsToBudget(turns, headerLines.join('\n'), maxChars, {
@@ -644,8 +650,11 @@ export function createConnectorTools(deps: ConnectorToolsDeps): ToolDefinition[]
         if (ro.read_only) {
           hints.push(`Session is read-only${ro.read_only_reason ? ` (${ro.read_only_reason})` : ''}; start a separate session instead of mutating it.`)
         }
-        if (pendingInteractions.length > 0) {
-          hints.push(`${pendingInteractions.length} pending interaction(s) awaiting user response in the external agent.`)
+        if (blockingInteractions.length > 0) {
+          hints.push(`${blockingInteractions.length} blocking interaction(s) require user response in the external agent before continuing.`)
+        }
+        if (nonBlockingInteractions.length > 0) {
+          hints.push(`${nonBlockingInteractions.length} non-blocking question(s) pending (can respond later; does not block follow-up messages).`)
         }
         const hint = hints.length > 0 ? hints.join(' ') : undefined
 

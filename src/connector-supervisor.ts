@@ -1567,7 +1567,7 @@ export class ConnectorSupervisor {
           ? 'Connector is managed by Agents Anywhere Desktop'
           : this.delegatedKind === 'external'
             ? 'Connector is managed by another local instance'
-            : 'Connector is managed by an external aa-connector process',
+            : 'Connector is managed by an external anywhere-cli process',
       )
     }
     if (this.ownership !== 'managed' || !this.adminMesh || !this.child) {

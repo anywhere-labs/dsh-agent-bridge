@@ -574,7 +574,7 @@ function isAuxiliaryProcessArgs(rest: string): boolean {
   if (/(?:^|\s)--expose-internals(?:\s|$)/iu.test(rest)) return true
   if (/\.(?:[cm]?[jt]sx?|node)"?(?:\s|$)/iu.test(rest)) return true
   if (/(?:^|\s)(?:-[epcrv]|--eval|--print|--check|--require|--import|--loader|--experimental-loader|--input-type|--run|--test|--no-warnings|--max-old-space-size|--inspect-brk)(?:=|\s|$)/u.test(rest)) return true
-  if (/(?:^|[\s"'\\/])(?:desktop-entry\.mjs|aa-connector|dsh-agent-bridge)(?:["'\s]|$)|[\\/]node_modules[\\/]\.bin[\\/]/iu.test(rest)) return true
+  if (/(?:^|[\s"'\\/])(?:desktop-entry\.mjs|aa-connector|anywhere-cli|dsh-agent-bridge)(?:["'\s]|$)|[\\/]node_modules[\\/]\.bin[\\/]/iu.test(rest)) return true
   return false
 }
 

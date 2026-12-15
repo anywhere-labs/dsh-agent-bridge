@@ -44,6 +44,10 @@ test('matchesDesktopProcess enforces main process vs helper, backend, and connec
     executablePath: packaged.executablePath,
     commandLine: `${packaged.executablePath} /Applications/Agents Anywhere.app/Contents/Resources/connector/desktop-entry.mjs serve --rpc --shutdown-on-stdin-close`,
   }, 'darwin'), false)
+  assert.equal(matchesDesktopProcess(packaged, {
+    executablePath: packaged.executablePath,
+    commandLine: `${packaged.executablePath} anywhere-cli serve`,
+  }, 'darwin'), false)
 
   const dev = { executablePath: '/usr/bin/electron', launchArgs: ['/repo/desktop-v3'], packaged: false }
   assert.equal(matchesDesktopProcess(dev, {

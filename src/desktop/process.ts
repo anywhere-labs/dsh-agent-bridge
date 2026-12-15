@@ -14,7 +14,7 @@ import {
 
 const run = promisify(execFile)
 const BACKEND_ARGUMENT = /[\\/]backend[\\/]index\.js(?=["'\s]|$)/i
-const CONNECTOR_ARGUMENT = /(?:(?:^|[\s"'\\/])(?:desktop-entry\.mjs|connector\.js|aa-connector)(?:["'\s]|$)|(?:^|\s)--shutdown-on-stdin-close(?:\s|$))/i
+const CONNECTOR_ARGUMENT = /(?:(?:^|[\s"'\\/])(?:desktop-entry\.mjs|connector\.js|aa-connector|anywhere-cli)(?:["'\s]|$)|(?:^|\s)--shutdown-on-stdin-close(?:\s|$))/i
 
 export interface DesktopProcessTarget {
   executablePath: string

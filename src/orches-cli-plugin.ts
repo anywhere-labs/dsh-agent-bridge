@@ -52,21 +52,25 @@ ${pathsNote}
 - Connector data dir: \`${options.connectorDataDir}\`
 
 ## Mode & Prerequisites
-- Pass \`--local\` (and \`--json\` for structured machine-readable output) to target this machine directly via the running Connector's local MCP endpoint (\`<dataDir>/local-mcp.json\`).
-- Local MCP is enabled automatically when the Connector is offline or signed in under normal mode, and is disabled in encrypted mode.
-- Always run \`${cliCmd} status --local --json\` first if unsure whether the local Connector endpoint is reachable.
+- Pass \`--local\` to target this machine directly via the running Connector's loopback Local MCP endpoint (\`127.0.0.1\` / \`<dataDir>/local-mcp.json\`).
+- Local MCP is controlled independently of Cloud MCP: enabled by default when offline or in normal mode, and configurable via **Agents Anywhere Desktop → Device Settings** or \`anywhere-cli mcp local on|off\` (even when Cloud MCP is disabled in encrypted mode).
+- Always run \`${cliCmd} status --local\` first if unsure whether the local Connector endpoint is reachable.
 
 ## Core Local Workflow
-1. **Discover before acting**:
-   - \`${cliCmd} --local agents --json\` — list available agents on this machine and their status/auth state.
-   - \`${cliCmd} --local sessions ls [--agent <id>] [--cwd <dir>] [--query <text>] [--state <state>] [--limit 20] [--offset 0] --json\`
+1. **Prefer compact Natural Language output and short handles to save context**:
+   - Omit \`--json\` for normal agent work; \`orches\` outputs compact Natural Language summaries with inline IDs and \`Next:\` hints. Pass \`--json\` only when piping strict JSON (e.g. \`jq\`; \`--json\` keeps full IDs).
+   - \`${cliCmd} --local agents\` — list available agents on this machine and their status/auth state.
+   - \`${cliCmd} --local sessions [--agent <id>] [--cwd <dir>] [--query <text>] [--state <state>] [-n 20] [--offset 0]\`
+   - \`orches sessions\` assigns stable short handles (\`s1\`, \`s2\`, …) and numbered list indices (\`1\`, \`2\`, …). You can target any session by \`s1\`, list index, unique 8-char ID prefix, session title, or omit \`<session>\` after \`read\`/\`wait\`/\`create\`/\`send\` to reuse the last active session.
+   - Write commands reject ambiguous targets and always echo the resolved device, session title, short handle, and short ID.
 2. **Read bounded session history**:
-   - \`${cliCmd} --local sessions read <session_id> [--max-turns 6] [--before-turn-seq <seq>] [--max-chars 24000] --json\`
-   - Respect \`session.read_only\` (\`read_only_reason\`) and \`pending_interactions\`: never force writes into a locked session; create a new session or respond to a pending interaction explicitly with \`sessions approve\`.
-3. **Create, message & wait cleanly**:
-   - \`${cliCmd} --local sessions create <agent_id> <cwd> --prompt "..." --json\`
-   - \`${cliCmd} --local sessions send <session_id> --prompt "..." --json\`
-   - \`${cliCmd} --local sessions wait <session_id> [--after-turn-seq <seq>] --json\` (prefer waiting over tight polling loops)
+   - \`${cliCmd} --local sessions read [session] [--max-turns 6] [--before-turn <seq>] [--max-chars 24000]\`
+   - Respect \`session.read_only\` (\`read_only_reason\`) and \`pending_interactions\`: never force writes into a locked session; distinguish blocking approvals (\`blocking: true\`, must handle with \`sessions approve\` first) from non-blocking questions (\`blocking: false\`, can respond later).
+3. **Create, message & wait safely (multi-line & idempotent)**:
+   - For multi-line or quote/backtick-heavy text, pipe a single-quoted heredoc via \`--stdin\` or \`-\` (\`${cliCmd} --local sessions send s1 - <<'EOF' ... EOF\`, or omit \`s1\` for the last session) or pass \`--prompt-file <path>\` on \`sessions create\`.
+   - \`sessions create\` and \`sessions send\` generate idempotency keys (\`--idempotency-key\` / \`--client-msg-id\`) deduplicated for 15 minutes; reuse the printed key on uncertain retries so duplicate sessions or turns are never created.
+   - \`${cliCmd} --local sessions create <agent_id> [--cwd <dir>] [--prompt "..." | --prompt-file <path> | --stdin] [-w|--wait]\`
+   - \`${cliCmd} --local sessions wait [session] [--after-turn <seq>] [--timeout 30]\` (prefer \`--wait\` or \`wait\` over tight polling loops)
 4. **Files, Shell & Persistent Terminals**:
    - Files: \`files ls\`, \`files search\`, \`files read\`, \`files write\`
    - One-shot commands: \`exec [--cwd <dir>] -- <command...>\`

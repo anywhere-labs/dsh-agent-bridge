@@ -310,6 +310,61 @@ test('read_connector_session paginates backward, enforces max_chars budget, filt
   assert.match(String(resOlder.transcript), /Diffs: \/repo\/src\/app\.ts/u)
 })
 
+test('read_connector_session distinguishes non-blocking questions from blocking interactions', async () => {
+  const session = makeSession({
+    id: 'codex:q1',
+    agent: { id: 'codex', title: 'Codex' },
+    title: 'Async question flow',
+    status: 'idle',
+    turn_count: 1,
+  })
+  let currentInteractions: Snapshot['interactions'] = [{
+    id: 'q-async',
+    role: 'question',
+    blocking: false,
+    title: 'Preferred output format?',
+    actions: [{ id: 'submit', kind: 'button', label: 'Submit' }],
+    created_at: '2026-12-09T10:00:00.000Z',
+  }]
+
+  const { readSession } = createHarness({
+    async getSnapshot(): Promise<Snapshot> {
+      return {
+        load: { state: 'ready' },
+        epoch: 'epoch-q1',
+        session,
+        turns: [makeTurn(1)],
+        has_more: false,
+        queued: [],
+        interactions: currentInteractions,
+        slots: [],
+      }
+    },
+  })
+
+  const nonBlockingOnly = await readSession.execute({ session_id: 'codex:q1' }, dummyExec) as Record<string, unknown>
+  assert.match(String(nonBlockingOnly.transcript), /Non-blocking questions \(1, can respond later\): q-async:Preferred output format\?/u)
+  assert.match(String(nonBlockingOnly.hint), /non-blocking question\(s\) pending \(can respond later; does not block follow-up messages\)/u)
+  assert.doesNotMatch(String(nonBlockingOnly.hint), /blocking interaction\(s\) require/u)
+
+  currentInteractions = [
+    ...currentInteractions,
+    {
+      id: 'perm-1',
+      role: 'permission',
+      blocking: true,
+      title: 'Approve file write',
+      actions: [{ id: 'allow', kind: 'button', label: 'Allow' }],
+      created_at: '2026-12-09T10:01:00.000Z',
+    },
+  ]
+
+  const mixed = await readSession.execute({ session_id: 'codex:q1' }, dummyExec) as Record<string, unknown>
+  assert.match(String(mixed.transcript), /Pending interactions \(2\): q-async:Preferred output format\? \(can respond later\); perm-1:Approve file write/u)
+  assert.match(String(mixed.hint), /1 blocking interaction\(s\) require user response/u)
+  assert.match(String(mixed.hint), /1 non-blocking question\(s\) pending \(can respond later/u)
+})
+
 test('registerOrchesLocalAgentsSkill registers and disposes safely with or without skills service', () => {
   const registered: Array<Record<string, unknown>> = []
   let disposed = 0

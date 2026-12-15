@@ -138,6 +138,12 @@ test('orches-cli subpath metadata, cordis.patch.yml disabled default, SVG icon, 
   })
   assert.match(skillText, /--local/u)
   assert.match(skillText, /--json/u)
+  assert.match(skillText, /anywhere-cli mcp local on\|off/u)
+  assert.match(skillText, /s1/u)
+  assert.match(skillText, /--stdin/u)
+  assert.match(skillText, /--prompt-file/u)
+  assert.match(skillText, /--idempotency-key/u)
+  assert.match(skillText, /blocking: false/u)
   assert.match(skillText, /\/usr\/local\/bin\/orches/u)
 })
 

@@ -90,6 +90,7 @@ test('Windows excludes orphan Crashpad handlers, helpers, and Node-mode children
     { pid: 109, command: `"${runtime}" --require ./preload.mts` },
     { pid: 110, command: `"${runtime}" C:\\repo\\node_modules\\.bin\\dsh-agent-bridge` },
     { pid: 111, command: `"${runtime}" "C:\\Users\\Alice\\aa-connector" serve` },
+    { pid: 113, command: `"${runtime}" "C:\\Users\\Alice\\anywhere-cli" serve` },
     { pid: 112, executablePath: runtime, command: '' },
   ], 99), [])
 
