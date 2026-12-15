@@ -13,6 +13,7 @@ import type { DshHost } from '../host/dsh-host.js'
 import type { Log } from '../host/log.js'
 import { record, type Fields } from '../host/types.js'
 import { completeLeadingTurnWindow, oldestSeqOf } from './history-window.js'
+import { adaptiveStreamFlushMs, DEFAULT_STREAM_FLUSH_MS, estimateTimelineBatchBytes } from './stream-throttle.js'
 import {
   DshTimelineProjector, dshInboxToQueued, dshTodosToChecklist, isoInstant, mergeUsageSummary,
   parseContextPressureProjection, parseSubagentCatalogProjection, turnIdOf,
@@ -20,7 +21,6 @@ import {
   type TimelineMutation,
 } from './timeline.js'
 
-const STREAM_FLUSH_MS = 40
 const INITIAL_TURNS_MIN = 50
 
 type InboxMirror = Record<'next-turn' | 'next-step', Fields[]>
@@ -467,7 +467,7 @@ export class DshSessionTrack {
     const now = performance.now()
     if (!this.streamFlushTimer && now >= this.streamCooldownUntil) {
       // Leading edge: deliver the first token of a new burst immediately (0ms TTFT)
-      // and open a STREAM_FLUSH_MS coalescing window for subsequent rapid chunks.
+      // and open an adaptive coalescing window (40ms -> up to 2000ms / 0.5Hz for large payloads).
       this.flushStreamItems(true)
       return
     }
@@ -502,7 +502,9 @@ export class DshSessionTrack {
     }
     const batch = [...this.pendingStreamItems.values()]
     this.pendingStreamItems.clear()
-    this.streamCooldownUntil = openCooldown ? performance.now() + STREAM_FLUSH_MS : 0
+    this.streamCooldownUntil = openCooldown
+      ? performance.now() + adaptiveStreamFlushMs(estimateTimelineBatchBytes(batch), DEFAULT_STREAM_FLUSH_MS)
+      : 0
     for (const { turnId, item } of batch) {
       if (this.engine.hasSession(this.sessionId)) {
         this.engine.upsertItem(this.sessionId, turnId, item)

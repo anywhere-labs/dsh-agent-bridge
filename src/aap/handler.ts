@@ -62,6 +62,7 @@ import { buildAgentCapabilities, buildSessionCapabilities, DSH_AGENT_ID, DSH_AGE
 import { approvalToInteraction, questionToInteraction } from './interactions.js'
 import { buildCommands, buildSelections, resolveDraftState, type AapSelectionState } from './selections.js'
 import { DshSessionTrack } from './session-track.js'
+import { adaptiveStreamFlushMs, JOB_OUTPUT_FLUSH_MS } from './stream-throttle.js'
 import { DshSubagentTrack, type LocalSubagentMode } from './subagent-track.js'
 import {
   firstMarkdownHeading, isoInstant, mergeUsageSummary, parseContextPressureProjection,
@@ -70,7 +71,6 @@ import {
 } from './timeline.js'
 
 const DEFAULT_MAX_TURNS = 50
-const JOB_OUTPUT_FLUSH_MS = 100
 const MAX_LOG_SLOT_BYTES = 256 * 1024
 const NEVER_ABORTED = new AbortController().signal
 
@@ -2210,6 +2210,11 @@ export class DshAapHandler implements AapHandler {
       }
     }
     if (settled && (meta.watchers > 0 || meta.cursor > 0 || meta.text.length > 0)) {
+      if (meta.flushTimer) {
+        clearTimeout(meta.flushTimer)
+        meta.flushTimer = undefined
+      }
+      meta.cooldownUntil = 0
       this.drainJobOutput(meta)
       return
     }
@@ -2243,8 +2248,11 @@ export class DshAapHandler implements AapHandler {
   private scheduleJobOutputFlush(meta: JobSlotMeta): void {
     const now = performance.now()
     if (!meta.flushTimer && now >= meta.cooldownUntil) {
-      meta.cooldownUntil = now + JOB_OUTPUT_FLUSH_MS
       this.drainJobOutput(meta)
+      meta.cooldownUntil = performance.now() + adaptiveStreamFlushMs(
+        Buffer.byteLength(meta.text, 'utf8'),
+        JOB_OUTPUT_FLUSH_MS,
+      )
       return
     }
     if (meta.flushTimer) return
@@ -2260,8 +2268,11 @@ export class DshAapHandler implements AapHandler {
         this.armJobOutputFlushTimer(meta, Math.ceil(remaining))
         return
       }
-      meta.cooldownUntil = performance.now() + JOB_OUTPUT_FLUSH_MS
       this.drainJobOutput(meta)
+      meta.cooldownUntil = performance.now() + adaptiveStreamFlushMs(
+        Buffer.byteLength(meta.text, 'utf8'),
+        JOB_OUTPUT_FLUSH_MS,
+      )
     }, delayMs)
     meta.flushTimer.unref?.()
   }

@@ -15,11 +15,11 @@ import type { DshHost } from '../host/dsh-host.js'
 import type { Log } from '../host/log.js'
 import { record } from '../host/types.js'
 import { completeLeadingTurnWindow, oldestSeqOf } from './history-window.js'
+import { adaptiveStreamFlushMs, DEFAULT_STREAM_FLUSH_MS, estimateTimelineBatchBytes } from './stream-throttle.js'
 import {
   DshTimelineProjector, parseSubagentCatalogProjection, turnIdOf, type SubagentCatalogItem,
 } from './timeline.js'
 
-const STREAM_FLUSH_MS = 40
 const INITIAL_TURNS_MIN = 30
 
 export type LocalSubagentMode = 'one-shot' | 'continuable' | 'unknown'
@@ -364,7 +364,9 @@ export class DshSubagentTrack {
     }
     const batch = [...this.pendingStreamItems.values()]
     this.pendingStreamItems.clear()
-    this.streamCooldownUntil = openCooldown ? performance.now() + STREAM_FLUSH_MS : 0
+    this.streamCooldownUntil = openCooldown
+      ? performance.now() + adaptiveStreamFlushMs(estimateTimelineBatchBytes(batch), DEFAULT_STREAM_FLUSH_MS)
+      : 0
     for (const { turnId, item } of batch) {
       if (this.engine.hasSession(this.rootSessionId)) {
         this.engine.upsertItem(this.rootSessionId, turnId, item, { slotId: this.childSessionId })
