@@ -644,3 +644,34 @@ test('management allows disabling and re-enabling autostart in non-Electron Web 
     assert.equal(finalState.defaultApp, cliApp.id)
   } finally { await host.close() }
 })
+
+test('management persists stream optimization preference and applies it live', { timeout: 30_000 }, async () => {
+  const host = await startHost()
+  try {
+    const handler = host.ctx.connection.createSharedFetchHandler('/api')
+    const request = (body?: unknown) => handler.fetch(new Request(`http://localhost${MANAGEMENT_PATH}`, body === undefined
+      ? {}
+      : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+    interactionPeer(host.ctx.connection))
+
+    const initialRes = await request()
+    assert.equal(initialRes.status, 200)
+    const initial = await initialRes.json() as ManagementState
+    assert.deepEqual(initial.streamSettings, { optimizeLargeOutput: true })
+
+    const disableRes = await request({ action: 'saveStream', streamSettings: { optimizeLargeOutput: false } })
+    assert.equal(disableRes.status, 200)
+    const disabled = await disableRes.json() as ManagementState
+    assert.deepEqual(disabled.streamSettings, { optimizeLargeOutput: false })
+    const diskOff = JSON.parse(await readFile(join(host.acpHome, 'stream.json'), 'utf8')) as Record<string, unknown>
+    assert.equal(diskOff.optimizeLargeOutput, false)
+
+    const invalidRes = await request({ action: 'saveStream', streamSettings: { optimizeLargeOutput: 'nope' } })
+    assert.equal(invalidRes.status, 400)
+
+    const enableRes = await request({ action: 'saveStream', streamSettings: { optimizeLargeOutput: true } })
+    assert.equal(enableRes.status, 200)
+    const enabled = await enableRes.json() as ManagementState
+    assert.deepEqual(enabled.streamSettings, { optimizeLargeOutput: true })
+  } finally { await host.close() }
+})

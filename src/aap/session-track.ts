@@ -13,7 +13,7 @@ import type { DshHost } from '../host/dsh-host.js'
 import type { Log } from '../host/log.js'
 import { record, type Fields } from '../host/types.js'
 import { completeLeadingTurnWindow, oldestSeqOf } from './history-window.js'
-import { adaptiveStreamFlushMs, DEFAULT_STREAM_FLUSH_MS, estimateTimelineBatchBytes } from './stream-throttle.js'
+import { adaptiveStreamFlushMs, estimateTimelineBatchChars, UNOPTIMIZED_STREAM_FLUSH_MS } from './stream-throttle.js'
 import {
   DshTimelineProjector, dshInboxToQueued, dshTodosToChecklist, isoInstant, mergeUsageSummary,
   parseContextPressureProjection, parseSubagentCatalogProjection, turnIdOf,
@@ -35,6 +35,7 @@ function parseInbox(value: unknown): InboxMirror {
 
 export interface SessionTrackCallbacks {
   refreshSessionMeta(sessionId: string): Promise<void>
+  isStreamOptimizationEnabled?(): boolean
   onTodosUpdated?(sessionId: string, entries: ReturnType<typeof dshTodosToChecklist>): void
   onPlanUpdated?(sessionId: string, plan: PlanDocumentUpdate): void
   onSubagentsDiscovered?(sessionId: string, entries: readonly SubagentCatalogItem[]): void
@@ -467,7 +468,7 @@ export class DshSessionTrack {
     const now = performance.now()
     if (!this.streamFlushTimer && now >= this.streamCooldownUntil) {
       // Leading edge: deliver the first token of a new burst immediately (0ms TTFT)
-      // and open an adaptive coalescing window (40ms -> up to 2000ms / 0.5Hz for large payloads).
+      // and open an adaptive coalescing window (200ms/5Hz -> 2000ms/0.5Hz at 3k chars when enabled).
       this.flushStreamItems(true)
       return
     }
@@ -503,7 +504,10 @@ export class DshSessionTrack {
     const batch = [...this.pendingStreamItems.values()]
     this.pendingStreamItems.clear()
     this.streamCooldownUntil = openCooldown
-      ? performance.now() + adaptiveStreamFlushMs(estimateTimelineBatchBytes(batch), DEFAULT_STREAM_FLUSH_MS)
+      ? performance.now() + adaptiveStreamFlushMs(estimateTimelineBatchChars(batch), {
+        optimized: this.callbacks.isStreamOptimizationEnabled?.() ?? true,
+        unoptimizedIntervalMs: UNOPTIMIZED_STREAM_FLUSH_MS,
+      })
       : 0
     for (const { turnId, item } of batch) {
       if (this.engine.hasSession(this.sessionId)) {

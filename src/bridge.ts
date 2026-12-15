@@ -28,10 +28,11 @@ import type { Log } from './host/log.js'
 import type { RuntimeLogStore } from './logs/runtime-logs.js'
 import { errorDetails } from './logs/sanitize.js'
 import { withdrawLauncher, writeLauncher, type LauncherTarget } from './launcher.js'
-import { DEFAULT_ROUTER_SETTINGS, type ConnectionState } from './management-contract.js'
+import { DEFAULT_ROUTER_SETTINGS, DEFAULT_STREAM_SETTINGS, type ConnectionState } from './management-contract.js'
 import { routerAuthDirectory, routerAuthPath } from './paths.js'
 import { readRouterSettings } from './router-settings.js'
 import { AcpRpcService, type AcpServer } from './rpc.js'
+import { readStreamSettings } from './stream-settings.js'
 
 function packageVersion(specifier: string): string | undefined {
   try { return String(createRequire(import.meta.url)(specifier).version) || undefined } catch { return undefined }
@@ -283,6 +284,8 @@ export class AcpBridge implements AcpServer {
     await privateDirectory(routerAuthDirectory(home))
     await this.removeStale()
     const instanceId = randomUUID()
+    const streamSettings = await readStreamSettings(home).catch(() => DEFAULT_STREAM_SETTINGS)
+    this.aap.setStreamOptimizationEnabled(streamSettings.optimizeLargeOutput)
     const port = this.options.routerPort ?? (await readRouterSettings(home).catch(() => DEFAULT_ROUTER_SETTINGS)).port
     const router = await startBridgeLocalRouter({
       authFilePath: routerAuthPath(home, instanceId),

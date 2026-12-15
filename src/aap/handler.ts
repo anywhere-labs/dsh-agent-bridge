@@ -62,7 +62,7 @@ import { buildAgentCapabilities, buildSessionCapabilities, DSH_AGENT_ID, DSH_AGE
 import { approvalToInteraction, questionToInteraction } from './interactions.js'
 import { buildCommands, buildSelections, resolveDraftState, type AapSelectionState } from './selections.js'
 import { DshSessionTrack } from './session-track.js'
-import { adaptiveStreamFlushMs, JOB_OUTPUT_FLUSH_MS } from './stream-throttle.js'
+import { adaptiveStreamFlushMs, UNOPTIMIZED_JOB_OUTPUT_FLUSH_MS } from './stream-throttle.js'
 import { DshSubagentTrack, type LocalSubagentMode } from './subagent-track.js'
 import {
   firstMarkdownHeading, isoInstant, mergeUsageSummary, parseContextPressureProjection,
@@ -108,6 +108,8 @@ export interface DshAapHandlerOptions {
   runtimeVersion?: string
   bridgeVersion?: string
   onActivityChanged?: () => void
+  /** Whether adaptive long-text streaming optimization is enabled (defaults to `true`). */
+  streamOptimizationEnabled?: boolean
 }
 
 interface PendingInteractionEntry {
@@ -270,6 +272,7 @@ export class DshAapHandler implements AapHandler {
   private activeWatchers = 0
   private workspaceSyncPending = false
   private workspaceSyncRunning: Promise<void> | undefined
+  private streamOptimizationEnabled: boolean
 
   private scheduleWorkspaceSync(): void {
     if (this.closed) return
@@ -297,6 +300,14 @@ export class DshAapHandler implements AapHandler {
     return { activeWatchers: this.activeWatchers, trackedSessions: this.tracks.size }
   }
 
+  isStreamOptimizationEnabled(): boolean {
+    return this.streamOptimizationEnabled
+  }
+
+  setStreamOptimizationEnabled(enabled: boolean): void {
+    this.streamOptimizationEnabled = enabled
+  }
+
   private trackWatcher<T>(source: AsyncIterable<T>): AsyncIterable<T> {
     const self = this
     return {
@@ -319,6 +330,7 @@ export class DshAapHandler implements AapHandler {
     private readonly log: Log,
     private readonly options: DshAapHandlerOptions = {},
   ) {
+    this.streamOptimizationEnabled = options.streamOptimizationEnabled ?? true
     this.interactionObserver = {
       accepts: (agentId) => this.resolveInteractionTarget(agentId) !== undefined,
       onOpened: (event) => this.handleInteractionOpened(event),
@@ -1487,6 +1499,7 @@ export class DshAapHandler implements AapHandler {
     if (!track) {
       track = new DshSessionTrack(sessionId, this.host, this.engine, this.log, {
         refreshSessionMeta: id => this.refreshSessionMeta(id),
+        isStreamOptimizationEnabled: () => this.streamOptimizationEnabled,
         onTodosUpdated: (id, entries) => this.handleTodosUpdated(id, entries),
         onPlanUpdated: (id, plan) => this.handlePlanUpdated(id, plan),
         onSubagentsDiscovered: (id, entries) => this.handleSubagentsDiscovered(id, entries),
@@ -2037,6 +2050,7 @@ export class DshAapHandler implements AapHandler {
         this.engine,
         this.log,
         {
+          isStreamOptimizationEnabled: () => this.streamOptimizationEnabled,
           onStatusChanged: (childId, nextStatus) => {
             const current = this.subagentSlots.get(childId)
             if (!current) return
@@ -2249,10 +2263,10 @@ export class DshAapHandler implements AapHandler {
     const now = performance.now()
     if (!meta.flushTimer && now >= meta.cooldownUntil) {
       this.drainJobOutput(meta)
-      meta.cooldownUntil = performance.now() + adaptiveStreamFlushMs(
-        Buffer.byteLength(meta.text, 'utf8'),
-        JOB_OUTPUT_FLUSH_MS,
-      )
+      meta.cooldownUntil = performance.now() + adaptiveStreamFlushMs(meta.text.length, {
+        optimized: this.streamOptimizationEnabled,
+        unoptimizedIntervalMs: UNOPTIMIZED_JOB_OUTPUT_FLUSH_MS,
+      })
       return
     }
     if (meta.flushTimer) return
@@ -2269,10 +2283,10 @@ export class DshAapHandler implements AapHandler {
         return
       }
       this.drainJobOutput(meta)
-      meta.cooldownUntil = performance.now() + adaptiveStreamFlushMs(
-        Buffer.byteLength(meta.text, 'utf8'),
-        JOB_OUTPUT_FLUSH_MS,
-      )
+      meta.cooldownUntil = performance.now() + adaptiveStreamFlushMs(meta.text.length, {
+        optimized: this.streamOptimizationEnabled,
+        unoptimizedIntervalMs: UNOPTIMIZED_JOB_OUTPUT_FLUSH_MS,
+      })
     }, delayMs)
     meta.flushTimer.unref?.()
   }

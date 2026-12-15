@@ -145,12 +145,17 @@ const PANEL_ZH = {
   'checkLabel.Runtime': '运行环境',
   'checkLabel.Startup settings': '启动设置',
   'checkLabel.Router settings': '监听端口设置',
+  'checkLabel.Stream settings': '流式输出设置',
   'checkLabel.Connector settings': 'Connector 设置',
 
   'display.sidebarLabel': '在左侧边栏显示',
   'display.sidebarDesc': '左侧边栏加一个 Agent Bridge 入口，点开直接进入这个页面。',
   'display.conversationLabel': '在会话区显示',
   'display.conversationDesc': '会话的视图标签里加一个 Agent Bridge，不离开会话就能查看与管理连接。',
+
+  'performance.title': '性能',
+  'performance.streamOptimizeLabel': '流式输出优化',
+  'performance.streamOptimizeDesc': '长文本输出时自动降低刷新频率，减少卡顿与流量消耗。',
 
   'logs.tab.all': '全部',
   'logs.tab.plugin': '插件',
@@ -547,12 +552,17 @@ const PANEL_EN: Record<PanelLocaleKey, string> = {
   'checkLabel.Runtime': 'Runtime',
   'checkLabel.Startup settings': 'Startup settings',
   'checkLabel.Router settings': 'Router settings',
+  'checkLabel.Stream settings': 'Stream settings',
   'checkLabel.Connector settings': 'Connector settings',
 
   'display.sidebarLabel': 'Show in the left sidebar',
   'display.sidebarDesc': 'Adds an Agent Bridge entry to the left sidebar that opens this page.',
   'display.conversationLabel': 'Show in conversations',
   'display.conversationDesc': 'Adds an Agent Bridge tab beside each conversation to manage connections without leaving it.',
+
+  'performance.title': 'Performance',
+  'performance.streamOptimizeLabel': 'Optimize streaming output',
+  'performance.streamOptimizeDesc': 'Slows refresh frequency during long responses to keep scrolling smooth and cut traffic.',
 
   'logs.tab.all': 'All',
   'logs.tab.plugin': 'Plugin',
@@ -846,5 +856,6 @@ export const CHECK_LABEL_KEYS: Readonly<Record<string, PanelLocaleKey>> = {
   Runtime: 'checkLabel.Runtime',
   'Startup settings': 'checkLabel.Startup settings',
   'Router settings': 'checkLabel.Router settings',
+  'Stream settings': 'checkLabel.Stream settings',
   'Connector settings': 'checkLabel.Connector settings',
 }

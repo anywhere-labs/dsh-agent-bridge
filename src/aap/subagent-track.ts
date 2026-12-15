@@ -15,7 +15,7 @@ import type { DshHost } from '../host/dsh-host.js'
 import type { Log } from '../host/log.js'
 import { record } from '../host/types.js'
 import { completeLeadingTurnWindow, oldestSeqOf } from './history-window.js'
-import { adaptiveStreamFlushMs, DEFAULT_STREAM_FLUSH_MS, estimateTimelineBatchBytes } from './stream-throttle.js'
+import { adaptiveStreamFlushMs, estimateTimelineBatchChars, UNOPTIMIZED_STREAM_FLUSH_MS } from './stream-throttle.js'
 import {
   DshTimelineProjector, parseSubagentCatalogProjection, turnIdOf, type SubagentCatalogItem,
 } from './timeline.js'
@@ -27,6 +27,7 @@ export type LocalSubagentMode = 'one-shot' | 'continuable' | 'unknown'
 export interface SubagentTrackCallbacks {
   onStatusChanged(childSessionId: string, status: SlotSummary['status']): void
   onSubagentsDiscovered?(directParentSessionId: string, entries: readonly SubagentCatalogItem[]): void
+  isStreamOptimizationEnabled?(): boolean
 }
 
 export class DshSubagentTrack {
@@ -365,7 +366,10 @@ export class DshSubagentTrack {
     const batch = [...this.pendingStreamItems.values()]
     this.pendingStreamItems.clear()
     this.streamCooldownUntil = openCooldown
-      ? performance.now() + adaptiveStreamFlushMs(estimateTimelineBatchBytes(batch), DEFAULT_STREAM_FLUSH_MS)
+      ? performance.now() + adaptiveStreamFlushMs(estimateTimelineBatchChars(batch), {
+        optimized: this.callbacks.isStreamOptimizationEnabled?.() ?? true,
+        unoptimizedIntervalMs: UNOPTIMIZED_STREAM_FLUSH_MS,
+      })
       : 0
     for (const { turnId, item } of batch) {
       if (this.engine.hasSession(this.rootSessionId)) {

@@ -15,7 +15,8 @@ import { bundledCli, exists, listProfiles, checkProfile } from './cli-launch.js'
 import { processAlive, readRecords } from './endpoint.js'
 import {
   CONNECTOR_LOGS_PATH, CONNECTIONS_PATH, DEFAULT_ORCHES_SETTINGS, DEFAULT_PLACEMENT_SETTINGS, DEFAULT_ROUTER_SETTINGS,
-  DEFAULT_STARTUP, MANAGEMENT_PATH, OPEN_LOGS_DIR_PATH, PLACEMENT_PATH, RUNTIME_LOGS_PATH, STARTUP_DIAGNOSTICS_PATH,
+  DEFAULT_STARTUP, DEFAULT_STREAM_SETTINGS, MANAGEMENT_PATH, OPEN_LOGS_DIR_PATH, PLACEMENT_PATH, RUNTIME_LOGS_PATH,
+  STARTUP_DIAGNOSTICS_PATH,
   type ApplicationDetectionSummary, type ConnectorLogQuery, type LogDirectoryTarget, type ManagementState,
   type OpenLogsDirResult, type OrchesManagementState, type OrchesSessionBindingSummary, type RuntimeLogPage,
   type StartupFailureDiagnostic,
@@ -30,6 +31,7 @@ import type { ConnectorProxyController } from './proxy/index.js'
 import { ConnectorProxyStore } from './proxy/store.js'
 import { readRouterSettings, writeRouterSettings } from './router-settings.js'
 import { parseStartup, readStartup, writeStartup } from './startup-settings.js'
+import { readStreamSettings, writeStreamSettings } from './stream-settings.js'
 
 function trimNonEmpty(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
@@ -173,6 +175,12 @@ export async function managementState(
     routerSettings = { ...DEFAULT_ROUTER_SETTINGS }
     checks.push({ label: 'Router settings', ok: false, detail: error instanceof Error ? error.message : String(error) })
   }
+  let streamSettings
+  try { streamSettings = await readStreamSettings(home) }
+  catch (error) {
+    streamSettings = { ...DEFAULT_STREAM_SETTINGS }
+    checks.push({ label: 'Stream settings', ok: false, detail: error instanceof Error ? error.message : String(error) })
+  }
   try { await readConnectorSettings(home) }
   catch (error) {
     checks.push({ label: 'Connector settings', ok: false, detail: error instanceof Error ? error.message : String(error) })
@@ -197,7 +205,7 @@ export async function managementState(
     ...(applicationDetection ? { applicationDetection } : {}),
     live, ready: live.ready, connections: live.connections, sessions: live.sessions, bridgeVersion: info.bridgeVersion,
     ...(info.runtimeVersion ? { runtimeVersion: info.runtimeVersion } : {}), profile: bridge.profileName, host: desktop?.name ?? 'DSH CLI', platform: process.platform, launcher,
-    settings, routerSettings, ...(bridge.routerPortOverridden ? { routerPortOverridden: true } : {}), desktopAvailable: Boolean(desktop),
+    settings, routerSettings, ...(bridge.routerPortOverridden ? { routerPortOverridden: true } : {}), streamSettings, desktopAvailable: Boolean(desktop),
     cliAvailable: Boolean(process.versions.electron && cli && await exists(cli)), profiles: await listProfiles(resolveDshHome()), checks,
     ...(lastStart ? { lastStart } : {}),
     ...(connectorState ? { connector: connectorState } : {}),
@@ -413,6 +421,7 @@ export function installManagement(
               action?: unknown
               settings?: unknown
               routerSettings?: unknown
+              streamSettings?: unknown
               applicationId?: unknown
               enabled?: unknown
               serverUrl?: unknown
@@ -456,6 +465,10 @@ export function installManagement(
               } else if (body.action === 'saveRouter') {
                 refreshConnector = false
                 await writeRouterSettings(home, body.routerSettings)
+              } else if (body.action === 'saveStream') {
+                refreshConnector = false
+                const saved = await writeStreamSettings(home, body.streamSettings)
+                bridge.aap.setStreamOptimizationEnabled(saved.optimizeLargeOutput)
               } else if (body.action === 'connectorToggle') {
                 if (typeof body.enabled !== 'boolean') throw new Error('Invalid connector enabled flag')
                 await requireConnector().setEnabled(body.enabled)

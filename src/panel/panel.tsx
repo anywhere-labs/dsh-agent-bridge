@@ -34,10 +34,10 @@ import type { BridgePlacement, PlacementSettings } from './placement.js'
 import { applyCliWebDraft, parsePortInput, validateCliWebCommand, validateCliWebHost } from '../cli-web-options.js'
 import {
   CONNECTIONS_PATH, type ApplicationDetectionSummary, type CliWebStartupOptions, type ConnectionState,
-  type ManagementState, type StartupSettings,
+  type ManagementState, type StartupSettings, type StreamSettings,
 } from '../management-contract.js'
 
-type Action = 'check' | 'save' | 'saveCliWeb' | 'saveRouter' | 'repair' | 'preference' | 'application' | 'detectApplications' | 'removeApplication'
+type Action = 'check' | 'save' | 'saveCliWeb' | 'saveRouter' | 'saveStream' | 'repair' | 'preference' | 'application' | 'detectApplications' | 'removeApplication'
 type BridgeTab = 'connections' | 'autostart' | 'settings' | 'orches' | 'logs'
 export type PanelFrame = 'section' | 'page' | 'view'
 
@@ -84,6 +84,8 @@ function actionLocks(action: Action): readonly string[] {
       return ['autostart-apps', 'autostart-settings']
     case 'saveRouter':
       return ['router']
+    case 'saveStream':
+      return ['stream']
     case 'check':
     case 'repair':
       return ['diagnostics']
@@ -107,6 +109,12 @@ function mergeManagementActionState(
         ...(value.aap !== undefined ? { aap: value.aap } : {}),
       }
     }
+    case 'saveStream':
+      return {
+        ...previous,
+        ...(value.streamSettings !== undefined ? { streamSettings: value.streamSettings } : {}),
+        checks: value.checks,
+      }
     case 'preference':
     case 'application':
     case 'save':
@@ -174,12 +182,14 @@ function PanelContent({ frame, placement }: {
   const [saveError, setSaveError] = useState('')
   const [cliWebSaveError, setCliWebSaveError] = useState('')
   const [routerSaveError, setRouterSaveError] = useState('')
+  const [streamSaveError, setStreamSaveError] = useState('')
   const [preferenceError, setPreferenceError] = useState('')
   const [applicationError, setApplicationError] = useState('')
   const [detection, setDetection] = useState<ApplicationDetectionSummary>()
   const [removingId, setRemovingId] = useState<string>()
   const [expandedAppId, setExpandedAppId] = useState<string>()
   const [pendingEnabled, setPendingEnabled] = useState<boolean>()
+  const [pendingStreamOptimize, setPendingStreamOptimize] = useState<boolean>()
   const [pendingDefaultApp, setPendingDefaultApp] = useState<string>()
   const [selectedTab, setSelectedTab] = useState<BridgeTab>('connections')
   const [logView, setLogView] = useState<LogViewMode>('all')
@@ -296,7 +306,7 @@ function PanelContent({ frame, placement }: {
     }
   }
 
-  async function act(action: Action, settings?: StartupSettings, applicationId?: string) {
+  async function act(action: Action, settings?: StartupSettings, applicationId?: string, streamSettings?: StreamSettings) {
     const locks = actionLocks(action)
     if (locks.some(lock => runningLocks.current.has(lock))) return
     running.current.add(action)
@@ -306,9 +316,11 @@ function PanelContent({ frame, placement }: {
       : action === 'application' || action === 'detectApplications' || action === 'removeApplication' ? setApplicationError
         : action === 'saveCliWeb' ? setCliWebSaveError
           : action === 'save' ? setSaveError
-            : action === 'saveRouter' ? setRouterSaveError : setError
+            : action === 'saveRouter' ? setRouterSaveError
+              : action === 'saveStream' ? setStreamSaveError : setError
     setActionError('')
     if (action === 'preference') setPendingEnabled(settings?.enabled)
+    if (action === 'saveStream') setPendingStreamOptimize(streamSettings?.optimizeLargeOutput)
     if (action === 'application') setPendingDefaultApp(settings?.defaultApp)
     if (action === 'removeApplication') setRemovingId(applicationId)
     const autosave = action === 'preference' || action === 'application'
@@ -317,7 +329,8 @@ function PanelContent({ frame, placement }: {
         : action === 'detectApplications' ? { action: 'detectApplications' }
           : action === 'removeApplication' ? { action: 'removeApplication', applicationId }
             : action === 'saveRouter' ? { action: 'saveRouter', routerSettings: { port: parsePortInput(routerPortText).port ?? 0 } }
-              : action === 'save' || action === 'saveCliWeb' || autosave ? { action: 'save', settings: settings ?? draft } : { action })
+              : action === 'saveStream' ? { action: 'saveStream', streamSettings }
+                : action === 'save' || action === 'saveCliWeb' || autosave ? { action: 'save', settings: settings ?? draft } : { action })
       if (!mounted.current) return
       managementLoaded.current = true
       const prevSavedTimeout = latestStateRef.current?.settings.timeoutSeconds
@@ -349,6 +362,7 @@ function PanelContent({ frame, placement }: {
       for (const lock of locks) runningLocks.current.delete(lock)
       if (mounted.current) {
         if (action === 'preference') setPendingEnabled(undefined)
+        if (action === 'saveStream') setPendingStreamOptimize(undefined)
         if (action === 'application') setPendingDefaultApp(undefined)
         if (action === 'removeApplication') setRemovingId(undefined)
         setBusy(new Set(running.current))
@@ -408,6 +422,7 @@ function PanelContent({ frame, placement }: {
   const removingApplication = busy.has('removeApplication')
   const saving = busy.has('save')
   const savingRouter = busy.has('saveRouter')
+  const savingStream = busy.has('saveStream')
   const checkingDiagnostics = busy.has('check')
   const repairingLauncher = busy.has('repair')
   const selected = state.profiles.find(profile => profile.name === draft.profile)
@@ -421,6 +436,7 @@ function PanelContent({ frame, placement }: {
   const settingsDamaged = failedChecks.some(check => check.label === 'Startup settings')
   const healthy = connections.ready && failedChecks.length === 0
   const autoStartEnabled = pendingEnabled ?? state.settings.enabled
+  const streamOptimizeEnabled = pendingStreamOptimize ?? state.streamSettings?.optimizeLargeOutput ?? true
   const passedChecks = state.checks.filter(check => check.ok).length
   const aapPort = extractUrlPort(state.aap?.routerUrl)
   const showDiagnostics = diagnosticsOpen ?? (!healthy || Boolean(error))
@@ -786,6 +802,19 @@ function PanelContent({ frame, placement }: {
           {Boolean(error) && <p className="aaBridgeError" role="alert">{managementErrorText(error, t)}</p>}
 
           {placement !== undefined && <PlacementSection placement={placement} />}
+
+          <SettingsGroup
+            title={t('performance.title')}
+            footer={streamSaveError ? <p className={detail.reason} role="alert">{streamSaveError}</p> : undefined}
+          >
+            <ToggleRow
+              label={t('performance.streamOptimizeLabel')}
+              description={t('performance.streamOptimizeDesc')}
+              checked={streamOptimizeEnabled}
+              disabled={savingStream}
+              onChange={next => { void act('saveStream', undefined, undefined, { optimizeLargeOutput: next }) }}
+            />
+          </SettingsGroup>
 
           <SettingsGroup
             title={t('diagnostics.title')}

@@ -1,77 +1,98 @@
 /**
  * Adaptive streaming flush throttling for whole-item AAP timeline upserts and log
- * slot snapshots. Keeps short responses snappy (leading edge 0ms TTFT + 40ms / 25Hz
- * cadence) while progressively backing off as accumulated payload size grows,
- * down to a 0.5Hz (2000ms) floor for large streaming outputs.
+ * slot snapshots.
+ *
+ * When streaming optimization is enabled (default):
+ * - Leading edge still delivers the first burst immediately (0ms TTFT).
+ * - Cooldown scales smoothly from 5Hz (200ms) for short outputs down to a 0.5Hz
+ *   (2000ms) floor once the streamed content reaches 3,000 characters.
+ * - Terminal events (`end`, committed events, job settlement) still flush immediately.
+ *
+ * When streaming optimization is disabled:
+ * - Falls back to fixed fast cadence (40ms / 25Hz for timeline items, 100ms / 10Hz
+ *   for background job logs) with no long-text backoff.
  */
 
 import type { TimelineItem } from '@anywhere-labs/aap'
 
-/** Minimum flush interval (25 Hz) for short streaming assistant/thinking items. */
-export const DEFAULT_STREAM_FLUSH_MS = 40
-/** Minimum flush interval (10 Hz) for short background job log snapshots. */
-export const JOB_OUTPUT_FLUSH_MS = 100
-/** Maximum flush interval (0.5 Hz floor) when streaming content grows large. */
-export const MAX_STREAM_FLUSH_MS = 2_000
-/** Target steady-state wire budget (~32 KiB/s); hits the 0.5 Hz floor at 64 KiB. */
-export const STREAM_TARGET_BYTES_PER_SEC = 32 * 1024
+/** Fastest flush interval (5 Hz) when streaming optimization is enabled. */
+export const OPTIMIZED_STREAM_MIN_FLUSH_MS = 200
+/** Slowest flush interval (0.5 Hz floor) when streaming optimization is enabled. */
+export const OPTIMIZED_STREAM_MAX_FLUSH_MS = 2_000
+/** Character threshold at which optimized streaming reaches the 0.5 Hz floor. */
+export const OPTIMIZED_STREAM_MAX_CHARS = 3_000
+
+/** Baseline flush interval (25 Hz) when streaming optimization is disabled. */
+export const UNOPTIMIZED_STREAM_FLUSH_MS = 40
+/** Baseline job log flush interval (10 Hz) when streaming optimization is disabled. */
+export const UNOPTIMIZED_JOB_OUTPUT_FLUSH_MS = 100
+
+export interface AdaptiveStreamFlushOptions {
+  /** Whether long-text streaming optimization is enabled (default `true`). */
+  optimized?: boolean
+  /** Fixed flush interval (ms) used when `optimized` is `false`. */
+  unoptimizedIntervalMs?: number
+}
 
 /**
  * Computes the next cooldown interval (ms) for a whole-snapshot streaming update
- * given the UTF-8 byte size of the emitted payload.
- *
- * Clamped to `[minIntervalMs, maxIntervalMs]` so small outputs stay responsive
- * while large outputs smoothly back off to at most 0.5 Hz (`2000ms`).
+ * given the character length of the emitted payload.
  */
 export function adaptiveStreamFlushMs(
-  payloadBytes: number,
-  minIntervalMs = DEFAULT_STREAM_FLUSH_MS,
-  maxIntervalMs = MAX_STREAM_FLUSH_MS,
+  payloadChars: number,
+  options?: AdaptiveStreamFlushOptions,
 ): number {
-  const floor = Math.max(1, Math.round(minIntervalMs))
-  const ceiling = Math.max(floor, Math.round(maxIntervalMs))
-  if (!Number.isFinite(payloadBytes) || payloadBytes <= 0) return floor
-  const scaled = Math.round((payloadBytes * 1_000) / STREAM_TARGET_BYTES_PER_SEC)
-  return Math.min(ceiling, Math.max(floor, scaled))
+  const optimized = options?.optimized ?? true
+  if (!optimized) {
+    return Math.max(1, Math.round(options?.unoptimizedIntervalMs ?? UNOPTIMIZED_STREAM_FLUSH_MS))
+  }
+  if (!Number.isFinite(payloadChars) || payloadChars <= 0) {
+    return OPTIMIZED_STREAM_MIN_FLUSH_MS
+  }
+  if (payloadChars >= OPTIMIZED_STREAM_MAX_CHARS) {
+    return OPTIMIZED_STREAM_MAX_FLUSH_MS
+  }
+  const scaled = Math.round((payloadChars * OPTIMIZED_STREAM_MAX_FLUSH_MS) / OPTIMIZED_STREAM_MAX_CHARS)
+  return Math.min(OPTIMIZED_STREAM_MAX_FLUSH_MS, Math.max(OPTIMIZED_STREAM_MIN_FLUSH_MS, scaled))
 }
 
-/** Estimates UTF-8 byte length of the primary streaming text fields in one AAP TimelineItem. */
-export function estimateTimelineItemBytes(item: TimelineItem): number {
+/** Estimates character count of the primary streaming text fields in one AAP TimelineItem. */
+export function estimateTimelineItemChars(item: TimelineItem): number {
   switch (item.type) {
     case 'thinking':
-      return Buffer.byteLength(item.text, 'utf8')
+      return item.text.length
     case 'message':
     case 'user': {
       let total = 0
       for (const part of item.parts) {
         if (part.type === 'text' || part.type === 'snippet') {
-          total += Buffer.byteLength(part.text, 'utf8')
+          total += part.text.length
         }
       }
       return total
     }
     case 'tool': {
-      let total = Buffer.byteLength(item.title, 'utf8')
+      let total = item.title.length
       if (typeof item.output === 'string') {
-        total += Buffer.byteLength(item.output, 'utf8')
+        total += item.output.length
       } else if (item.output !== undefined) {
         try {
-          total += Buffer.byteLength(JSON.stringify(item.output), 'utf8')
+          total += JSON.stringify(item.output).length
         } catch {
           // Ignore non-serializable tool output payloads.
         }
       }
       if (item.diffs) {
         for (const diff of item.diffs) {
-          if (diff.old_text) total += Buffer.byteLength(diff.old_text, 'utf8')
-          total += Buffer.byteLength(diff.new_text, 'utf8')
+          if (diff.old_text) total += diff.old_text.length
+          total += diff.new_text.length
         }
       }
       return total
     }
     case 'notice': {
-      let total = Buffer.byteLength(item.title, 'utf8')
-      if (item.detail) total += Buffer.byteLength(item.detail, 'utf8')
+      let total = item.title.length
+      if (item.detail) total += item.detail.length
       return total
     }
     default:
@@ -79,11 +100,11 @@ export function estimateTimelineItemBytes(item: TimelineItem): number {
   }
 }
 
-/** Sums estimated UTF-8 payload bytes across a batch of streaming TimelineItem updates. */
-export function estimateTimelineBatchBytes(batch: readonly { item: TimelineItem }[]): number {
+/** Sums character lengths across a batch of streaming TimelineItem updates. */
+export function estimateTimelineBatchChars(batch: readonly { item: TimelineItem }[]): number {
   let total = 0
   for (const entry of batch) {
-    total += estimateTimelineItemBytes(entry.item)
+    total += estimateTimelineItemChars(entry.item)
   }
   return total
 }

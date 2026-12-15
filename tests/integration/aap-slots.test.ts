@@ -701,21 +701,18 @@ test('AAP Slots: Background jobs (ctx.jobs) project into live streaming log slot
   }
 })
 
-test('AAP large streaming output throttles down to 0.5Hz (2000ms) while flushing immediately on completion', { timeout: 20_000 }, async () => {
+test('AAP large streaming output throttles down to 0.5Hz (2000ms) at 3k chars when enabled and runs fast when disabled', { timeout: 20_000 }, async () => {
   const fixture = await startHost()
 
   const origStream = fixture.adapter.stream.bind(fixture.adapter)
   fixture.adapter.stream = async function* (options) {
     const msgs = options.messages as readonly { role?: string, content?: readonly { type: string, text?: string }[] }[]
-    const userText = msgs
-      .filter(m => m.role === 'user')
-      .flatMap(m => m.content ?? [])
-      .map(b => b.text ?? '')
-      .join('')
+    const lastUser = msgs.findLast(m => m.role === 'user' && (m.content ?? []).some(b => (b.text ?? '').includes('流式')))
+    const userText = (lastUser?.content ?? []).map(b => b.text ?? '').join('')
     if (userText.includes('超大流式')) {
       yield { type: 'block-start', index: 0, blockType: 'text' }
-      // First chunk exceeds 64 KiB -> leading edge emits immediately and opens a 2000ms (0.5Hz) cooldown.
-      const head = 'L'.repeat(70 * 1024)
+      // First chunk exceeds 3,000 chars -> leading edge emits immediately and opens a 2000ms (0.5Hz) cooldown.
+      const head = 'L'.repeat(3_200)
       let full = head
       yield { type: 'text-delta', index: 0, text: head }
       // Emit 22 rapid chunks spaced ~105ms apart (~2.3s total): only one mid-stream flush should fire around t≈2000ms.
@@ -734,6 +731,22 @@ test('AAP large streaming output throttles down to 0.5Hz (2000ms) while flushing
       yield { type: 'finish', reason: { kind: 'stop' } }
       return
     }
+    if (userText.includes('关闭优化流式')) {
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      const head = 'U'.repeat(3_200)
+      let full = head
+      yield { type: 'text-delta', index: 0, text: head }
+      // 10 chunks spaced 55ms apart (~550ms total): with optimization disabled (40ms cadence), most chunks flush live.
+      for (let i = 1; i <= 10; i++) {
+        await new Promise(resolve => setTimeout(resolve, 55))
+        const piece = `[fast-${i}]`
+        full += piece
+        yield { type: 'text-delta', index: 0, text: piece }
+      }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: full } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
+    }
     yield* origStream(options)
   }
 
@@ -742,6 +755,7 @@ test('AAP large streaming output throttles down to 0.5Hz (2000ms) while flushing
   const handler = new DshAapHandler(host, hub, silentLog)
 
   try {
+    assert.equal(handler.isStreamOptimizationEnabled(), true, 'streaming optimization must be enabled by default')
     const { session } = await handler.createSession({ cwd: fixture.workspace }, {})
     const sid = session.id
 
@@ -772,11 +786,11 @@ test('AAP large streaming output throttles down to 0.5Hz (2000ms) while flushing
     // Leading edge (t≈0), single 0.5Hz mid-stream tick (t≈2000ms), plus terminal flush / committed message.
     assert.ok(
       messageUpserts.length >= 3 && messageUpserts.length <= 5,
-      `expected 3..5 upserts for 2.4s large stream at 0.5Hz, got ${messageUpserts.length}`,
+      `expected 3..5 upserts for 2.4s 3.2k-char stream at 0.5Hz, got ${messageUpserts.length}`,
     )
     const first = messageUpserts[0]!
     const second = messageUpserts[1]!
-    assert.ok(first.text.length >= 70 * 1024, 'leading edge must deliver the initial 70 KiB chunk immediately')
+    assert.ok(first.text.length >= 3_200, 'leading edge must deliver the initial 3.2k-char chunk immediately')
     const firstGapMs = second.at - first.at
     assert.ok(
       firstGapMs >= 1_850,
@@ -788,6 +802,20 @@ test('AAP large streaming output throttles down to 0.5Hz (2000ms) while flushing
       `expected terminal flush to settle immediately without waiting a second 2000ms cooldown, took ${Math.round(totalMs)}ms`,
     )
     assert.ok(messageUpserts.at(-1)!.text.includes('[final-tail]'))
+
+    // Disable optimization live -> 3.2k-char stream should no longer throttle to 0.5Hz.
+    handler.setStreamOptimizationEnabled(false)
+    messageUpserts.length = 0
+    await handler.send({ session_id: sid, client_msg_id: 'cmsg-unopt-stream', parts: [{ type: 'text', text: '关闭优化流式' }] }, {})
+    await waitFor(async () => {
+      const snap = await handler.getSnapshot({ session_id: sid, max_turns: 5 }, {})
+      return snap.session.status === 'idle' && snap.turns.length >= 2
+    })
+    assert.ok(
+      messageUpserts.length >= 6,
+      `expected >= 6 live upserts over 550ms with optimization disabled, got ${messageUpserts.length}`,
+    )
+    assert.ok(messageUpserts.at(-1)!.text.includes('[fast-10]'))
 
     ac.abort()
     await Promise.allSettled([watchTask])

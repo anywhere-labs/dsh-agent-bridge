@@ -118,6 +118,10 @@ export interface RouterSettings {
   port: number
 }
 export const DEFAULT_ROUTER_SETTINGS: RouterSettings = { port: 0 }
+export interface StreamSettings {
+  optimizeLargeOutput: boolean
+}
+export const DEFAULT_STREAM_SETTINGS: StreamSettings = { optimizeLargeOutput: true }
 export interface ConnectorSettings {
   enabled: boolean
   serverUrl: string
@@ -308,6 +312,7 @@ export interface ManagementState {
   settings: StartupSettings
   routerSettings: RouterSettings
   routerPortOverridden?: boolean
+  streamSettings?: StreamSettings
   desktopAvailable: boolean
   cliAvailable: boolean
   profiles: ProfileCheck[]
