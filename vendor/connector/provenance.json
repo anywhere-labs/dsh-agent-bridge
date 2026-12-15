@@ -1,16 +1,17 @@
 {
   "package": "@anywhere-labs/aa-connector-v3",
-  "version": "3.0.0-beta.7",
-  "artifact": "anywhere-labs-aa-connector-v3-3.0.0-beta.7.tgz",
+  "version": "3.0.0-beta.8",
+  "artifact": "anywhere-labs-aa-connector-v3-3.0.0-beta.8.tgz",
   "sourceDir": "Agents-Anywhere/connector-v3",
-  "commit": "71ee4ae9dc550c68315bb29f812f5ccd9f950b80",
-  "sha256": "8c94910b72d57ee1866d3c4541792caeab1308be5da37ce8bc34cd704d357693",
+  "commit": "7952c06ab271c93a5d7b6e70979fcc9a6cfd3d48",
+  "sha256": "0d859697d565e55a3be8f412ef216b8aa0bdaf458489a8b3a1426cb0a4226fe3",
   "bundledPackages": [
     "@anywhere-labs/aap",
     "@anywhere-labs/aap-adapter-acp",
     "@anywhere-labs/aap-adapter-agy",
     "@anywhere-labs/aap-adapter-claude",
-    "@anywhere-labs/aap-adapter-codex"
+    "@anywhere-labs/aap-adapter-codex",
+    "@anywhere-labs/aap-adapter-pi"
   ],
   "note": "Vendored as a devDependency and bundled into lib/connector.js so GitHub/npm installs of dsh-agent-bridge stay standalone."
 }
