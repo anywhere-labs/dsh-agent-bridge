@@ -206,6 +206,12 @@ function fitTurnsToBudget(
   }
 }
 
+/** Declare `'independent'` across DSH 0.3 (`host`) and DSH 0.2 (`environment`). */
+const INDEPENDENT_TOOL_HOST = {
+  host: 'independent',
+  environment: 'independent',
+} as Pick<ToolDefinition, 'host'>
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -237,7 +243,7 @@ export function createConnectorTools(deps: ConnectorToolsDeps): ToolDefinition[]
 
   tools.push({
     name: 'list_connector_agents',
-    environment: 'independent',
+    ...INDEPENDENT_TOOL_HOST,
     description:
       'List local AI agents managed by Agents Anywhere Connector (e.g. pi, claude, codex, opencode) '
       + 'that can be delegated to via `connector_subagent` or inspected via `list_connector_sessions`, '
@@ -325,7 +331,7 @@ export function createConnectorTools(deps: ConnectorToolsDeps): ToolDefinition[]
 
   tools.push({
     name: 'list_connector_sessions',
-    environment: 'independent',
+    ...INDEPENDENT_TOOL_HOST,
     description:
       'List existing sessions hosted by local Agents Anywhere Connector agents with filtering, '
       + 'pagination, and read-only lock status (read-only).',
@@ -482,7 +488,7 @@ export function createConnectorTools(deps: ConnectorToolsDeps): ToolDefinition[]
 
   tools.push({
     name: 'read_connector_session',
-    environment: 'independent',
+    ...INDEPENDENT_TOOL_HOST,
     description:
       'Read a bounded transcript slice from an external Connector agent session with backward turn pagination, '
       + 'character budget control, read-only lock status, and pending interactions (read-only).',
@@ -674,7 +680,7 @@ export function createConnectorTools(deps: ConnectorToolsDeps): ToolDefinition[]
 
   tools.push({
     name: 'connector_subagent',
-    environment: 'independent',
+    ...INDEPENDENT_TOOL_HOST,
     description:
       'Delegate a self-contained task to another local agent managed by Agents Anywhere Connector '
       + '(such as `pi`, `claude`, `codex`, `opencode`) inside a native DSH subagent session. '

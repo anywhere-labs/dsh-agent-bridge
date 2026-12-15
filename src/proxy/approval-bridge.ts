@@ -64,24 +64,17 @@ function buildPermissionPlan(agentId: string, interaction: Interaction): Interac
   const detail = buttonDetail(interaction)
   const title = `[${agentId}] ${interaction.title || 'Permission request'}`
 
-  if (buttons.length >= 2 && buttons.length <= 3) {
-    const { approve: approveBtn, always: alwaysBtn, reject: rejectBtn } = partitionPermissionButtons(buttons, interaction.ext)
-
-    const mapped = [approveBtn, rejectBtn, ...(alwaysBtn ? [alwaysBtn] : [])].filter(
-      (b): b is ButtonAction => b !== undefined,
-    )
-    const uniqueActionIds = new Set(mapped.map(b => b.id))
-    const uniqueLabels = new Set(mapped.map(b => b.label))
+  if (buttons.length === 2) {
+    const { approve: approveBtn, reject: rejectBtn } = partitionPermissionButtons(buttons, interaction.ext)
 
     if (
       approveBtn
       && rejectBtn
-      && mapped.length === buttons.length
-      && uniqueActionIds.size === buttons.length
-      && uniqueLabels.size === buttons.length
+      && approveBtn.id !== rejectBtn.id
+      && approveBtn.label !== rejectBtn.label
     ) {
       const labelToAction = new Map<string, ButtonAction>()
-      const options: AskUserQuestionOption[] = mapped.map((action) => {
+      const options: AskUserQuestionOption[] = [approveBtn, rejectBtn].map((action) => {
         labelToAction.set(action.label, action)
         return {
           label: action.label,
@@ -100,7 +93,6 @@ function buildPermissionPlan(agentId: string, interaction: Interaction): Interac
             kind: 'approval',
             approve: approveBtn.label,
             reject: rejectBtn.label,
-            ...(alwaysBtn ? { always: alwaysBtn.label } : {}),
             subject: { name: `[${agentId}] ${interaction.title || 'External Agent'}` },
           },
         }],
@@ -116,7 +108,7 @@ function buildPermissionPlan(agentId: string, interaction: Interaction): Interac
     }
   }
 
-  // Generic single-select fallback for >3 button options or non-standard permission sets.
+  // Generic single-select fallback for 3+ buttons (e.g. one-sided always-allow) or non-standard permission sets.
   const labelToAction = new Map<string, ButtonAction>()
   const usedLabels = new Set<string>()
   const options: AskUserQuestionOption[] = buttons.map((action) => {

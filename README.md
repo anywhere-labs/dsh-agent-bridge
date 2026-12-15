@@ -31,7 +31,7 @@ These capabilities are exposed through ACP. How tool cards, forms, plans and men
 
 ## Installation
 
-DSH must be `>=0.2.2-rc.1` (`engines.dsh`: `>=0.2.2-rc.1`, no upper bound); automated checks cover 0.2.3-alpha.4.
+DSH must be `>=0.2.2-rc.1` (`engines.dsh`: `>=0.2.2-rc.1`, no upper bound); automated checks run against 0.3.0-rc.2.
 
 - **DeepSeek Harness Desktop (from npm)**: open **Plugins → Add plugin** in the left sidebar, enter `@agents-anywhere/dsh-agent-bridge`, install it, enable it and restart.
 - **DSH CLI (from npm)**: for example, for the `desktop` profile:

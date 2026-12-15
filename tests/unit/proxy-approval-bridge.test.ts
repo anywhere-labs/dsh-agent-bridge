@@ -7,7 +7,33 @@ import test from 'node:test'
 import { silentLog } from '../../src/host/log.js'
 import { ApprovalBridge, buildInteractionPlan, pickAutoApproveAction } from '../../src/proxy/approval-bridge.js'
 
-test('buildInteractionPlan creates strict DSH approval intent for 2-action and 3-action permission interactions', () => {
+test('buildInteractionPlan creates strict DSH approval intent for 2-action and single-select fallback for 3-action permissions', () => {
+  const perm2: Interaction = {
+    id: 'int-2',
+    role: 'permission',
+    blocking: true,
+    title: 'Write file',
+    summary: 'src/index.ts',
+    actions: [
+      { id: 'allow_once', kind: 'button', label: 'Allow once', tone: 'accent' },
+      { id: 'reject', kind: 'button', label: 'Reject', tone: 'danger' },
+    ],
+    created_at: new Date().toISOString(),
+  }
+
+  const plan2 = buildInteractionPlan('pi', perm2)
+  assert.ok(plan2)
+  assert.equal(plan2.questions.length, 1)
+  const q2 = plan2.questions[0]!
+  assert.equal(q2.intent?.kind, 'approval')
+  assert.equal(q2.intent.approve, 'Allow once')
+  assert.equal(q2.intent.reject, 'Reject')
+  assert.equal(q2.options?.length, 2)
+  assert.equal(q2.detail, 'src/index.ts')
+
+  assert.deepEqual(plan2.resolveSubmission({ answers: [{ id: 'int-2', selected: ['Allow once'] }] }), { actionId: 'allow_once' })
+  assert.deepEqual(plan2.resolveSubmission({ answers: [{ id: 'int-2', selected: ['Reject'] }] }), { actionId: 'reject' })
+
   const perm3: Interaction = {
     id: 'int-1',
     role: 'permission',
@@ -22,20 +48,17 @@ test('buildInteractionPlan creates strict DSH approval intent for 2-action and 3
     created_at: new Date().toISOString(),
   }
 
-  const plan = buildInteractionPlan('pi', perm3)
-  assert.ok(plan)
-  assert.equal(plan.questions.length, 1)
-  const q = plan.questions[0]!
-  assert.equal(q.intent?.kind, 'approval')
-  assert.equal(q.intent.approve, 'Allow once')
-  assert.equal(q.intent.reject, 'Reject')
-  assert.equal(q.intent.always, 'Always allow')
-  assert.equal(q.options?.length, 3)
-  assert.equal(q.detail, 'rm -rf dist')
+  const plan3 = buildInteractionPlan('pi', perm3)
+  assert.ok(plan3)
+  assert.equal(plan3.questions.length, 1)
+  const q3 = plan3.questions[0]!
+  assert.equal(q3.intent, undefined)
+  assert.equal(q3.options?.length, 3)
+  assert.equal(q3.detail, 'rm -rf dist')
 
-  assert.deepEqual(plan.resolveSubmission({ answers: [{ id: 'int-1', selected: ['Allow once'] }] }), { actionId: 'allow_once' })
-  assert.deepEqual(plan.resolveSubmission({ answers: [{ id: 'int-1', selected: ['Always allow'] }] }), { actionId: 'allow_always' })
-  assert.deepEqual(plan.resolveSubmission({ answers: [{ id: 'int-1', selected: ['Reject'] }] }), { actionId: 'reject' })
+  assert.deepEqual(plan3.resolveSubmission({ answers: [{ id: 'int-1', selected: ['Allow once'] }] }), { actionId: 'allow_once' })
+  assert.deepEqual(plan3.resolveSubmission({ answers: [{ id: 'int-1', selected: ['Always allow'] }] }), { actionId: 'allow_always' })
+  assert.deepEqual(plan3.resolveSubmission({ answers: [{ id: 'int-1', selected: ['Reject'] }] }), { actionId: 'reject' })
 })
 
 test('buildInteractionPlan handles form interactions cleanly', () => {

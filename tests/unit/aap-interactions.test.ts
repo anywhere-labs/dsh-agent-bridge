@@ -106,7 +106,7 @@ test('questionToInteraction maps forms, multi-select, custom answers, plan-revie
     value: { answers: [{ id: 'review', selected: ['Approve'] }] },
   })
 
-  // 3. Approval intent maps to permission buttons
+  // 3. Approval intent maps to permission buttons (including DSH 0.3 remember approve/reject)
   const approvalQ = questionToInteraction({
     eventId: 'ev-q-approve-1',
     questions: [{
@@ -121,6 +121,36 @@ test('questionToInteraction maps forms, multi-select, custom answers, plan-revie
   assert.deepEqual(approvalQ.resolve('option:1', undefined), {
     kind: 'result',
     value: { answers: [{ id: 'confirm', selected: ['Reject'] }] },
+  })
+
+  const rememberQ = questionToInteraction({
+    eventId: 'ev-q-approve-2',
+    questions: [{
+      id: 'confirm-remember',
+      question: 'Allow access?',
+      options: [
+        { label: 'Allow once' },
+        { label: 'Deny' },
+        { label: 'Always allow' },
+        { label: 'Always deny' },
+      ],
+      intent: {
+        kind: 'approval',
+        approve: 'Allow once',
+        reject: 'Deny',
+        remember: { approve: 'Always allow', reject: 'Always deny' },
+      },
+    }],
+  })
+  InteractionSchema.parse(rememberQ.interaction)
+  assert.equal(rememberQ.interaction.role, 'permission')
+  assert.deepEqual(
+    rememberQ.interaction.actions.slice(0, 4).map(action => (action.kind === 'button' ? action.tone : undefined)),
+    ['accent', 'danger', 'accent', 'danger'],
+  )
+  assert.deepEqual(rememberQ.resolve('option:3', undefined), {
+    kind: 'result',
+    value: { answers: [{ id: 'confirm-remember', selected: ['Always deny'] }] },
   })
 })
 

@@ -441,7 +441,14 @@ export async function startHost(options: HostOptions = {}): Promise<Host> {
     await bridge.await()
     await ready(acpHome, existing)
     let disposed: Promise<void> | undefined
-    const dispose = () => disposed ??= ctx.fiber.dispose().then(() => undefined)
+    const dispose = () => disposed ??= (async () => {
+      await Promise.allSettled(
+        ctx.agents.list()
+          .filter(agent => agent.session.header.origin !== 'subagent')
+          .map(agent => agent.ctx.fiber.dispose()),
+      )
+      await ctx.fiber.dispose()
+    })()
     return { ctx, root, acpHome, workspace, adapter, waits, dispose,
       unload: async () => { await bridge.dispose() },
       close: async () => { await dispose(); await rm(root, { recursive: true, force: true }) } }

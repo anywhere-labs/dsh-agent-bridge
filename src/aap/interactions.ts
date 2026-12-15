@@ -199,15 +199,22 @@ export function questionToInteraction(req: QuestionRequest, meta: InteractionMet
       const summaryParts = [isReview ? q.question : undefined, q.detail].filter((s): s is string => Boolean(s))
       const summary = summaryParts.length > 0 ? summaryParts.join('\n\n') : undefined
       const optionByAction = new Map<string, string>()
+      const remember = isReview ? undefined : record(q.intent.remember)
       const actions: InteractionAction[] = q.options.map((opt, index) => {
         const actionId = `option:${index}`
         optionByAction.set(actionId, opt.label)
         let tone: Tone | undefined
         if (isReview) {
           tone = opt.label === q.intent.approve ? 'accent' : 'default'
-        } else if (opt.label === q.intent.reject) {
+        } else if (opt.label === q.intent.reject || opt.label === remember?.reject) {
           tone = 'danger'
-        } else if (opt.label === q.intent.always || opt.label === q.intent.once || index === 0) {
+        } else if (
+          opt.label === q.intent.approve
+          || opt.label === remember?.approve
+          || opt.label === q.intent.always
+          || opt.label === q.intent.once
+          || index === 0
+        ) {
           tone = 'accent'
         }
         const label = isReview

@@ -21,6 +21,12 @@ import {
 
 export const CONNECTOR_TOOL_MIRROR_NAME = 'connector_tool_mirror'
 
+/** Declare `'independent'` across DSH 0.3 (`host`) and DSH 0.2 (`environment`). */
+const INDEPENDENT_TOOL_HOST = {
+  host: 'independent',
+  environment: 'independent',
+} as Pick<ToolDefinition, 'host'>
+
 const MAX_OUTPUT_CHARS = 32_000
 const MAX_LINE_CHARS = 500
 const MAX_READ_LINES = 200
@@ -569,7 +575,7 @@ export class ToolMirrorCoordinator {
 export function createConnectorToolMirrorDefinition(coordinator: ToolMirrorCoordinator): ToolDefinition {
   return {
     name: CONNECTOR_TOOL_MIRROR_NAME,
-    environment: 'independent',
+    ...INDEPENDENT_TOOL_HOST,
     description: 'Internal display mirror for tool calls executed inside an external Connector-hosted agent.',
     parameters: {
       type: 'object',

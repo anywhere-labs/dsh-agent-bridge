@@ -192,6 +192,36 @@ test('without forms, single-choice questions become permission choices', () => {
   assert.equal(approval?.title, '允许访问吗？')
   assert.deepEqual(approval?.options.map(option => option.kind), ['allow_once', 'allow_always', 'reject_once'])
 
+  const [rememberApproval] = questionChoices([{
+    id: 'grant-v3',
+    question: 'Allow?',
+    options: [{ label: 'Allow' }, { label: 'Deny' }, { label: 'Always allow' }, { label: 'Always deny' }],
+    intent: {
+      kind: 'approval',
+      approve: 'Allow',
+      reject: 'Deny',
+      remember: { approve: 'Always allow', reject: 'Always deny' },
+      display: { question: { en: 'Allow access?', 'zh-CN': '允许访问吗？' } },
+    },
+  }])!
+  assert.equal(rememberApproval?.title, '允许访问吗？')
+  assert.deepEqual(rememberApproval?.options.map(option => option.kind), ['allow_once', 'reject_once', 'allow_always', 'reject_always'])
+
+  const [approvalRemember] = questionChoices([{
+    id: 'grant-remember',
+    question: 'Allow?',
+    options: [{ label: 'Allow' }, { label: 'Always' }, { label: 'Deny' }, { label: 'Never' }],
+    intent: {
+      kind: 'approval',
+      approve: 'Allow',
+      reject: 'Deny',
+      remember: { approve: 'Always', reject: 'Never' },
+      display: { question: { en: 'Allow access?', 'zh-CN': '允许访问吗？' } },
+    },
+  }])!
+  assert.equal(approvalRemember?.title, '允许访问吗？')
+  assert.deepEqual(approvalRemember?.options.map(option => option.kind), ['allow_once', 'allow_always', 'reject_once', 'reject_always'])
+
   assert.equal(questionChoices([{ id: 'a', question: 'q', multiSelect: true, options: [{ label: 'x' }] }]), undefined, 'several choices need a form')
   assert.equal(questionChoices([{ id: 'a', question: 'q' }]), undefined, 'a typed answer needs a form')
   assert.equal(questionChoices([{ id: 'a', question: 'q', options: [{ label: 'x' }] }, { id: 'b', question: '其他要求' }]), undefined,

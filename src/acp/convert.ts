@@ -275,7 +275,7 @@ export interface QuestionForm {
   answer(content: Fields): QuestionAnswer | undefined
 }
 
-type ChoiceKind = 'allow_once' | 'allow_always' | 'reject_once'
+type ChoiceKind = 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always'
 
 /** One question offered as the options of a permission request. */
 export interface ChoiceQuestion {
@@ -301,6 +301,7 @@ export function questionChoices(raw: unknown): ChoiceQuestion[] | undefined {
     if (typeof value.id !== 'string' || !value.id || typeof value.question !== 'string' || value.multiSelect === true
       || !options.length || options.some(option => typeof option.label !== 'string' || !option.label)) return undefined
     const intent = record(value.intent)
+    const remember = record(intent.remember)
     const review = intent.kind === 'plan-review', approval = intent.kind === 'approval'
     const header = typeof value.header === 'string' && value.header ? value.header : undefined
     const title = review ? PLAN_REVIEW_TITLE
@@ -310,7 +311,14 @@ export function questionChoices(raw: unknown): ChoiceQuestion[] | undefined {
       id: value.id, title, ...(detail ? { detail } : {}),
       options: options.map((option, index) => {
         const label = option.label as string
-        const kind: ChoiceKind = approval ? (label === intent.always ? 'allow_always' : label === intent.reject ? 'reject_once' : 'allow_once')
+        const kind: ChoiceKind = approval
+          ? (label === intent.always || label === remember.approve
+            ? 'allow_always'
+            : label === remember.reject
+              ? 'reject_always'
+              : label === intent.reject
+                ? 'reject_once'
+                : 'allow_once')
           : review && label !== intent.approve ? 'reject_once' : 'allow_once'
         const description = typeof option.description === 'string' && option.description ? option.description : undefined
         const name = review ? (label === intent.approve ? '批准计划' : label === KEEP_PLANNING ? '继续规划' : label)
