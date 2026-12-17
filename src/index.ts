@@ -118,7 +118,7 @@ export function apply(ctx: Context, config: Config): void {
       bridgeStartupFailure = startupFailureDiagnostic(error, 'bridge', 'bridge.start_failed')
       bridgeLog.error('agent-bridge: bridge endpoint failed to start', error)
     })
-  const started = bridgeStarted.then(async () => {
+  void bridgeStarted.then(async () => {
     if (config.connectorAutoStart !== false) {
       await connector.start().catch(error => pluginLog.warn('agent-bridge: connector startup failed', error))
     }
@@ -135,7 +135,6 @@ export function apply(ctx: Context, config: Config): void {
     return async () => {
       // Read before anything is awaited: the enclosing scopes are what tells the two apart.
       const alone = unloadedAlone(ctx, active)
-      await started
       await Promise.allSettled([connector.close(), bridge.close()])
       // A DSH that stops keeps the launcher, to be started again by the next editor.
       if (alone) await bridge.withdrawLauncher().catch(error => pluginLog.warn('agent-bridge: could not withdraw the launcher', error))

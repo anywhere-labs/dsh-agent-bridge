@@ -4,6 +4,7 @@
  */
 import { execFile, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { dirname } from 'node:path'
 import { promisify } from 'node:util'
 import { appBundle, launchEnvironment } from '../autostart.js'
 import type { DesktopLaunchTarget, DesktopScheme } from './detect.js'
@@ -134,6 +135,7 @@ async function spawnDetached(executablePath: string, args: readonly string[], wi
       detached: true,
       stdio: 'ignore',
       windowsHide,
+      cwd: dirname(executablePath),
       env: launchEnvironment(process.env),
     })
     child.once('error', reject)

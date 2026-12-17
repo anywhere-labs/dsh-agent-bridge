@@ -91,8 +91,8 @@ export function desktopLaunch(executable: string, platform: NodeJS.Platform, ele
   return { name: platform === 'win32' ? base.replace(/\.exe$/iu, '') : base, command: executable, args: [BACKGROUND_ARGUMENT], waitForExit: false }
 }
 
-/** Variables that put Electron in Node mode or load code into Node: the app must start as itself. */
-const NODE_MODE_VARIABLES = /^(?:ELECTRON_RUN_AS_NODE|ELECTRON_NO_ATTACH_CONSOLE|NODE_OPTIONS)$/iu
+/** Variables that put Electron in Node mode, load code into Node, or bind host-private paths: launched apps must start cleanly as themselves. */
+const NODE_MODE_VARIABLES = /^(?:ELECTRON_RUN_AS_NODE|ELECTRON_NO_ATTACH_CONSOLE|NODE_OPTIONS|MESHCALL_ROUTER_BINARY|MESHCALL_ROUTER_VERSION|DSH_NEXT_.*|DSH_USER_AGENT_SUFFIX)$/iu
 
 /** The environment of a directly started app: this one without the Node-mode variables. */
 export function launchEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
