@@ -15,6 +15,7 @@ import {
 } from './controls.js'
 import { usePanelI18n } from './i18n-context.js'
 import { callManagement, managementErrorText } from './management-client.js'
+import { MobileLoginSection } from './mobile-login.js'
 import { detail } from './official-styles.js'
 import type {
   ConnectorManagementState, ConnectorPairingSummary, ManagementState,
@@ -814,6 +815,12 @@ export function ConnectorHeroCard({ ctrl }: { ctrl: ConnectorController }) {
               )}
             </span>
           </div>
+          {status?.loggedIn && (
+            <>
+              <div className="aaBridgeDivider" />
+              <MobileLoginSection disabled={connectionBusy} />
+            </>
+          )}
         </div>
         {failure && <p className="aaBridgeError" role="alert">{failure}</p>}
       </>
@@ -884,6 +891,15 @@ export function ConnectorHeroCard({ ctrl }: { ctrl: ConnectorController }) {
               )}
             </span>
           </div>
+          <div className="aaBridgeDivider" />
+          <MobileLoginSection
+            disabled={connectionBusy}
+            canUpgradeAuth
+            onUpgradeAuth={() => {
+              const target = status.serverUrl && !sameDefaultServer ? 'server' : 'cloud'
+              ctrl.startLogin(target, target === 'server' ? (status.serverUrl ?? undefined) : undefined)
+            }}
+          />
           <div className="aaBridgeDivider" />
           <div className="aaBridgeRow">
             <span>{t('connector.signOut')}</span>

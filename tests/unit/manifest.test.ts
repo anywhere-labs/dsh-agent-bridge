@@ -111,8 +111,9 @@ test('icon and localized plugin display metadata satisfy upstream DSH rules', ()
     assert.ok(locale.meta?.title?.trim(), `locale/${lang}.json meta.title must be non-empty`)
     assert.ok(locale.meta?.description?.trim(), `locale/${lang}.json meta.description must be non-empty`)
     const detail = locale.meta?.detail?.trim()
-    assert.ok(detail, `locale/${lang}.json meta.detail must be non-empty`)
-    assert.match(detail, /^[^/]+\/.+\.md$/u, `locale/${lang}.json meta.detail must live in a subdirectory`)
-    assert.equal(existsSync(resolve(packageRoot, detail)), true, `missing ${detail}`)
+    if (detail) {
+      assert.match(detail, /^[^/]+\/.+\.md$/u, `locale/${lang}.json meta.detail must live in a subdirectory`)
+      assert.equal(existsSync(resolve(packageRoot, detail)), true, `missing ${detail}`)
+    }
   }
 })

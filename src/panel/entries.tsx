@@ -13,11 +13,13 @@ import {
 import type {} from './i18n-context.js'
 import { Panel } from './panel.js'
 import type { BridgePlacement } from './placement.js'
+import { RemoteControlEntry } from './remote-entry.js'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
     'main': { kind: 'keyed'; scope: 'root' }
     'sidebar.panellist': { kind: 'list'; scope: 'root'; owner: { size: number; active: boolean } }
+    'sidebar.footer.action': { kind: 'list'; scope: 'root'; owner: { wide: boolean } }
     'conversation.view': { kind: 'list'; scope: 'session' }
   }
 }
@@ -59,6 +61,10 @@ function AgentBridgeSection({ t, placement }: PropsLocale<'agent-bridge'> & Brid
   return <Panel t={t} language={t('language')} frame="section" placement={placement} />
 }
 
+function AgentBridgeSidebarAction({ t, wide }: PropsLocale<'agent-bridge'> & BridgeEntryFace & { wide: boolean }) {
+  return <RemoteControlEntry wide={wide} language={t('language')} />
+}
+
 export function registerBridgeEntries(
   ctx: Context,
   { label, placement }: { label: () => string; placement: BridgePlacement },
@@ -71,6 +77,7 @@ export function registerBridgeEntries(
       Page: AgentBridgePage as ComponentType<never>,
       View: AgentBridgeView as ComponentType<never>,
       Section: AgentBridgeSection as ComponentType<never>,
+      SidebarAction: AgentBridgeSidebarAction as ComponentType<never>,
     },
   })
 }

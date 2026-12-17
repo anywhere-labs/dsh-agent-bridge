@@ -3,6 +3,7 @@
  * (`official-styles.ts`). All interactive controls reuse `@deepseek-ai/dsh-client-ui-primitives`.
  */
 import { styles as officialStyles } from './official-styles.js'
+import { WORDMARK_FONT_FACE } from './wordmark-font.js'
 
 const STYLE_ID = 'agent-bridge-styles'
 
@@ -1636,12 +1637,597 @@ button.aaBridgeLoginBackBtn {
   align-items: center;
   gap: 8px;
 }
+
+.aaBridgeSidebarTrigger {
+  display: flex;
+  width: calc(100% + 4px);
+  min-width: 0;
+  margin: 4px -2px;
+}
+
+.aaBridgeSidebarTriggerRail {
+  width: 36px;
+  margin: 8px 0 10px;
+  justify-content: center;
+}
+
+.aaBridgeSidebarTrigger .aaBridgeSidebarButton {
+  width: 100%;
+  height: 42px;
+  font: var(--dsw-font-s-14);
+  border-radius: 12px;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 0 10px 0 8px;
+}
+
+.aaBridgeSidebarTriggerRail .aaBridgeSidebarButton {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  justify-content: center;
+  padding: 0;
+}
+
+.aaBridgeSidebarIconWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.aaBridgeSidebarDot {
+  position: absolute;
+  top: -3px;
+  right: -4px;
+  transform: scale(0.75);
+  pointer-events: none;
+}
+
+.aaBridgeSidebarLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.aaBridgeSidebarLabel > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.aaBridgeSidebarBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9999px;
+  background: var(--dsw-alias-text-danger, #e5484d);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+/* v2-faithful Agents Anywhere modal layout */
+.aaBridgeV2Dialog.aaBridgeV2AccountDialog {
+  width: min(480px, 100%);
+  max-height: calc(100dvh - 48px);
+}
+
+.aaBridgeV2Dialog.aaBridgeV2LogsDialog {
+  width: min(820px, 100%);
+  max-height: calc(100dvh - 48px);
+}
+
+.aaBridgeV2Dialog .aaBridgeV2DialogContent {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  overscroll-behavior: contain;
+  min-height: 0;
+  padding: 16px 16px 12px;
+  overflow-y: auto;
+}
+
+.aaBridgeV2DialogHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 22px 24px 12px;
+}
+
+.aaBridgeV2DialogTitleGroup {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.aaBridgeV2WordmarkDialog h2 {
+  margin: 0;
+  min-width: 0;
+  letter-spacing: 0;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-primary);
+  font-family: "AA Caveat", "Snell Roundhand", cursive !important;
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.aaBridgeV2VersionBadge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 9999px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-secondary);
+  font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+.aaBridgeV2DialogClose {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  cursor: pointer;
+  color: var(--dsw-alias-label-secondary);
+}
+
+@media (hover: hover) {
+  .aaBridgeV2DialogClose:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.aaBridgeV2DialogClose:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+.aaBridgeV2DialogBody {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin-top: 8px;
+  padding: 0 24px;
+}
+
+.aaBridgeV2Body {
+  min-width: 0;
+}
+
+.aaBridgeV2Tabs {
+  display: flex;
+  gap: 8px;
+  padding-bottom: 16px;
+  margin-bottom: 24px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+}
+
+.aaBridgeV2Tabs > button {
+  flex: 1;
+  border-radius: 8px;
+}
+
+.aaBridgeV2Panel {
+  min-width: 0;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-s-14);
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.aaBridgeV2Profile {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 16px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 16px;
+}
+
+.aaBridgeV2Avatar {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  flex: 0 0 52px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.aaBridgeV2Avatar img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.aaBridgeV2Identity {
+  min-width: 0;
+}
+
+.aaBridgeV2Name {
+  margin: 0;
+  font: var(--dsw-font-l-20);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.aaBridgeV2Secondary,
+.aaBridgeV2Server {
+  margin: 4px 0 0;
+  font: var(--dsw-font-xs-13);
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
+
+.aaBridgeV2Server {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.aaBridgeV2ConnectorRow {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.aaBridgeV2Indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.aaBridgeV2Actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.aaBridgeV2Panel .aaBridgeV2FullButton,
+.aaBridgeV2Section .aaBridgeV2FullButton,
+.aaBridgeV2MobileWrap .aaBridgeV2FullButton {
+  width: 100%;
+  height: 40px;
+  gap: 8px;
+  border-radius: 8px;
+}
+
+.aaBridgeV2Section {
+  box-sizing: border-box;
+  width: 100%;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-s-14);
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.aaBridgeV2LoginDesc {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-s-14);
+}
+
+.aaBridgeV2Placeholder {
+  margin: 0;
+  padding: 12px 0;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-s-14);
+}
+
+.aaBridgeV2SecondaryBtn {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.aaBridgeV2Form {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  min-width: 0;
+  padding-top: 8px;
+}
+
+.aaBridgeV2Separator {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-s-14);
+}
+
+.aaBridgeV2Separator::before,
+.aaBridgeV2Separator::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--dsw-alias-border-l2);
+}
+
+.aaBridgeV2Fields {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.aaBridgeV2FieldLabel {
+  font: var(--dsw-font-s-14);
+  font-weight: 500;
+}
+
+.aaBridgeV2Section .aaBridgeV2Input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 44px;
+  padding: 0 12px;
+  gap: 8px;
+  border-radius: 12px;
+}
+
+.aaBridgeV2PendingBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.aaBridgeV2StatusLine {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-s-14);
+  overflow-wrap: anywhere;
+}
+
+.aaBridgeV2Code {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-layer-1);
+  font-family: var(--dsw-font-mono, ui-monospace, monospace);
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.aaBridgeV2Hint {
+  margin: 0;
+  text-align: center;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xs-13);
+}
+
+.aaBridgeV2Link {
+  color: var(--dsw-alias-label-primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.aaBridgeV2Error {
+  margin: 0;
+  color: var(--dsw-alias-state-error-primary);
+  font: var(--dsw-font-s-14);
+  overflow-wrap: anywhere;
+}
+
+.aaBridgeV2MobileWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.aaBridgeV2MobileContent {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 0;
+  border-top: 1px solid var(--dsw-alias-border-l2);
+}
+
+.aaBridgeV2PairingBox {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.aaBridgeV2PairingRow {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.aaBridgeV2PairingCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.aaBridgeV2HomeLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--dsw-alias-border-l2);
+}
+
+.aaBridgeV2HomeLinks > button {
+  flex: auto;
+  font: var(--dsw-font-s-14);
+}
+
+.aaBridgeV2HomeLinks > button:first-child {
+  flex-basis: 100%;
+}
+
+.aaBridgeRemoteModalLogs {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.aaBridgeRemoteModalLogBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.aaBridgeMobileQrWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.aaBridgeMobileQrBody {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 12px;
+  border-radius: var(--dsw-radius-lg, 14px);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.aaBridgeMobileQrFrame {
+  display: inline-flex;
+  padding: 10px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 0.5px solid rgba(0, 0, 0, 0.08);
+}
+
+.aaBridgeMobileQrStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-primary);
+  text-align: center;
+}
+
+.aaBridgeMobileQrHint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.aaBridgeMobileQrActions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.aaBridgePairingDialog[role="dialog"] {
+  width: min(460px, calc(100vw - 40px));
+}
+
+.aaBridgePairingDialogBody {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.aaBridgePairingItem {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: var(--dsw-radius-lg, 14px);
+  border: 0.5px solid var(--dsw-alias-settings-card-stroke);
+  background: var(--dsw-alias-settings-card-fill);
+}
+
+.aaBridgePairingItemHead {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.aaBridgePairingShield {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  flex: none;
+}
+
+.aaBridgePairingSas {
+  font-size: 13px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.aaBridgePairingSas code {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-layer-1);
+  font-family: var(--dsw-font-mono, ui-monospace, monospace);
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: var(--dsw-alias-label-primary);
+}
+
+/* Omit top-of-page preview/README document box on Remote Desktop & Connect detail view so live controls lead immediately. */
+[data-plugin-detail="@agents-anywhere/dsh-agent-bridge"] [data-detail-document] {
+  display: none;
+}
 `
 
 /** Install official compiled styles + thin Agent Bridge card/frame layout once; safe in headless tests. */
 export function installBridgePanelStyles(): () => void {
   if (typeof document === 'undefined') return () => {}
-  const content = `${officialStyles}\n${CSS}`
+  const content = `${WORDMARK_FONT_FACE}\n${officialStyles}\n${CSS}`
   const existing = document.getElementById(STYLE_ID)
   if (existing !== null) {
     existing.textContent = content

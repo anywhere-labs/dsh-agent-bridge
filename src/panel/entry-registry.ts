@@ -8,6 +8,7 @@ import type { BridgePlacement } from './placement.js'
 
 export const BRIDGE_PANEL_ID = 'agent-bridge'
 export const BRIDGE_VIEW_ID = 'agent-bridge'
+export const BRIDGE_SIDEBAR_ACTION_ID = 'agents-anywhere-remote'
 export const BRIDGE_PACKAGE_NAME = '@agents-anywhere/dsh-agent-bridge'
 
 export interface BridgeEntryFace {
@@ -19,6 +20,7 @@ export interface BridgeEntryComponents {
   Page: ComponentType<never>
   View: ComponentType<never>
   Section?: ComponentType<never>
+  SidebarAction?: ComponentType<never>
 }
 
 interface DynamicSlotRegistry {
@@ -42,6 +44,18 @@ export function registerBridgeEntrySlots(
     locale: 'agent-bridge',
     inject: () => face,
   }, components.Page))
+
+  if (components.SidebarAction !== undefined) {
+    const SidebarAction = components.SidebarAction
+    slots.inject('sidebar.footer.action', () => slots.register({
+      name: 'sidebar.footer.action',
+      id: BRIDGE_SIDEBAR_ACTION_ID,
+      order: 26,
+      locale: 'agent-bridge',
+      label,
+      inject: () => face,
+    }, SidebarAction))
+  }
 
   let configSection: (() => void) | undefined
   let view: (() => void) | undefined
