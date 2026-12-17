@@ -239,7 +239,7 @@ export class AcpConnection implements AcpClient {
   }
 
   private listable(item: SessionSummary, workspaceSessions: ReadonlySet<string>): boolean {
-    return item.origin !== 'subagent' && item.parentSessionId === undefined && !item.blank
+    return item.origin !== 'subagent' && item.origin !== 'side' && (item.parentSessionId === undefined || item.origin === 'rewind') && !item.blank
       && typeof item.cwd === 'string'
       && !this.host.workspaces.archivedSessionIds.includes(item.sessionId)
       && workspaceSessions.has(item.sessionId)
