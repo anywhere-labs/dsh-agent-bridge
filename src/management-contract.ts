@@ -6,6 +6,7 @@ export const RUNTIME_LOGS_PATH = `${MANAGEMENT_PATH}/logs`
 export const OPEN_LOGS_DIR_PATH = `${MANAGEMENT_PATH}/logs/open`
 export const CONNECTOR_LOGS_PATH = `${MANAGEMENT_PATH}/connector-logs`
 export const STARTUP_DIAGNOSTICS_PATH = `${MANAGEMENT_PATH}/startup-diagnostics`
+export const MOBILE_LOGIN_PATH = `${MANAGEMENT_PATH}/mobile-login`
 
 export type LogDirectoryTarget = 'bridge' | 'connector' | 'bootstrap'
 
@@ -95,6 +96,37 @@ export interface AapConnectionSummary {
   activeWatchers: number
   trackedSessions: number
 }
+export type MobileLoginQrStatus =
+  | 'pending_scan'
+  | 'pending_web_confirm'
+  | 'approved'
+  | 'consumed'
+  | 'rejected'
+  | 'expired'
+export interface ConnectorMobileLoginSnapshot {
+  loginToken: string
+  serverUrl: string
+  userId: string
+  userLabel: string
+  status: MobileLoginQrStatus
+  deviceName?: string | null
+  clientPlatform?: string | null
+  expiresAt: string
+}
+export interface ConnectorLiveSummary {
+  ownership: ConnectorOwnership
+  delegatedKind?: ConnectorDelegatedKind
+  desktopStatus?: ConnectorDesktopState['status']
+  connectorVersion?: string
+  loggedIn: boolean
+  online: boolean
+  connection?: ConnectorStatusSummary['connection']
+  mode?: ConnectorStatusSummary['mode']
+  needsEnrollmentChoice?: boolean
+  userName?: string
+  deviceName?: string | null
+  pairings: ConnectorPairingSummary[]
+}
 export interface ConnectionState {
   instanceId: string
   revision: number
@@ -103,6 +135,7 @@ export interface ConnectionState {
   sessions: number
   clients: ConnectionDetails[]
   aap?: AapConnectionSummary
+  connector?: ConnectorLiveSummary
 }
 export interface AapManagementInfo {
   protocolVersion: string
