@@ -5,12 +5,56 @@
  * `node_modules` via `module.registerHooks` and bootstraps the cached hot-update `.mjs` bundle.
  */
 import { installSqliteWarningFilter, runCli } from '@anywhere-labs/aa-connector-v3'
-import { realpathSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { registerHooks } from 'node:module'
-import { pathToFileURL } from 'node:url'
+import { sep } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+function installArchivedMeshcallRouterHook(): void {
+  const selfPath = fileURLToPath(import.meta.url)
+  const marker = `${sep}app.asar${sep}`
+  const idx = selfPath.indexOf(marker)
+  if (idx < 0) return
+  const archive = selfPath.slice(0, idx + marker.length - 1)
+  const source = `${pathToFileURL(archive).href}/`
+  const destination = `${pathToFileURL(`${archive}.unpacked`).href}/`
+  const pattern = /\/node_modules\/meshcall-router-(?:darwin|win32|linux)-[^/]+\//u
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const resolved = nextResolve(specifier, context)
+      if (!resolved.url.startsWith('file:') || !pattern.test(new URL(resolved.url).pathname)) return resolved
+      const canonical = pathToFileURL(realpathSync(fileURLToPath(resolved.url))).href
+      if (!canonical.startsWith(source)) return resolved
+      const targetPath = fileURLToPath(destination + canonical.slice(source.length))
+      if (!existsSync(targetPath)) return resolved
+      return {
+        ...resolved,
+        url: pathToFileURL(realpathSync(targetPath)).href,
+      }
+    },
+  })
+}
 
 async function main(): Promise<void> {
   delete process.env.ELECTRON_RUN_AS_NODE
+  installArchivedMeshcallRouterHook()
+  installSqliteWarningFilter()
+
+  // Backup watchdog in case the parent DSH process dies abruptly without closing stdin.
+  const parent = process.ppid
+  const watchdog = setInterval(() => {
+    try {
+      process.kill(parent, 0)
+    } catch {
+      clearInterval(watchdog)
+      try {
+        process.kill(process.pid, 'SIGTERM')
+      } catch {
+        process.exit(1)
+      }
+    }
+  }, 5_000)
+  watchdog.unref()
 
   const override = process.env.DSH_BRIDGE_CONNECTOR_OVERRIDE?.trim()
   if (override) {
@@ -37,24 +81,6 @@ async function main(): Promise<void> {
     await import(bundleUrl)
     return
   }
-
-  installSqliteWarningFilter()
-
-  // Backup watchdog in case the parent DSH process dies abruptly without closing stdin.
-  const parent = process.ppid
-  const watchdog = setInterval(() => {
-    try {
-      process.kill(parent, 0)
-    } catch {
-      clearInterval(watchdog)
-      try {
-        process.kill(process.pid, 'SIGTERM')
-      } catch {
-        process.exit(1)
-      }
-    }
-  }, 5_000)
-  watchdog.unref()
 
   const code = await runCli(process.argv.slice(2))
   process.exit(code)

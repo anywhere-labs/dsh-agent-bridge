@@ -1,7 +1,6 @@
 {
   "meta": {
-    "title": "Agent Bridge",
-    "description": "Built-in Agents Anywhere Connector for end-to-end encrypted remote control of DSH and other local agents, plus local ACP and AAP bridging for editors, scripts, and automation tools.",
-    "detail": "docs/DETAIL.md"
+    "title": "Remote Desktop & Connect",
+    "description": "End-to-end encrypted remote control of DSH and local agents from mobile and Web, plus local ACP and AAP bridging for external apps and scripts."
   }
 }

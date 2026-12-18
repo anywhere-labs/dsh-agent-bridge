@@ -397,7 +397,7 @@ export function OrchesTab({
     }
   }
 
-  const orchesEnabled = orches?.enabled ?? true
+  const orchesEnabled = orches?.enabled ?? false
   const bindings = orches?.bindings ?? []
   const ownership = connector?.ownership ?? 'none'
   const connectorActive = ownership === 'managed'

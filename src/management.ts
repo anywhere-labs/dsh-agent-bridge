@@ -8,18 +8,18 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { AcpBridge } from './bridge.js'
 import { readConnectorSettings } from './connector-settings.js'
-import type { ConnectorSupervisor } from './connector-supervisor.js'
+import { MobileLoginError, type ConnectorSupervisor } from './connector-supervisor.js'
 import { applications, defaultApplication, detectApplications, removeApplication } from './applications.js'
 import { desktopLaunch } from './autostart.js'
 import { bundledCli, exists, listProfiles, checkProfile } from './cli-launch.js'
 import { processAlive, readRecords } from './endpoint.js'
 import {
   CONNECTOR_LOGS_PATH, CONNECTIONS_PATH, DEFAULT_ORCHES_SETTINGS, DEFAULT_PLACEMENT_SETTINGS, DEFAULT_ROUTER_SETTINGS,
-  DEFAULT_STARTUP, DEFAULT_STREAM_SETTINGS, MANAGEMENT_PATH, OPEN_LOGS_DIR_PATH, PLACEMENT_PATH, RUNTIME_LOGS_PATH,
-  STARTUP_DIAGNOSTICS_PATH,
-  type ApplicationDetectionSummary, type ConnectorLogQuery, type LogDirectoryTarget, type ManagementState,
-  type OpenLogsDirResult, type OrchesManagementState, type OrchesSessionBindingSummary, type RuntimeLogPage,
-  type StartupFailureDiagnostic,
+  DEFAULT_STARTUP, DEFAULT_STREAM_SETTINGS, MANAGEMENT_PATH, MOBILE_LOGIN_PATH, OPEN_LOGS_DIR_PATH, PLACEMENT_PATH,
+  RUNTIME_LOGS_PATH, STARTUP_DIAGNOSTICS_PATH,
+  type ApplicationDetectionSummary, type ConnectionState, type ConnectorLogQuery, type LogDirectoryTarget,
+  type ManagementState, type OpenLogsDirResult, type OrchesManagementState, type OrchesSessionBindingSummary,
+  type RuntimeLogPage, type StartupFailureDiagnostic,
 } from './management-contract.js'
 import { readConnectorLogs } from './logs/connector-logs.js'
 import { parseRuntimeLogQueryParams, type RuntimeLogStore } from './logs/runtime-logs.js'
@@ -289,10 +289,14 @@ export function installManagement(
   ctx.inject(['connection'], inner => {
     const streams = new Set<() => void>()
     inner.effect(() => () => { for (const close of streams) close() }, 'ACP status streams')
+    const buildConnectionState = (): ConnectionState => ({
+      ...bridge.connectionState(),
+      ...(connector ? { connector: connector.liveSummary() } : {}),
+    })
     inner.connection.fetch.register({ path: CONNECTIONS_PATH, methods: ['GET'], requestBody: 'buffered',
       fetch: async request => {
         const headers = { 'cache-control': 'no-store' }
-        if (new URL(request.url).searchParams.get('watch') !== '1') return Response.json(bridge.connectionState(), { headers })
+        if (new URL(request.url).searchParams.get('watch') !== '1') return Response.json(buildConnectionState(), { headers })
         const encoder = new TextEncoder()
         let stop: (closeBody?: boolean) => void = () => {}
         let flush = () => {}
@@ -302,11 +306,12 @@ export function installManagement(
             let dirty = true
             const send = () => {
               if (closed || (controller.desiredSize ?? 0) <= 0) return
-              controller.enqueue(encoder.encode(dirty ? `${JSON.stringify(bridge.connectionState())}\n` : '\n'))
+              controller.enqueue(encoder.encode(dirty ? `${JSON.stringify(buildConnectionState())}\n` : '\n'))
               dirty = false
             }
             flush = () => { if (dirty) send() }
             const off = bridge.onConnectionsChanged(() => { dirty = true; send() })
+            const offConnector = connector?.onStateChanged(() => { dirty = true; send() })
             // Keep the transport alive without polling the connection registry or buffering stale snapshots.
             const heartbeat = setInterval(send, 20_000)
             heartbeat.unref()
@@ -314,7 +319,7 @@ export function installManagement(
             stop = (closeBody = true) => {
               if (closed) return
               closed = true
-              clearInterval(heartbeat); off()
+              clearInterval(heartbeat); off(); offConnector?.()
               request.signal.removeEventListener('abort', abort)
               streams.delete(stop)
               if (closeBody) controller.close()
@@ -327,6 +332,49 @@ export function installManagement(
           cancel() { stop(false) },
         })
         return new Response(body, { headers: { ...headers, 'content-type': 'application/x-ndjson' } })
+      },
+    })
+    inner.connection.fetch.register({ path: MOBILE_LOGIN_PATH, methods: ['POST'], requestBody: 'buffered',
+      fetch: async (request: Request) => {
+        const headers = { 'cache-control': 'no-store' }
+        try {
+          await started
+          if (!connector) {
+            return Response.json({ error: 'Connector supervisor is not available', code: 'connector_unavailable' }, { status: 400, headers })
+          }
+          const body = await request.json() as {
+            action?: unknown
+            loginToken?: unknown
+            approved?: unknown
+          }
+          if (body.action === 'create') {
+            return Response.json(await connector.createMobileLoginQr(), { headers })
+          }
+          if (body.action === 'status') {
+            if (typeof body.loginToken !== 'string' || !body.loginToken.trim()) {
+              return Response.json({ error: 'Invalid login token', code: 'invalid_token' }, { status: 400, headers })
+            }
+            return Response.json(await connector.getMobileLoginStatus(body.loginToken), { headers })
+          }
+          if (body.action === 'confirm') {
+            if (typeof body.loginToken !== 'string' || !body.loginToken.trim()) {
+              return Response.json({ error: 'Invalid login token', code: 'invalid_token' }, { status: 400, headers })
+            }
+            if (typeof body.approved !== 'boolean') {
+              return Response.json({ error: 'Invalid approval flag', code: 'invalid_approved' }, { status: 400, headers })
+            }
+            return Response.json(await connector.confirmMobileLogin(body.loginToken, body.approved), { headers })
+          }
+          return Response.json({ error: 'Unknown mobile login action', code: 'invalid_action' }, { status: 400, headers })
+        } catch (error) {
+          if (error instanceof MobileLoginError) {
+            return Response.json({ error: error.message, code: error.code }, { status: error.status, headers })
+          }
+          return Response.json({
+            error: error instanceof Error ? error.message : '手机连接操作失败。',
+            code: 'mobile_login_error',
+          }, { status: 500, headers })
+        }
       },
     })
     inner.connection.fetch.register({ path: PLACEMENT_PATH, methods: ['GET', 'POST'], requestBody: 'buffered',
@@ -487,7 +535,11 @@ export function installManagement(
                 await requireConnector().refresh({ forceProfile: true })
               } else if (body.action === 'connectorLoginStart') {
                 if (body.serverUrl !== undefined && typeof body.serverUrl !== 'string') throw new Error('Invalid server URL')
-                await requireConnector().loginStart(body.serverUrl)
+                const accessLevel = (body as { accessLevel?: unknown }).accessLevel
+                if (accessLevel !== undefined && accessLevel !== 'device' && accessLevel !== 'full') {
+                  throw new Error('Invalid access level')
+                }
+                await requireConnector().loginStart(body.serverUrl, accessLevel ?? 'full')
               } else if (body.action === 'connectorLoginPoll') {
                 await requireConnector().loginPoll()
               } else if (body.action === 'connectorLoginCancel') {

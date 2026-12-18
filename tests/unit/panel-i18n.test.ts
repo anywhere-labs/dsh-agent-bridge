@@ -67,7 +67,7 @@ test('createPanelTranslator, formatTemplate, and tCount resolve languages and pa
   assert.equal(tCount(tZh, 2, 'count.sessions.one', 'count.sessions.other'), '2 个会话')
 
   const fromLang = resolvePanelTranslator('zh-CN')
-  assert.equal(fromLang('title'), 'Agent Bridge')
+  assert.equal(fromLang('title'), '远程桌面与连接')
   const custom = resolvePanelTranslator(key => `custom:${key}`)
   assert.equal(custom('common.retry'), 'custom:common.retry')
 })

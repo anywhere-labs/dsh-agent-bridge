@@ -97,7 +97,7 @@ function listableSession(
 ): boolean {
   return summary.origin !== 'subagent'
     && summary.origin !== 'side'
-    && summary.parentSessionId === undefined
+    && (summary.parentSessionId === undefined || summary.origin === 'rewind')
     && !summary.blank
     && typeof summary.cwd === 'string'
     && !archived.includes(summary.sessionId)
@@ -1011,7 +1011,8 @@ export class DshAapHandler implements AapHandler {
     }
     const agent = await this.host.agent(params.session_id)
     const catalog = await this.host.catalog()
-    let currentModel: ModelSelection | undefined = await this.currentSessionModel(params.session_id, catalog)
+    const projValues = await this.readProjections(params.session_id)
+    let currentModel: ModelSelection | undefined = await this.currentSessionModel(params.session_id, catalog, projValues)
 
     if (OPTION.preset in params.values) {
       const raw = params.values[OPTION.preset]
@@ -1019,8 +1020,10 @@ export class DshAapHandler implements AapHandler {
       if (typeof raw !== 'string' || !presets) {
         throw new AapError('invalid_argument', 'Agent preset selection is unavailable or invalid')
       }
-      const hasTurns = this.engine.getTurns(params.session_id).length > 0
-      if (hasTurns) {
+      const presetLocked = typeof projValues.agentPresetSelectable === 'boolean'
+        ? !projValues.agentPresetSelectable
+        : this.engine.getTurns(params.session_id).length > 0
+      if (presetLocked) {
         throw new AapError('invalid_argument', 'Agent 模式只能在发送第一条消息前选择。')
       }
       try {
@@ -1484,7 +1487,7 @@ export class DshAapHandler implements AapHandler {
         item.sessionId === sessionId
         && item.origin !== 'subagent'
         && item.origin !== 'side'
-        && item.parentSessionId === undefined
+        && (item.parentSessionId === undefined || item.origin === 'rewind')
         && !archived.includes(item.sessionId)
         && wsIds.has(item.sessionId),
       )
@@ -1589,7 +1592,9 @@ export class DshAapHandler implements AapHandler {
     const teamActive = live && teamService
       ? teamService.isEnabled(live)
       : (typeof projectedTeam === 'boolean' ? projectedTeam : false)
-    const hasTurns = this.engine.getTurns(sessionId).length > 0
+    const presetLocked = typeof projValues.agentPresetSelectable === 'boolean'
+      ? !projValues.agentPresetSelectable
+      : this.engine.getTurns(sessionId).length > 0
 
     const selectionState: AapSelectionState = {
       locale,
@@ -1599,7 +1604,7 @@ export class DshAapHandler implements AapHandler {
         ? { permission: { choices: permissionChoices, current: currentPermission } }
         : {}),
       ...(presetChoices.length && currentPreset
-        ? { preset: { choices: presetChoices, current: currentPreset, locked: hasTurns } }
+        ? { preset: { choices: presetChoices, current: currentPreset, locked: presetLocked } }
         : {}),
       ...(planService && live ? { plan: { active: planService.get(live).active } } : {}),
       ...(teamService ? { team: { active: teamActive } } : {}),

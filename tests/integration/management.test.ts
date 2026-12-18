@@ -376,14 +376,22 @@ test('management exposes orches orchestration state, toggles runtime, and manage
     const initialRes = await request()
     assert.equal(initialRes.status, 200)
     const initial = await initialRes.json() as ManagementState
-    assert.equal(initial.orches?.enabled, true)
-    assert.equal(initial.orches?.active, true)
-    assert.equal(initial.orches?.providerId, 'connector')
-    assert.ok(initial.orches?.tools.includes('connector_subagent'))
+    assert.equal(initial.orches?.enabled, false)
+    assert.equal(initial.orches?.active, false)
+    assert.deepEqual(initial.orches?.tools, [])
     assert.equal(initial.orches?.bindings.length, 1)
     assert.equal(initial.orches?.bindings[0]?.agentId, 'pi')
     assert.equal(initial.orches?.bindings[0]?.title, 'Inspect local repo')
     assert.equal(initial.orches?.bindings[0]?.name, 'inspector')
+
+    // Enable Orches dynamically -> adapter & tools mount
+    const enableInitRes = await request({ action: 'orchesToggle', enabled: true })
+    assert.equal(enableInitRes.status, 200)
+    const enableInit = await enableInitRes.json() as ManagementState
+    assert.equal(enableInit.orches?.enabled, true)
+    assert.equal(enableInit.orches?.active, true)
+    assert.equal(enableInit.orches?.providerId, 'connector')
+    assert.ok(enableInit.orches?.tools.includes('connector_subagent'))
 
     // Save per-agent model policy and verify persistence across orchesToggle
     const savePolicyRes = await request({

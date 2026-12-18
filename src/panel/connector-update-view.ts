@@ -1,7 +1,7 @@
 /**
  * Pure presentation helpers for Connector update check feedback and version labels.
  */
-import type { ConnectorUpdateState } from '../management-contract.js'
+import type { ConnectorManagementState, ConnectorUpdateState } from '../management-contract.js'
 import { resolvePanelTranslator, type PanelTranslate } from './i18n.js'
 
 export type ConnectorUpdateDotState = 'done' | 'ongoing' | 'warning' | 'error'
@@ -15,8 +15,35 @@ export interface ConnectorUpdateFeedback {
   readonly detailTone?: ConnectorUpdateDetailTone
 }
 
+export interface ConnectorVersionSource {
+  readonly ownership?: ConnectorManagementState['ownership']
+  readonly connectorVersion?: string
+  readonly status?: Pick<NonNullable<ConnectorManagementState['status']>, 'connectorVersion'>
+  readonly update?: Pick<NonNullable<ConnectorManagementState['update']>, 'version'>
+}
+
 export function formatConnectorVersion(version: string, commit?: string): string {
   return `${version}${commit ? ` (${commit.slice(0, 8)})` : ''}`
+}
+
+export function formatConnectorVersionBadge(raw?: string | null): string | undefined {
+  const trimmed = typeof raw === 'string' ? raw.trim() : ''
+  if (!trimmed) return undefined
+  return /^[vV]\d/u.test(trimmed) ? `v${trimmed.slice(1)}` : `v${trimmed}`
+}
+
+export function resolveConnectorDisplayVersion(
+  connector?: ConnectorVersionSource | null,
+): string | undefined {
+  if (!connector) return undefined
+  const fromStatus = formatConnectorVersionBadge(connector.status?.connectorVersion)
+  if (fromStatus) return fromStatus
+  const fromSummary = formatConnectorVersionBadge(connector.connectorVersion)
+  if (fromSummary) return fromSummary
+  if (connector.ownership !== 'delegated') {
+    return formatConnectorVersionBadge(connector.update?.version)
+  }
+  return undefined
 }
 
 export function formatConnectorCheckTime(iso: string | undefined, zh: boolean): string {

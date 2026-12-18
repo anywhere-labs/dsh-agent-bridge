@@ -614,6 +614,14 @@ test('Connector proxy subagent runs pi inside native DSH subagent with tool card
   })
 
   try {
+    const mgmtHandler = host.ctx.connection.createSharedFetchHandler('/api')
+    const enableOrchesRes = await mgmtHandler.fetch(new Request(`http://localhost${MANAGEMENT_PATH}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'orchesToggle', enabled: true }),
+    }), interactionPeer(host.ctx.connection))
+    assert.equal(enableOrchesRes.status, 200)
+
     // 1. Connector adapter registers only `'connector'` (never per-agent `connector:*` routes) and exposes
     //    one entry per enabled external agent showing its current/default model while routing `{ provider: 'connector', model: 'pi' }`.
     assert.ok(host.ctx.llm.listProviders().some(p => p.id === 'connector'))
@@ -875,6 +883,8 @@ test('Orches per-agent model & reasoning policy governs inspect catalog, connect
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
     }), interactionPeer(host.ctx.connection))
+
+    assert.equal((await mgmtPost({ action: 'orchesToggle', enabled: true })).status, 200)
 
     // 1. Inspect pi catalog via management action
     const inspectRes = await mgmtPost({ action: 'orchesInspectAgentCatalog', agentId: 'pi', refresh: true })

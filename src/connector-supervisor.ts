@@ -20,9 +20,10 @@ import {
 } from './connector-settings.js'
 import { ConnectorUpdater, type ResolvedConnectorLaunch } from './connector-updater.js'
 import {
-  DEFAULT_CONNECTOR_SETTINGS, type ConnectorAgentSummary, type ConnectorDelegatedKind, type ConnectorDesktopState, type ConnectorManagementState,
+  DEFAULT_CONNECTOR_SETTINGS, type ConnectorAgentSummary, type ConnectorDelegatedKind, type ConnectorDesktopState,
+  type ConnectorLiveSummary, type ConnectorManagementState, type ConnectorMobileLoginSnapshot,
   type ConnectorOwnership, type ConnectorPairingSummary, type ConnectorPendingLogin,
-  type ConnectorSettings, type ConnectorStatusSummary, type StartupFailureDiagnostic,
+  type ConnectorSettings, type ConnectorStatusSummary, type MobileLoginQrStatus, type StartupFailureDiagnostic,
 } from './management-contract.js'
 import { mapAgentInfo } from './connector-client.js'
 import { terminateProcessTree } from './windows-process.js'
@@ -81,6 +82,58 @@ export interface RemoteUserProfile {
   name?: string
   email?: string
   avatar?: string | null
+}
+
+export class MobileLoginError extends Error {
+  readonly code: string
+  readonly status: number
+  constructor(code: string, status: number, message: string) {
+    super(message)
+    this.name = 'MobileLoginError'
+    this.code = code
+    this.status = status
+  }
+}
+
+function normalizeControlBaseUrl(raw: string): string {
+  return raw.trim().replace(/\/+$/u, '')
+}
+
+function parseMobileLoginError(status: number, body: unknown, fallback: string): MobileLoginError {
+  if (body && typeof body === 'object') {
+    const rec = body as Record<string, unknown>
+    const detail = rec['detail']
+    if (detail && typeof detail === 'object') {
+      const detailRec = detail as Record<string, unknown>
+      const code = typeof detailRec['code'] === 'string' ? detailRec['code'] : undefined
+      const message = typeof detailRec['message'] === 'string' ? detailRec['message'] : undefined
+      if (code || message) {
+        return new MobileLoginError(code ?? `http_${status}`, status, message ?? fallback)
+      }
+    }
+    const code = typeof rec['code'] === 'string' ? rec['code'] : undefined
+    const message = typeof rec['message'] === 'string'
+      ? rec['message']
+      : (typeof detail === 'string' ? detail : undefined)
+    if (code || message) {
+      return new MobileLoginError(code ?? `http_${status}`, status, message ?? fallback)
+    }
+  }
+  return new MobileLoginError(`http_${status}`, status, fallback)
+}
+
+function parseMobileLoginStatusValue(raw: unknown): MobileLoginQrStatus {
+  switch (raw) {
+    case 'pending_scan':
+    case 'pending_web_confirm':
+    case 'approved':
+    case 'consumed':
+    case 'rejected':
+    case 'expired':
+      return raw
+    default:
+      return 'expired'
+  }
 }
 
 /** Accept only clean HTTP(S) avatar URLs with no whitespace or control characters. */
@@ -357,6 +410,8 @@ export class ConnectorSupervisor {
   private agents: ConnectorAgentSummary[] = []
   private lastAgentsJson = '[]'
   private readonly agentListeners = new Set<(agents: ConnectorAgentSummary[]) => void>()
+  private readonly stateListeners = new Set<() => void>()
+  private lastStateSummaryJson = ''
   private lastError: string | undefined
   private startupFailure: StartupFailureDiagnostic | null = null
   private child: ChildProcess | undefined
@@ -557,12 +612,18 @@ export class ConnectorSupervisor {
         token: discovery.admin_token,
         retry: false,
       })
-      const status = await mesh.unary<Record<string, never>, RawLocalAdminStatus>(
+      const rawStatus = await mesh.unary<Record<string, never>, RawLocalAdminStatus>(
         LOCAL_ADMIN_SERVICE,
         'status',
         {},
         { timeoutMs: PROBE_TIMEOUT_MS },
       )
+      const status: RawLocalAdminStatus = rawStatus.connector_version?.trim()
+        ? rawStatus
+        : {
+          ...rawStatus,
+          connector_version: discovery.connector_version?.trim() || rawStatus.connector_version || '',
+        }
       const [accessToken, agents] = await Promise.all([
         (async (): Promise<string | undefined> => {
           if (
@@ -769,6 +830,7 @@ export class ConnectorSupervisor {
     this.setStartupFailure(null)
     if (!external) this.clearProfileCache()
     else await this.syncExternalProfile(external, options)
+    this.emitStateChanged()
     this.ensureRoleWatch()
   }
 
@@ -787,6 +849,7 @@ export class ConnectorSupervisor {
     this.setAgents([])
     this.lastError = undefined
     this.setStartupFailure(null)
+    this.emitStateChanged()
 
     const silentArgs = detected.silentLaunchArgs?.filter(arg => arg.trim().length > 0) ?? []
     if (
@@ -852,6 +915,7 @@ export class ConnectorSupervisor {
     if (changed) {
       this.log.info(`agent-bridge: connector.delegated (${nextKind})`)
     }
+    this.emitStateChanged()
     this.ensureRoleWatch()
   }
 
@@ -886,7 +950,45 @@ export class ConnectorSupervisor {
     return false
   }
 
-  private async stopManagedInternal(): Promise<void> {
+  onStateChanged(listener: () => void): () => void {
+    this.stateListeners.add(listener)
+    return () => {
+      this.stateListeners.delete(listener)
+    }
+  }
+
+  liveSummary(): ConnectorLiveSummary {
+    const userName = this.status?.user?.name || this.status?.user?.email || undefined
+    const connectorVersion = this.status?.connectorVersion?.trim()
+      || (this.ownership !== 'delegated' ? this.updater.snapshot(this.settings.autoUpdate !== false).version.trim() : '')
+      || undefined
+    return {
+      ownership: this.ownership,
+      ...(this.delegatedKind ? { delegatedKind: this.delegatedKind } : {}),
+      ...(this.desktopState ? { desktopStatus: this.desktopState.status } : {}),
+      ...(connectorVersion ? { connectorVersion } : {}),
+      loggedIn: Boolean(this.status?.loggedIn),
+      online: Boolean(this.status?.online),
+      ...(this.status?.connection ? { connection: this.status.connection } : {}),
+      ...(this.status?.mode !== undefined ? { mode: this.status.mode } : {}),
+      ...(this.status ? { needsEnrollmentChoice: this.status.needsEnrollmentChoice } : {}),
+      ...(userName ? { userName } : {}),
+      ...(this.status?.deviceName !== undefined ? { deviceName: this.status.deviceName } : {}),
+      pairings: [...this.pairings.values()].map(item => ({ ...item })),
+    }
+  }
+
+  private emitStateChanged(): void {
+    if (this.stateListeners.size === 0) return
+    const nextJson = JSON.stringify(this.liveSummary())
+    if (nextJson === this.lastStateSummaryJson) return
+    this.lastStateSummaryJson = nextJson
+    for (const listener of this.stateListeners) {
+      try { listener() } catch { /* listener failure must not break supervisor */ }
+    }
+  }
+
+  private async stopManagedInternal(timeoutMs = STOP_TIMEOUT_MS): Promise<void> {
     if (!this.desktopHandoffEnabled) {
       this.clearRoleWatch()
     }
@@ -917,7 +1019,7 @@ export class ConnectorSupervisor {
       child.stdin?.end()
     } catch { /* ignore */ }
 
-    const graceful = await waitWithTimeout(exited, STOP_TIMEOUT_MS)
+    const graceful = await waitWithTimeout(exited, timeoutMs)
     if (!graceful && typeof child.exitCode !== 'number' && typeof child.signalCode !== 'string') {
       if (process.platform === 'win32') {
         await terminateProcessTree(child)
@@ -972,6 +1074,7 @@ export class ConnectorSupervisor {
           } else {
             this.clearProfileCache()
           }
+          this.emitStateChanged()
         }
       } catch (error) {
         if (!signal.aborted) this.log.debug('agent-bridge: connector watch_status ended', error)
@@ -1003,6 +1106,7 @@ export class ConnectorSupervisor {
           } else if (event.type === 'lockout') {
             this.lastError = `Pairing temporarily locked (${event.reason ?? 'lockout'})`
           }
+          this.emitStateChanged()
         }
       } catch (error) {
         if (!signal.aborted) this.log.debug('agent-bridge: connector watch_pairings ended', error)
@@ -1082,6 +1186,7 @@ export class ConnectorSupervisor {
   }
 
   private async spawnManagedWithLaunch(generation: number, launch: ResolvedConnectorLaunch): Promise<void> {
+    if (this.closing || generation !== this.generation) return
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       ...(this.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
@@ -1253,6 +1358,7 @@ export class ConnectorSupervisor {
     this.lastError = undefined
     this.setStartupFailure(null)
     this.log.info(`agent-bridge: connector.ready (version ${this.status?.connectorVersion ?? launch.version})`)
+    this.emitStateChanged()
     this.startWatchStreams(generation, mesh)
   }
 
@@ -1304,6 +1410,7 @@ export class ConnectorSupervisor {
       this.setAgents([])
       this.lastError = message
       this.setStartupFailure(new Error(message), 'connector.exited')
+      this.emitStateChanged()
       this.log.warn(`agent-bridge: connector exited unexpectedly: ${message}`)
     })
   }
@@ -1319,6 +1426,7 @@ export class ConnectorSupervisor {
 
     if (this.desktopHandoffEnabled) {
       const detected = await this.detectCurrentDesktop()
+      if (this.closing) return this.snapshot()
       if (detected.status === 'running') {
         await this.applyDesktopRunning(detected, {
           ...(options.forceProfile ? { forceProfile: true } : {}),
@@ -1405,21 +1513,27 @@ export class ConnectorSupervisor {
   }
 
   async start(): Promise<ConnectorManagementState> {
+    if (this.closing) return this.snapshot()
     await this.updater.resolveLaunch().catch(() => undefined)
-    return this.exclusive(() => this.syncRoleInternal({
+    if (this.closing) return this.snapshot()
+    const snap = await this.exclusive(() => this.syncRoleInternal({
       syncDetails: true,
       allowRecover: true,
       allowDesktopAutoLaunch: true,
     }))
+    this.emitStateChanged()
+    return snap
   }
 
   /** Refresh current status; yields to Desktop when running and recovers embedded Connector once it exits. */
   async refresh(options?: { forceProfile?: boolean }): Promise<ConnectorManagementState> {
-    return this.exclusive(() => this.syncRoleInternal({
+    const snap = await this.exclusive(() => this.syncRoleInternal({
       syncDetails: true,
       allowRecover: this.autoRecover,
       ...(options?.forceProfile ? { forceProfile: true } : {}),
     }))
+    this.emitStateChanged()
+    return snap
   }
 
   async openDesktop(): Promise<{ url: string }> {
@@ -1493,6 +1607,7 @@ export class ConnectorSupervisor {
         this.lastError = undefined
         this.setStartupFailure(null)
         this.log.info('agent-bridge: connector.stopped')
+        this.emitStateChanged()
         this.ensureRoleWatch()
         return this.snapshot()
       })
@@ -1548,6 +1663,7 @@ export class ConnectorSupervisor {
   private async requireStandaloneManagedMesh(): Promise<Mesh> {
     if (this.desktopHandoffEnabled) {
       const detected = await this.detectCurrentDesktop()
+      if (this.closing) throw new Error('Connector supervisor is closing')
       if (detected.status === 'running') {
         await this.applyDesktopRunning(detected)
       } else if (detected.status === 'installed') {
@@ -1610,7 +1726,7 @@ export class ConnectorSupervisor {
     })()
   }
 
-  async loginStart(serverUrl?: string): Promise<ConnectorManagementState> {
+  async loginStart(serverUrl?: string, accessLevel: 'device' | 'full' = 'full'): Promise<ConnectorManagementState> {
     return this.exclusive(async () => {
       const mesh = await this.requireStandaloneManagedMesh()
       const current = await this.loadSettings()
@@ -1628,11 +1744,12 @@ export class ConnectorSupervisor {
       const started = await mesh.unary<{ server_url?: string; access_level?: 'device' | 'full' }, RawPendingLogin>(
         LOCAL_ADMIN_SERVICE,
         'login_start',
-        { server_url: effectiveUrl, access_level: 'device' },
+        { server_url: effectiveUrl, access_level: accessLevel },
         { timeoutMs: RPC_TIMEOUT_MS },
       )
       this.pendingLogin = toPendingLogin(started)
       this.lastError = undefined
+      this.emitStateChanged()
       this.startLoginWatch(this.generation, mesh)
       return this.snapshot()
     })
@@ -1672,6 +1789,7 @@ export class ConnectorSupervisor {
       )
       this.pendingLogin = undefined
       await this.syncManagedDetails(mesh)
+      this.emitStateChanged()
       return this.snapshot()
     })
   }
@@ -1687,6 +1805,7 @@ export class ConnectorSupervisor {
       )
       this.status = toStatusSummary(next)
       this.lastError = undefined
+      this.emitStateChanged()
       return this.snapshot()
     })
   }
@@ -1701,6 +1820,7 @@ export class ConnectorSupervisor {
         { timeoutMs: RPC_TIMEOUT_MS },
       )
       this.status = toStatusSummary(next)
+      this.emitStateChanged()
       return this.snapshot()
     })
   }
@@ -1721,6 +1841,7 @@ export class ConnectorSupervisor {
       this.clearProfileCache()
       this.lastError = undefined
       await this.syncManagedDetails(mesh)
+      this.emitStateChanged()
       return this.snapshot()
     })
   }
@@ -1739,8 +1860,178 @@ export class ConnectorSupervisor {
         { timeoutMs: RPC_TIMEOUT_MS },
       )
       await this.syncManagedDetails(mesh)
+      this.emitStateChanged()
       return this.snapshot()
     })
+  }
+
+  private async resolveMobileLoginAuth(): Promise<{ serverUrl: string; accessToken: string }> {
+    const fromMesh = async (mesh: Mesh, fallbackServerUrl?: string | null): Promise<{ serverUrl: string; accessToken: string }> => {
+      const [statusRaw, tokenRes] = await Promise.all([
+        fallbackServerUrl ? Promise.resolve(undefined) : mesh.unary<Record<string, never>, RawLocalAdminStatus>(
+          LOCAL_ADMIN_SERVICE,
+          'status',
+          {},
+          { timeoutMs: RPC_TIMEOUT_MS },
+        ),
+        mesh.unary<{ min_validity_seconds?: number }, { access_token?: string }>(
+          LOCAL_ADMIN_SERVICE,
+          'get_access_token',
+          { min_validity_seconds: 60 },
+          { timeoutMs: RPC_TIMEOUT_MS },
+        ),
+      ])
+      const serverUrl = normalizeControlBaseUrl(fallbackServerUrl || statusRaw?.server_url || this.status?.serverUrl || this.defaultServerUrl)
+      if (!serverUrl) throw new MobileLoginError('missing_server_url', 400, '未配置远程服务地址。')
+      if (typeof tokenRes?.access_token !== 'string' || !tokenRes.access_token) {
+        throw new MobileLoginError('not_logged_in', 401, '请先登录 Agents Anywhere 账号。')
+      }
+      return { serverUrl, accessToken: tokenRes.access_token }
+    }
+
+    if (this.ownership === 'managed' && this.adminMesh && this.child) {
+      return await fromMesh(this.adminMesh, this.status?.serverUrl)
+    }
+    if (this.ownership === 'delegated' && this.desktopState?.status !== 'installed') {
+      const discovery = await readDiscovery(this.dataDir)
+      if (discovery) {
+        let mesh: Mesh | undefined
+        try {
+          mesh = await Mesh.connect(new Router(discovery.router_url), {
+            token: discovery.admin_token,
+            retry: false,
+          })
+          return await fromMesh(mesh, this.status?.serverUrl)
+        } finally {
+          await mesh?.close().catch(() => undefined)
+        }
+      }
+    }
+    throw new MobileLoginError('connector_unavailable', 400, 'Connector 未运行或尚未登录。')
+  }
+
+  async createMobileLoginQr(): Promise<ConnectorMobileLoginSnapshot> {
+    const { serverUrl, accessToken } = await this.resolveMobileLoginAuth()
+    const response = await fetch(`${serverUrl}/auth/mobile-login/qr`, {
+      method: 'POST',
+      cache: 'no-store',
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(8_000),
+    })
+    const body = await response.json().catch(() => undefined) as Record<string, unknown> | undefined
+    if (!response.ok) {
+      throw parseMobileLoginError(response.status, body, `生成手机连接二维码失败（HTTP ${response.status}）`)
+    }
+    const loginToken = typeof body?.['login_token'] === 'string' ? body['login_token'] : ''
+    const userId = typeof body?.['user_id'] === 'string' ? body['user_id'] : ''
+    const displayName = typeof body?.['display_name'] === 'string' ? body['display_name'].trim() : ''
+    const userEmail = typeof body?.['user_email'] === 'string' ? body['user_email'].trim() : ''
+    const expiresAt = typeof body?.['expires_at'] === 'string' ? body['expires_at'] : ''
+    if (!loginToken || !userId || !expiresAt) {
+      throw new MobileLoginError('invalid_response', 502, '服务端返回的手机登录二维码数据不完整。')
+    }
+    const labelParts = [displayName, userEmail].filter(Boolean)
+    return {
+      loginToken,
+      serverUrl,
+      userId,
+      userLabel: labelParts.join(' · ') || userId,
+      status: 'pending_scan',
+      expiresAt,
+    }
+  }
+
+  async getMobileLoginStatus(loginToken: string): Promise<ConnectorMobileLoginSnapshot> {
+    const trimmed = loginToken.trim()
+    if (!trimmed) throw new MobileLoginError('invalid_token', 400, '缺少登录凭证。')
+    const { serverUrl, accessToken } = await this.resolveMobileLoginAuth()
+    const response = await fetch(`${serverUrl}/auth/mobile-login/status`, {
+      method: 'POST',
+      cache: 'no-store',
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: JSON.stringify({ login_token: trimmed }),
+      signal: AbortSignal.timeout(8_000),
+    })
+    const body = await response.json().catch(() => undefined) as Record<string, unknown> | undefined
+    if (response.status === 410 || response.status === 404) {
+      return {
+        loginToken: trimmed,
+        serverUrl,
+        userId: this.status?.user?.id ?? '',
+        userLabel: this.status?.user?.name || this.status?.user?.email || '',
+        status: 'expired',
+        expiresAt: new Date(0).toISOString(),
+      }
+    }
+    if (!response.ok) {
+      throw parseMobileLoginError(response.status, body, `读取手机连接状态失败（HTTP ${response.status}）`)
+    }
+    const userId = typeof body?.['user_id'] === 'string' ? body['user_id'] : (this.status?.user?.id ?? '')
+    const expiresAt = typeof body?.['expires_at'] === 'string' ? body['expires_at'] : new Date(0).toISOString()
+    const deviceName = typeof body?.['device_name'] === 'string' ? body['device_name'] : null
+    const clientPlatform = typeof body?.['client_platform'] === 'string' ? body['client_platform'] : null
+    return {
+      loginToken: trimmed,
+      serverUrl,
+      userId,
+      userLabel: this.status?.user?.name || this.status?.user?.email || userId,
+      status: parseMobileLoginStatusValue(body?.['status']),
+      deviceName,
+      clientPlatform,
+      expiresAt,
+    }
+  }
+
+  async confirmMobileLogin(loginToken: string, approved: boolean): Promise<ConnectorMobileLoginSnapshot> {
+    const trimmed = loginToken.trim()
+    if (!trimmed) throw new MobileLoginError('invalid_token', 400, '缺少登录凭证。')
+    const { serverUrl, accessToken } = await this.resolveMobileLoginAuth()
+    const response = await fetch(`${serverUrl}/auth/mobile-login/confirm`, {
+      method: 'POST',
+      cache: 'no-store',
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: JSON.stringify({ login_token: trimmed, approved }),
+      signal: AbortSignal.timeout(8_000),
+    })
+    const body = await response.json().catch(() => undefined) as Record<string, unknown> | undefined
+    if (response.status === 410) {
+      return {
+        loginToken: trimmed,
+        serverUrl,
+        userId: this.status?.user?.id ?? '',
+        userLabel: this.status?.user?.name || this.status?.user?.email || '',
+        status: 'expired',
+        expiresAt: new Date(0).toISOString(),
+      }
+    }
+    if (!response.ok) {
+      throw parseMobileLoginError(response.status, body, `确认手机登录失败（HTTP ${response.status}）`)
+    }
+    const userId = typeof body?.['user_id'] === 'string' ? body['user_id'] : (this.status?.user?.id ?? '')
+    const expiresAt = typeof body?.['expires_at'] === 'string' ? body['expires_at'] : new Date(0).toISOString()
+    const deviceName = typeof body?.['device_name'] === 'string' ? body['device_name'] : null
+    const clientPlatform = typeof body?.['client_platform'] === 'string' ? body['client_platform'] : null
+    return {
+      loginToken: trimmed,
+      serverUrl,
+      userId,
+      userLabel: this.status?.user?.name || this.status?.user?.email || userId,
+      status: parseMobileLoginStatusValue(body?.['status']),
+      deviceName,
+      clientPlatform,
+      expiresAt,
+    }
   }
 
   async refreshAgents(): Promise<ConnectorManagementState> {
@@ -1831,20 +2122,10 @@ export class ConnectorSupervisor {
     this.clearRoleWatch()
     this.clearAutoUpdateWatch()
     this.generation++
-    await this.exclusive(async () => {
-      this.clearRoleWatch()
-      this.clearAutoUpdateWatch()
-      if (this.ownership === 'delegated') {
-        this.watchAbort?.abort()
-        this.watchAbort = undefined
-        this.loginWatchAbort?.abort()
-        this.loginWatchAbort = undefined
-        const mesh = this.adminMesh
-        this.adminMesh = undefined
-        if (mesh) await mesh.close().catch(() => undefined)
-        return
-      }
-      await this.stopManagedInternal()
-    })
+    this.watchAbort?.abort()
+    this.watchAbort = undefined
+    this.loginWatchAbort?.abort()
+    this.loginWatchAbort = undefined
+    await this.stopManagedInternal(1_500)
   }
 }
