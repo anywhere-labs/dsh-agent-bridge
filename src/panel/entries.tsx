@@ -26,13 +26,13 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 export { BRIDGE_PANEL_ID, BRIDGE_VIEW_ID }
 
-/** Monochrome `currentColor` bridge silhouette matching DSH's left-sidebar icon rail sizing. */
+/** Monochrome `currentColor` bridge silhouette matching DSH's left-sidebar regular (1px) stroke weight. */
 export function AgentBridgeGlyph({ size }: { size: number; active: boolean }) {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <rect x="2" y="3.5" width="4.8" height="9" rx="1.8" stroke="currentColor" strokeWidth="1.45" />
-      <rect x="9.2" y="3.5" width="4.8" height="9" rx="1.8" stroke="currentColor" strokeWidth="1.45" />
-      <path d="M6.8 6.3H9.2M6.8 9.7H9.2" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
+      <rect x="1.5" y="3.5" width="5" height="9" rx="1.5" stroke="currentColor" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+      <rect x="9.5" y="3.5" width="5" height="9" rx="1.5" stroke="currentColor" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+      <path d="M6.5 6.5H9.5M6.5 9.5H9.5" stroke="currentColor" strokeWidth="1" vectorEffect="non-scaling-stroke" />
     </svg>
   )
 }
