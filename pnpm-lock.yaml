@@ -391,7 +391,7 @@ packages:
         optional: true
 
   '@anywhere-labs/aa-connector-v3@file:vendor/connector/anywhere-labs-aa-connector-v3-3.0.0-beta.11.tgz':
-    resolution: {integrity: sha512-ve2CA31NG6FMKu+cpONghCLrB3xD9FCUpv7FlH9vaPbhddgUKDuqYxxF3EN68CgmFI/AuN0MeZtAyjodWzClxA==, tarball: file:vendor/connector/anywhere-labs-aa-connector-v3-3.0.0-beta.11.tgz}
+    resolution: {integrity: sha512-z/JHHh5Cp1vnKAt8YlcvNMXRQqu9sEx0y0BZaJKzv5cq22v62umgvlJh7vZk5ODsCxVq5dQJvo04qGtW7uChBQ==, tarball: file:vendor/connector/anywhere-labs-aa-connector-v3-3.0.0-beta.11.tgz}
     version: 3.0.0-beta.11
 
   '@anywhere-labs/aap@file:vendor/aap/anywhere-labs-aap-0.1.0.tgz':
