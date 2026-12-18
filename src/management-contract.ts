@@ -256,7 +256,7 @@ export interface OrchesSettings {
   enabled: boolean
   agentPolicies?: Record<string, OrchesAgentModelPolicy>
 }
-export const DEFAULT_ORCHES_SETTINGS: OrchesSettings = { enabled: true }
+export const DEFAULT_ORCHES_SETTINGS: OrchesSettings = { enabled: false }
 export interface OrchesSessionBindingSummary {
   dshSessionId: string
   agentId: string
