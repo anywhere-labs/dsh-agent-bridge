@@ -58,7 +58,7 @@ import type { Log } from '../host/log.js'
 import { carriedEffort, catalogEntry, DEFAULT_EFFORT, findModel, OPTION, switchValue } from '../host/options.js'
 import { record } from '../host/types.js'
 import { convertPartsToDsh } from './attachments.js'
-import { buildAgentCapabilities, buildSessionCapabilities, DSH_AGENT_ID, DSH_AGENT_TITLE } from './capabilities.js'
+import { buildAgentCapabilities, buildSessionActions, buildSessionCapabilities, ARCHIVE_ACTION_ID, DSH_AGENT_ID, DSH_AGENT_TITLE, UNARCHIVE_ACTION_ID } from './capabilities.js'
 import { approvalToInteraction, questionToInteraction } from './interactions.js'
 import { buildCommands, buildSelections, resolveDraftState, type AapSelectionState } from './selections.js'
 import { DshSessionTrack } from './session-track.js'
@@ -372,7 +372,13 @@ export class DshAapHandler implements AapHandler {
         if (this.closed || !this.engine.hasSession(sessionId)) return
         const current = this.engine.getSession(sessionId)
         if (running ? current.status !== 'running' : current.status === 'running') {
-          this.engine.setSessionStatus(sessionId, running ? 'running' : 'idle', current.updated_at)
+          const nextStatus = running ? 'running' : 'idle'
+          this.engine.updateSession(sessionId, latest => ({
+            ...latest,
+            status: nextStatus,
+            updated_at: latest.updated_at,
+            actions: buildSessionActions(nextStatus),
+          }))
         }
       }, { global: true }),
       this.host.ctx.on('api-session/activity', (sessionId: SessionId, updatedAt: number) => {
@@ -676,8 +682,48 @@ export class DshAapHandler implements AapHandler {
     params: { session_id: ID, action_id: string, input?: string },
     ctx: CallOptions,
   ): Promise<RunSessionActionResponse> {
+    const archived = this.host.workspaces.archivedSessionIds.includes(params.session_id as SessionId)
+    if (params.action_id === ARCHIVE_ACTION_ID) {
+      if (archived) return this.actionResult(params.session_id)
+      await this.ensureSessionRegistered(params.session_id, ctx.signal)
+      const live = this.host.live(params.session_id)
+      if (live?.status === 'running') {
+        throw new AapError('busy', 'Cannot archive a session while a turn is running', { retryable: true })
+      }
+      try {
+        await this.host.workspaces.archiveSession(params.session_id as SessionId)
+      } catch (error) {
+        const message = String(record(error).message ?? error)
+        if (message.includes('running')) throw new AapError('busy', message, { retryable: true })
+        throw new AapError('internal', `Failed to archive DSH session: ${message}`)
+      }
+      // Archiving removes the session from DSH's own list, so drop the mirrored copy the same way `deleteSession` does.
+      this.removeSession(params.session_id)
+      return { notice: '已在 DSH 中归档。' }
+    }
+    if (params.action_id === UNARCHIVE_ACTION_ID) {
+      if (!archived) return this.actionResult(params.session_id)
+      try {
+        await this.host.workspaces.unarchiveSession(params.session_id as SessionId)
+      } catch (error) {
+        const message = String(record(error).message ?? error)
+        throw new AapError('internal', `Failed to unarchive DSH session: ${message}`)
+      }
+      // A restored session is no longer archived, so it becomes listable again through the normal upsert path.
+      const { items } = await this.host.controller.list({}, callSignal(ctx.signal))
+      const found = items.find(item => item.sessionId === params.session_id)
+      if (!found) throw new AapError('not_found', `Session '${params.session_id}' not found`)
+      const catalog = await this.host.catalog()
+      await this.upsertSessionFromSummary(found, catalog, ctx.signal)
+      return { session: this.engine.getSession(params.session_id), notice: '已恢复。' }
+    }
     await this.ensureSessionRegistered(params.session_id, ctx.signal)
     throw new AapError('not_found', `Unknown session action '${params.action_id}'`)
+  }
+
+  /** The current session view, for an action that was already in the requested state. */
+  private actionResult(sessionId: ID): RunSessionActionResponse {
+    return this.engine.hasSession(sessionId) ? { session: this.engine.getSession(sessionId) } : {}
   }
 
   // ── Snapshot, Timeline & Live Watch ─────────────────────────────────────
@@ -1414,12 +1460,15 @@ export class DshAapHandler implements AapHandler {
     if (this.engine.hasSession(id)) {
       return this.engine.updateSession(id, current => {
         const usage = projectedUsage ? mergeUsageSummary(current.usage, projectedUsage) : current.usage
+        const nextStatus = current.pending_interaction_count && current.pending_interaction_count > 0 ? 'waiting_interaction' : status
         return {
           ...current,
           title: title !== '新对话' ? title : current.title,
           ...(summary.cwd ? { cwd: summary.cwd } : {}),
-          status: current.pending_interaction_count && current.pending_interaction_count > 0 ? 'waiting_interaction' : status,
+          status: nextStatus,
           updated_at: now,
+          // Archive availability follows the turn: DSH refuses to archive a session that is still working.
+          ...(nextStatus === current.status ? {} : { actions: buildSessionActions(nextStatus) }),
           ...(usage ? { usage } : {}),
         }
       })
@@ -1460,7 +1509,7 @@ export class DshAapHandler implements AapHandler {
       }),
       selections,
       commands: [],
-      actions: [],
+      actions: buildSessionActions(status),
       ...(initialUsage ? { usage: initialUsage } : {}),
     }
     return this.engine.registerSession(session, { epoch: 'epoch_1', load: { state: 'loading' } })
