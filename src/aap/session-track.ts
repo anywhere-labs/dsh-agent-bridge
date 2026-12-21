@@ -309,7 +309,7 @@ export class DshSessionTrack {
     const usageTotals = this.projector.getUsageTotals()
     const mergedUsage = mergeUsageSummary(this.engine.getSession(this.sessionId).usage, {
       totals: usageTotals,
-      used: liveUsage?.used ?? projPressure?.used ?? fallbackUsage.used,
+      used: projPressure?.used ?? liveUsage?.used ?? fallbackUsage.used,
       size: liveUsage?.size ?? projPressure?.size ?? fallbackUsage.size,
     })
     this.engine.updateSession(this.sessionId, current => ({

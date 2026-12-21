@@ -1626,7 +1626,7 @@ export class DshAapHandler implements AapHandler {
     const catalogWindow = typeof rawCatalogWindow === 'number' && Number.isFinite(rawCatalogWindow) && rawCatalogWindow > 0
       ? rawCatalogWindow
       : undefined
-    const contextUsed = liveUsage?.used ?? projPressure?.used
+    const contextUsed = projPressure?.used ?? liveUsage?.used
     let contextSize = liveUsage?.size ?? projPressure?.size ?? catalogWindow
     if (contextSize === undefined && model) {
       contextSize = await this.host.modelContextWindow?.(model)

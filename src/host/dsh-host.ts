@@ -411,21 +411,53 @@ export class DshHost {
     }
   }
 
-  /** Context occupancy for usage updates: DSH's token meter when composed, else the step's own usage. */
+  /**
+   * Context occupancy for usage updates, aligned with DSH Desktop UI (`ContextMeter`):
+   * prefers the `contextPressure` projection (`projectedTokens ?? pressureTokens`) so external
+   * context-folding plugins (e.g. billion-context) are not overwritten by `tokenMeter.measure()`'s
+   * uncompacted raw-log heuristic fallback; falls back to `tokenMeter.measure()` and step usage
+   * only when no `contextPressure` projection is available yet.
+   */
   usage(sessionId: string, usage: unknown): { used: number, size: number } | undefined {
     const session = this.ctx.get('sessions')?.get(sessionId as SessionId)
     if (!session) return undefined
-    const meter = (this.ctx as unknown as { get(name: string): unknown }).get('tokenMeter') as {
+    const ctxGetter = this.ctx as unknown as { get(name: string): unknown }
+    const projections = ctxGetter.get('sessionProjections') as {
+      getProjections?(session: unknown, keys?: readonly string[]): { values?: Record<string, unknown> }
+      snapshot?(session: unknown, keys?: readonly string[]): { values?: Record<string, unknown> }
+    } | undefined
+    let projectedPressure: Record<string, unknown> | undefined
+    try {
+      const snap = projections?.getProjections?.(session, ['contextPressure'])
+        ?? projections?.snapshot?.(session, ['contextPressure'])
+      const raw = snap?.values?.contextPressure
+      if (raw && typeof raw === 'object') projectedPressure = raw as Record<string, unknown>
+    } catch { projectedPressure = undefined }
+
+    const meter = ctxGetter.get('tokenMeter') as {
       measure?(session: unknown): { totalTokens?: number }
       contextPressure?(session: unknown): { pressureTokens?: number, projectedTokens?: number, contextWindow?: number }
     } | undefined
-    let pressure: { pressureTokens?: number, projectedTokens?: number, contextWindow?: number } | undefined
-    try { pressure = meter?.contextPressure?.(session) } catch { pressure = undefined }
-    const size = session.requestContext()?.contextWindow ?? pressure?.contextWindow
-    if (typeof size !== 'number' || !Number.isFinite(size) || size <= 0) return undefined
-    let used: number | undefined
-    try { used = meter?.measure?.(session)?.totalTokens } catch { used = undefined }
-    used ??= pressure?.projectedTokens ?? pressure?.pressureTokens
+    let meterPressure: { pressureTokens?: number, projectedTokens?: number, contextWindow?: number } | undefined
+    try { meterPressure = meter?.contextPressure?.(session) } catch { meterPressure = undefined }
+
+    const finitePositive = (v: unknown): number | undefined =>
+      typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined
+    const finiteNonNegative = (v: unknown): number | undefined =>
+      typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined
+
+    const size = finitePositive(session.requestContext()?.contextWindow)
+      ?? finitePositive(projectedPressure?.contextWindow)
+      ?? finitePositive(meterPressure?.contextWindow)
+    if (size === undefined) return undefined
+
+    let used = finiteNonNegative(projectedPressure?.projectedTokens)
+      ?? finiteNonNegative(projectedPressure?.pressureTokens)
+      ?? finiteNonNegative(meterPressure?.projectedTokens)
+      ?? finiteNonNegative(meterPressure?.pressureTokens)
+    if (used === undefined) {
+      try { used = finiteNonNegative(meter?.measure?.(session)?.totalTokens) } catch { used = undefined }
+    }
     if (used === undefined) {
       const value = record(usage)
       if (typeof value.inputTokens !== 'number' || !Number.isFinite(value.inputTokens)) return undefined
