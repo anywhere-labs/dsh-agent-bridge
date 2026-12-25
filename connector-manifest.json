@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "version": "3.0.1",
+  "commit": "d390394ad472fac3d0c5bf6599b16c48620e02ba",
+  "bridgeCommit": "9f4bf93d2949f7329b363b39e2ef6dfa7a90c986",
+  "publishedAt": "2026-12-25T19:40:03.743Z",
+  "localAdminProtocol": 1,
+  "externalDeps": {
+    "meshcall": "^0.5.0",
+    "zod": "^4.1.0",
+    "ws": "^8.18.0",
+    "@xterm/headless": "^6.0.0",
+    "@xterm/addon-serialize": "^0.14.0",
+    "@anthropic-ai/claude-agent-sdk": "0.3.336"
+  },
+  "file": "connector-6d51d78dfa5f.mjs",
+  "sha256": "6d51d78dfa5f6c9b3975fdce5fc8fd71e81eae1477ec02a0ba2d1ec239c58860",
+  "size": 3500211
+}
