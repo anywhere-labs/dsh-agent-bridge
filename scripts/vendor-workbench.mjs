@@ -56,16 +56,46 @@ try {
   for (const file of ['lib/mesh/device-tunnel.ts', 'lib/mesh/tunnel/sas-pairing.ts']) {
     replace(file, /tunnel: tunnelSource/g, socket + 'tunnel: tunnelSource')
   }
+  // Share AA's existing sidebar state and commands with the DSH sidebar slots.
+  const sidebar = 'components/workbench/workbench-sidebar.tsx'
+  writeFileSync(source('components/workbench/dsh-sidebar.ts'), readFileSync(join(root, 'scripts/workbench/dsh-sidebar.tsx')))
+  replace(sidebar, 'import { usePathname, useRouter }', 'import { useDshSidebar } from "./dsh-sidebar"\nimport { usePathname, useRouter }')
+  replace(sidebar, '  const header = (', `  useDshSidebar({ orchesEnabled, driveEnabled, showMobileConnect, onOrchesRoute, pathname,
+    activeDriveTransfers, deviceId: activeDrilledDevice?.id, openPalette, closeDrill: stableCloseDrill,
+  })
+
+  const header = (`)
+  replace(sidebar, '<SidebarGroup className="pt-0 pb-0">', '<SidebarGroup data-dsh-nav="" className="pt-0 pb-0">')
+  replace(sidebar, 'label={t("shell.navDevices")}', `label={t("shell.navDevices")}
+          leftExtra={<button type="button" data-dsh-search="" title={t("wb.search")}
+            aria-label={t("wb.search")} onClick={openPalette}>
+            <SearchIcon className="size-3.5" />
+          </button>}`)
+  replace(sidebar, '<SidebarResizeRail resize={resize} />', '<div className="contents" data-dsh-resize=""><SidebarResizeRail resize={resize} /></div>')
+  const shell = 'components/workbench/workbench-shell.tsx'
+  replace(shell, 'open={sidebarOpen}', 'open={true}')
+  // DSH's native sidebar and the embedded AA document share one desktop window.
+  // Moving focus between them must not disable AA's progressive header blur.
+  replace(shell, 'let blurTimer: number | null = null', `const focusWindow = window.frameElement ? window.parent : window
+    let blurTimer: number | null = null`)
+  replace(shell, 'setDesktopWindowFocused(document.hasFocus()', 'setDesktopWindowFocused(focusWindow.document.hasFocus()')
+  replace(shell, /window\.(?=(?:add|remove)EventListener\("(?:focus", sync|blur", onBlur)\))/g, 'focusWindow.')
+  writeFileSync(source('app/globals.css'), '\n' + readFileSync(join(root, 'scripts/workbench/sidebar.css'), 'utf8'), { flag: 'a' })
   // DSH already has a configured Connector. Do not run the standalone install wizard (auto-enables agents).
-  replace('components/workbench/workbench-shell.tsx', 'if (hasSeenOnboarding()) return', 'if (window.parent !== window || hasSeenOnboarding()) return')
-  // Keep AA's existing wordmark menu, including any administrator destinations.
-  replace('components/console/section-switcher.tsx', 'if (destinations.length === 0) {', 'if (typeof window !== "undefined" && window.parent === window && destinations.length === 0) {')
-  replace('components/console/section-switcher.tsx', '{destinations.map', `
-        <button type="button" className="flex items-center gap-2.5 rounded-full px-3.5 py-2 text-sm hover:bg-accent focus-visible:bg-accent"
-          onClick={() => { setOpen(false); window.parent.postMessage("agent-bridge:back", window.location.origin) }}>
-          DeepSeek Harness
-        </button>
-        {destinations.map`)
+  replace(shell, 'if (hasSeenOnboarding()) return', 'if (window.parent !== window || hasSeenOnboarding()) return')
+  // Narrow windows use AA's drawer. Offer the same one-click return next to its wordmark.
+  replace(sidebar, '  ArrowLeftIcon,', '  ArrowLeftIcon, ArrowRightLeftIcon,')
+  replace(sidebar, 'const { t } = useI18n()', 'const { t, locale } = useI18n()')
+  replace(sidebar, 'destinations={adminDestinations}', 'destinations={[]}')
+  replace(sidebar, '        <Tooltip hideOnWindowsDesktop>', `        <Button data-dsh-return="" variant="ghost" size="icon-sm"
+          aria-label={locale.startsWith("zh") ? "切换到 DeepSeek Harness" : "Switch to DeepSeek Harness"}
+          onClick={() => {
+            closeOnMobile()
+            window.parent.postMessage("agent-bridge:back", window.location.origin)
+          }}>
+          <ArrowRightLeftIcon className="size-4" />
+        </Button>
+        <Tooltip hideOnWindowsDesktop>`)
   for (const file of ['lib/help/content-en.ts', 'lib/help/content-zh.ts']) {
     replace(file, /"\/help\/img\//g, '"' + base + '/help/img/')
   }
@@ -75,6 +105,10 @@ try {
   })
   const dir = join(root, 'vendor/workbench')
   mkdirSync(dir, { recursive: true })
+  const wordmarks = readFileSync(source('components/brand-wordmark-path.ts'), 'utf8')
+  const start = wordmarks.indexOf('export const AGENTS_ANYWHERE_WORDMARK = ')
+  if (start < 0) throw new Error('Missing Agents Anywhere wordmark')
+  writeFileSync(join(dir, 'wordmark.ts'), '// Generated from AA components/brand-wordmark-path.ts.\n' + wordmarks.slice(start))
   const output = join(dir, 'aa-web.tgz')
   const dist = source('.next-desktop')
   readFileSync(join(dist, 'index.html'))

@@ -1,0 +1,141 @@
+import type { View } from './workbench-view.js'
+
+/** A single AA tree owns lists, menus, dialogs and the conversation. Its two visible areas
+ * follow DSH's live workspace slot and content column, including while dragging the divider. */
+export function bindLayout(surface: HTMLElement, frame: HTMLIFrameElement | null, view: View) {
+  const layout = surface.closest('[data-shell-overlay]')?.parentElement
+  const column = layout?.querySelector<HTMLElement>('[data-slot="sidebar"]')?.parentElement
+  if (!layout || !column) return
+  const doc = frame?.contentDocument
+  const root = doc?.documentElement
+  const update = () => {
+    const narrow = layout.hasAttribute('data-sidebar-drawer') || window.innerWidth < 768
+    const collapsed = layout.hasAttribute('data-sidebar-collapsed')
+    const width = narrow ? 0 : column.getBoundingClientRect().right
+    const rect = column.querySelector('[data-slot="sidebar.workspaces"]')?.parentElement?.getBoundingClientRect()
+    const height = collapsed || narrow ? window.innerHeight : (rect?.top ?? column.querySelector('nav')?.getBoundingClientRect().bottom ?? 0)
+    const top = Math.max(0, height - surface.getBoundingClientRect().top)
+    layout.dataset.aaMode = narrow ? 'drawer' : collapsed ? 'collapsed' : 'expanded'
+    surface.style.setProperty('--aa-width', width + 'px')
+    if (!root) return
+    if (narrow) { delete root.dataset.dshShell; return }
+    root.dataset.dshShell = layout.dataset.aaMode
+    root.style.setProperty('--dsh-column', width + 'px')
+    root.style.setProperty('--dsh-list-top', top + 'px')
+    const style = getComputedStyle(column)
+    for (const [key, token] of Object.entries({
+      ink: '--dsw-alias-label-primary', caption: '--dsw-alias-label-caption',
+      hover: '--dsw-alias-interactive-bg-hover', radius: '--dsw-radius-md',
+    })) root.style.setProperty('--dsh-' + key, style.getPropertyValue(token))
+    root.style.setProperty('--dsh-leading', style.getPropertyValue('--dsh-frame-leading-clearance') || '0px')
+  }
+  const resize = new ResizeObserver(update)
+  resize.observe(column)
+  resize.observe(layout)
+  const watchNav = () => {
+    const nav = column.querySelector('nav')
+    if (nav) resize.observe(nav)
+    update()
+  }
+  const changes = new MutationObserver(watchNav)
+  changes.observe(layout, { attributes: true, attributeFilter: ['data-sidebar-drawer', 'data-sidebar-collapsed'] })
+  changes.observe(document.documentElement, { attributes: true, attributeFilter: ['data-fullscreen', 'data-ds-theme', 'data-ds-theme-source'] })
+  changes.observe(column.querySelector('[data-slot="sidebar"]') ?? column, { childList: true, subtree: false })
+  const overlay = () => {
+    surface.toggleAttribute('data-aa-modal', !!doc?.querySelector('[aria-modal="true"],[data-slot="dialog-overlay"],[role="alertdialog"]'))
+  }
+  const modals = new MutationObserver(overlay)
+  if (doc?.body) modals.observe(doc.body, { childList: true })
+  overlay()
+  watchNav()
+  // DSH's collapsed macOS controls move out of SidebarRoot into shell.leading.
+  const leading = (event: Event) => {
+    const button = (event.target as Element).closest('[data-shell-leading] button:not([data-sidebar-opener])')
+    if (!button || !button.parentElement?.querySelector(':scope > [data-sidebar-opener]')) return
+    event.preventDefault()
+    event.stopPropagation()
+    view.run('new')
+  }
+  const shortcuts = (event: KeyboardEvent) => {
+    if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.isComposing
+      || surface.hasAttribute('data-aa-modal') || layout.dataset.aaMode === 'drawer') return
+    const key = event.key.toLowerCase()
+    if (!['b', 'n', 'k'].includes(key)) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (key === 'b') layout.querySelector<HTMLElement>('[data-sidebar-opener], [data-sidebar-toggle]')?.click()
+    else view.run(key === 'n' ? 'new' : 'search')
+  }
+  layout.addEventListener('click', leading, true)
+  window.addEventListener('keydown', shortcuts, true)
+  doc?.defaultView?.addEventListener('keydown', shortcuts, true)
+  return () => {
+    resize.disconnect()
+    changes.disconnect()
+    modals.disconnect()
+    delete layout.dataset.aaMode
+    surface.removeAttribute('data-aa-modal')
+    layout.removeEventListener('click', leading, true)
+    window.removeEventListener('keydown', shortcuts, true)
+    doc?.defaultView?.removeEventListener('keydown', shortcuts, true)
+  }
+}
+
+export const workbenchStyles = `
+[data-aa-switch] { flex:0 1 auto!important }
+[data-aa-quick-switch] {
+  -webkit-app-region:no-drag!important; cursor:pointer!important;
+  display:grid; place-items:center; flex:none; width:28px; height:28px; padding:0; margin-inline-end:auto;
+  border:0; border-radius:8px; background:transparent; color:var(--dsw-alias-label-caption)
+}
+[data-aa-quick-switch] svg {
+  width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round
+}
+[data-aa-quick-switch]:hover, [data-aa-quick-switch]:focus-visible {
+  color:var(--dsw-alias-label-primary); background:var(--dsw-alias-interactive-bg-hover)
+}
+[data-aa-quick-switch]:focus-visible { outline:2px solid currentColor; border-radius:6px }
+[data-aa-mode] [data-aa-switch] > [aria-hidden] > :has([data-slot="sidebar.brand.mark"]),
+[data-aa-mode] [data-slot="sidebar"] nav > :not(:has([data-aa-tab])),
+[data-aa-mode] [data-slot="sidebar"] nav > :has([data-aa-tab]) > button:not(:has([data-aa-tab])),
+[data-aa-mode] [data-slot="sidebar.workspaces"],
+[data-aa-mode] [data-slot="sidebar.settings"],
+[data-aa-mode] [data-slot="sidebar.footer.action"],
+[data-aa-mode] [data-sidebar-scrollport] + span,
+[data-aa-mode] > [data-side="right"] { display:none!important }
+[data-aa-mode] [data-sidebar-scrollport] { overflow:hidden }
+[data-aa-mode] [data-slot="sidebar"] nav > :has([data-aa-tab]):has([aria-current=page]) {
+  background-color:var(--dsw-alias-interactive-bg-hover)
+}
+[data-aa-mode=expanded] button[data-aa-badge]::after {
+  content:attr(data-aa-badge); position:absolute; right:11px; font-size:12px; color:var(--dsw-alias-label-caption)
+}
+[data-aa-mode=expanded] > [data-side=sidebar], [data-aa-mode=collapsed] > [data-shell-leading] { z-index:23 }
+[data-aa-mode=drawer] > [data-shell-leading],
+[data-aa-mode=drawer] [data-desktop-topbar-restart],
+[data-aa-mode]:has([data-aa-modal]) [data-desktop-topbar-restart] { display:none!important }
+[data-aa-mode=drawer] > :is([data-sidebar-mask],:has(> [data-slot=sidebar])) { visibility:hidden!important }
+/* Keep native controls above AA's transparent region. Clipping the iframe breaks
+   Chromium's compositing of masked backdrop filters on the conversation header. */
+[data-aa-mode]:not([data-aa-mode=drawer],:has([data-aa-modal])) [data-slot=sidebar] > div {
+  position:relative; z-index:22; background:transparent; pointer-events:none
+}
+[data-aa-mode]:not([data-aa-mode=drawer]) [data-slot=sidebar] > div > :is([data-window-drag],:has(> [data-slot="sidebar.session.action"])),
+[data-aa-mode]:not([data-aa-mode=drawer]) [data-slot=sidebar] nav { pointer-events:auto }
+[data-aa-mode] [data-slot=main], [data-aa-mode] [data-rightbar-col], [data-aa-mode] [data-shell-bottom] { visibility:hidden }
+[data-aa-mode] [data-slot=main] [data-window-drag], [data-aa-mode] [data-rightbar-col] [data-window-drag],
+[data-aa-mode]:has([data-aa-modal]) [data-window-drag],
+[data-aa-mode=drawer] [data-window-drag] {
+  -webkit-app-region:initial!important
+}
+[data-aa-workbench] { position:absolute; inset:var(--dsh-frame-chrome-top,0px) 0 0; pointer-events:none;
+  --aa-width:0px; color:var(--dsw-alias-label-primary,CanvasText) }
+[data-aa-workbench] iframe { display:block; width:100%; height:100%; border:0; background:transparent; pointer-events:auto }
+[data-aa-workbench][data-aa-modal] iframe { -webkit-app-region:no-drag }
+[data-aa-mode]:has([data-aa-modal]) > :is([data-side=sidebar],[data-shell-leading]) { pointer-events:none; z-index:10 }
+[data-aa-workbench]::after { content:""; position:absolute; inset:0 0 auto var(--aa-width); height:8px;
+  pointer-events:none; -webkit-app-region:drag }
+[data-aa-workbench] [role=alert] { position:absolute; inset:0 0 0 var(--aa-width); text-align:center; font-size:14px;
+  padding-top:30vh; background:var(--dsw-alias-bg-base,Canvas); pointer-events:auto }
+[data-aa-workbench] button { margin:12px 4px; padding:7px 14px; border-radius:7px; cursor:pointer; background:var(--dsw-alias-interactive-bg-hover) }
+`

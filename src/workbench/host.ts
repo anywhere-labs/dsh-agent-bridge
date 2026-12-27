@@ -23,6 +23,7 @@ const dynamic = new Map([['devices', 1], ['orches', 1], ['sessions', 2]])
 
 /** Next's desktop export emits one page per pattern. AA reads the real IDs from usePathname. */
 export function assetPath(path: string): string | null {
+  if (path === WORKBENCH + '.txt') return 'index.txt'
   if (path === WORKBENCH || path === WORKBENCH + '/') return 'index.html'
   if (!path.startsWith(WORKBENCH + '/')) return null
   let parts: string[]
@@ -170,13 +171,16 @@ export function installWorkbench(ctx: Context, connector: ConnectorSupervisor) {
     const cloud = cloudTransport(connector)
     scope.effect(() => cloud.dispose, 'AA cloud transport')
     scope.effect(() => local.dispose, 'AA local business connection')
-    scope.effect(() => scope.webServer.register({
-      kind: 'prefix', path: WORKBENCH, auth: 'required',
-      resource: async (request, peer) => {
-        if (peer?.principal.kind !== 'owner') return new Response(null, { status: 403 })
-        return serveWorkbench(new URL(request.url).pathname, controlBase(connector.snapshot()))
-      },
-    }), 'AA desktop export')
+    // Next appends .txt to the base path itself on client navigation back to the home page.
+    for (const route of [{ kind: 'prefix', path: WORKBENCH }, { kind: 'exact', path: WORKBENCH + '.txt' }] as const) {
+      scope.effect(() => scope.webServer.register({
+        ...route, auth: 'required',
+        resource: async (request, peer) => {
+          if (peer?.principal.kind !== 'owner') return new Response(null, { status: 403 })
+          return serveWorkbench(new URL(request.url).pathname, controlBase(connector.snapshot()))
+        },
+      }), 'AA desktop export')
+    }
     scope.connection.fetch.register({ path: PLATFORM, methods: ['POST'], requestBody: 'buffered',
       fetch: request => platformRequest(connector, request, local) })
     scope.connection.fetch.register({ path: PLATFORM + '/local', methods: ['POST'], requestBody: 'buffered', fetch: local.fetch })

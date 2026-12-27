@@ -6,13 +6,16 @@ For development and integration testing. For usage, see the [README](README.md).
 
 ## AA workbench
 
-The client uses `sidebar.brand.name` and `shell.overlay` for switching and loads the same-origin workbench on first use. DSH sessions and the AA Cordis workbench retain separate state. While AA is open, the top 8 pixels replace DSH’s drag regions. Disposal removes the UI, routes and local and cloud connections.
+The client mounts a separate switch button beside `sidebar.brand.name` and loads the same-origin workbench in `shell.overlay` on first use. Returning to DSH hides the workbench and preserves each app’s session state. Disposal removes the button, UI, routes and local and cloud connections.
+
+- DSH provides the desktop sidebar layout and material. In AA mode the plugin routes New Session through `sidebar.session.action` and registers available AA destinations with `sidebar.panellist`. Each side only accepts messages from its expected same-origin window. AA owns routing, lists, accounts, dialogs and conversation content.
+- The plugin observes DSH’s column width and workspace position and passes dimensions and theme tokens to AA. Native controls sit above the transparent area. The sidebar drag regions and the top 8 pixels of the content remain draggable. Avoid clipping the iframe because Chromium truncates the conversation’s masked header blur. AA applies its blur preference and the outer window’s focus state. Narrow windows use AA’s navigation drawer.
 
 - DSH WebServer serves the static export and dynamic route placeholders under `/agents-anywhere/workbench` for authenticated owners only.
 - `/api/agents-anywhere/agent-bridge/workbench` uses the existing supervisor for status, managed actions and the current account's short-lived access token. Admin, refresh and local tunnel credentials stay in the Host. The control transport forwards requests only to the configured service path.
 - The `/local` subroute carries AA MeshCallRpc requests over a Host-owned tunnel scoped to the current device and seven business services. The plugin retains external process ownership boundaries.
 - The `/mesh` subroute carries cloud device updates and remote tunnels. It only connects to same-hostname routers returned by the configured service’s `/auth/router-token` endpoint. HTTPS requires WSS. Changing accounts or Connectors or disabling the integration clears those endpoints and closes the sockets. AA still handles pairing, end-to-end encryption and reconnects through the MeshCall WebSocket option.
-- Normal builds verify `vendor/workbench/aa-web.tgz` and extract it with system `tar`. To refresh it, install AA's `alpha/web-alpha` dependencies and run `AA_SOURCE=/path/to/Agents-Anywhere pnpm run vendor:workbench`. Set `AA_SOURCE_REV` to pin the revision. Only a temporary copy is adapted. Review and commit the archive and manifest together, then run `pnpm run check` and `pnpm pack`. Installing a packed release requires no AA checkout.
+- Normal builds verify `vendor/workbench/aa-web.tgz` and extract it with system `tar`. To refresh it, install AA's `alpha/web-alpha` dependencies and run `AA_SOURCE=/path/to/Agents-Anywhere pnpm run vendor:workbench`. Set `AA_SOURCE_REV` to pin the revision. Only a temporary copy is adapted. Review and commit the archive, manifest and generated `wordmark.ts` together, then run `pnpm run check` and `pnpm pack`. Installing a packed release requires no AA checkout.
 
 ## Path
 

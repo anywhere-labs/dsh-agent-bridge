@@ -1,7 +1,10 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import { BrandWordmark, Menu } from '@deepseek-ai/dsh-client-ui-primitives'
+import { BrandWordmark } from '@deepseek-ai/dsh-client-ui-primitives'
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { bindLayout, workbenchStyles } from './workbench-layout.js'
+import { AaWordmark, registerSidebar } from './workbench-sidebar.js'
+import { workbenchView, type View } from './workbench-view.js'
 import { WORKBENCH } from '../workbench/paths.js'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -11,93 +14,84 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
   }
 }
 
-function visibility() {
-  let active = false
-  const listeners = new Set<() => void>()
-  return {
-    get: () => active,
-    subscribe(listener: () => void) {
-      listeners.add(listener)
-      return () => { listeners.delete(listener) }
-    },
-    set(value: boolean) {
-      active = value
-      for (const listener of listeners) listener()
-    },
+type Props = PropsLocale<'agent-bridge'> & { view: View }
+
+// The brand slot is inside an aria-hidden wrapper and sometimes a native button.
+// Insert a sibling so the shortcut gets its own focus and no-drag region on every platform.
+function mountSwitch(host: HTMLElement, view: View, zh: boolean) {
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.dataset.aaQuickSwitch = ''
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('aria-hidden', 'true')
+  const path = document.createElementNS(svg.namespaceURI, 'path')
+  path.setAttribute('d', 'M3 7h18m-4-4 4 4-4 4M21 17H3m4-4-4 4 4 4')
+  svg.append(path)
+  button.append(svg)
+  const wasInert = host.inert
+  const sync = () => {
+    const { active } = view.get()
+    // Non-macOS DSH renders its wordmark as a New Session button.
+    host.inert = wasInert || active
+    const destination = active ? 'DeepSeek Harness' : 'Agents Anywhere'
+    button.title = (zh ? '切换到 ' : 'Switch to ') + destination
+    button.setAttribute('aria-label', button.title)
+  }
+  sync()
+  const unsubscribe = view.subscribe(sync)
+  button.onclick = () => {
+    // Release the native drawer's focus trap before handing control to AA's drawer.
+    const drawer = host.closest('[data-sidebar-drawer]:not([data-sidebar-collapsed])')
+    drawer?.querySelector<HTMLElement>('[data-sidebar-toggle]')?.click()
+    view.set(!view.get().active)
+  }
+  host.after(button)
+  return () => {
+    unsubscribe()
+    host.inert = wasInert
+    button.remove()
   }
 }
 
-type Props = PropsLocale<'agent-bridge'> & { view: ReturnType<typeof visibility> }
-
 function Title({ view, t }: Props) {
-  const [open, setOpen] = useState(false)
+  const { active } = useSyncExternalStore(view.subscribe, view.get, view.get)
   const marker = useRef<HTMLSpanElement>(null)
-  const trigger = useRef<HTMLElement>(null)
-  const label = t('language') === 'zh' ? '切换工作台' : 'Switch workspace'
-  // SidebarRoot wraps mark and name together in a button (a draggable span on macOS).
-  // Retain that single trigger and restore its native action on disposal.
+  const zh = t('language') === 'zh'
   useLayoutEffect(() => {
     const host = marker.current?.closest('[aria-hidden="true"]')?.parentElement
     if (!host) return
-    trigger.current = host
-    const attrs = ['role', 'aria-label', 'aria-haspopup', 'aria-keyshortcuts', 'aria-expanded', 'tabindex']
-    const original = new Map(attrs.map(name => [name, host.getAttribute(name)]))
     host.dataset.aaSwitch = ''
-    host.setAttribute('role', 'button')
-    host.setAttribute('aria-label', label)
-    host.setAttribute('aria-haspopup', 'menu')
-    host.removeAttribute('aria-keyshortcuts')
-    host.tabIndex = 0
-    const toggle = (event: Event) => {
-      event.preventDefault()
-      event.stopPropagation()
-      setOpen(current => !current)
-    }
-    const keydown = (event: KeyboardEvent) => {
-      if (event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowDown') toggle(event)
-    }
-    host.addEventListener('click', toggle, true)
-    host.addEventListener('keydown', keydown)
+    const unmount = mountSwitch(host, view, zh)
     return () => {
-      host.removeEventListener('click', toggle, true)
-      host.removeEventListener('keydown', keydown)
+      unmount()
       delete host.dataset.aaSwitch
-      for (const [name, value] of original) {
-        if (value === null) host.removeAttribute(name)
-        else host.setAttribute(name, value)
-      }
-      trigger.current = null
     }
-  }, [label])
-  useLayoutEffect(() => trigger.current?.setAttribute('aria-expanded', String(open)), [open, label])
-  return <Menu open={open} onClose={() => setOpen(false)} selectedId="dsh" portal align="start"
-    returnFocus={() => trigger.current} isExternalTrigger={node => !!trigger.current?.contains(node)}
-    items={[{ id: 'dsh', label: 'DeepSeek Harness' }, { id: 'aa', label: 'Agents Anywhere' }]}
-    onSelect={id => { setOpen(false); if (id === 'aa') view.set(true) }}
-    anchor={<span ref={marker} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-      <BrandWordmark includeMark={false} />
-      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <path d="m4 6 4 4 4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-      </svg>
-    </span>} />
+  }, [view, zh])
+  return <span ref={marker} style={{ display: 'inline-flex', alignItems: 'center', minWidth: 0 }}>
+    {active ? <AaWordmark /> : <BrandWordmark includeMark={false} />}
+  </span>
 }
 
 function Workbench({ view, t }: Props) {
-  const active = useSyncExternalStore(view.subscribe, view.get, view.get)
-  const dialog = useRef<HTMLDialogElement>(null)
+  const { active } = useSyncExternalStore(view.subscribe, view.get, view.get)
+  const surface = useRef<HTMLDivElement>(null)
+  const [loaded, setLoaded] = useState(0)
   const frame = useRef<HTMLIFrameElement>(null)
   const [phase, setPhase] = useState<'idle' | 'loading' | 'ready' | 'failed' | 'missing'>('idle')
   const zh = t('language') === 'zh'
   useLayoutEffect(() => {
-    if (active) {
-      if (phase === 'idle') setPhase('loading')
-      dialog.current?.showModal()
-      frame.current?.focus()
-    } else dialog.current?.close()
-  }, [active, phase])
+    if (!active || !surface.current) return
+    if (phase === 'idle') setPhase('loading')
+    view.bind(frame.current?.contentWindow ?? null)
+    frame.current?.focus()
+    const dispose = bindLayout(surface.current, frame.current, view)
+    return () => { view.bind(null); dispose?.() }
+  }, [active, phase, loaded, view])
   useLayoutEffect(() => {
     const receive = (event: MessageEvent) => {
       if (!frame.current || event.source !== frame.current.contentWindow || event.origin !== location.origin) return
+      if (event.data?.type === 'agent-bridge:sidebar') view.sidebar(event.data)
       if (event.data === 'agent-bridge:back') view.set(false)
       if (event.data === 'agent-bridge:ready') setPhase('ready')
       if (event.data === 'agent-bridge:unavailable') setPhase('failed')
@@ -110,12 +104,12 @@ function Workbench({ view, t }: Props) {
     const timer = setTimeout(() => setPhase('failed'), 15000)
     return () => clearTimeout(timer)
   }, [phase])
-  return <dialog data-aa-workbench="" ref={dialog} aria-label="Agents Anywhere"
-    onCancel={event => { event.preventDefault(); view.set(false) }}>
+  return <div data-aa-workbench="" ref={surface} hidden={!active} aria-label="Agents Anywhere">
     {phase === 'loading' || phase === 'ready'
       ? <iframe ref={frame} src={WORKBENCH} title="Agents Anywhere" allow="clipboard-write"
         onLoad={event => {
           // A full navigation to a missing export also fires load, with no AA script to notify the parent.
+          setLoaded(count => count + 1)
           const doc = event.currentTarget.contentDocument
           if (doc?.URL !== 'about:blank' && !doc?.querySelector('script[data-server]')) setPhase('missing')
         }}
@@ -128,11 +122,12 @@ function Workbench({ view, t }: Props) {
       <button onClick={() => view.set(false)}>{zh ? '返回 DSH' : 'Back to DSH'}</button>
       <button onClick={() => setPhase('loading')}>{t('common.retry')}</button>
     </div>}
-  </dialog>
+  </div>
 }
 
 export function registerWorkbench(ctx: Context) {
-  const view = visibility()
+  const view = workbenchView(location.origin)
+  registerSidebar(ctx, view)
   const inject = () => ({ view })
   ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({
     name: 'sidebar.brand.name', priority: -10, locale: 'agent-bridge', inject,
@@ -142,21 +137,7 @@ export function registerWorkbench(ctx: Context) {
   }, Workbench))
   ctx.effect(() => {
     const style = document.createElement('style')
-    style.textContent = `
-      [data-aa-switch] { app-region:no-drag!important; cursor:pointer!important }
-      [data-aa-switch]:focus-visible { outline:2px solid currentColor; border-radius:6px }
-      dialog[data-aa-workbench] { position:fixed; inset:var(--dsh-frame-chrome-top,0px) 0 0; padding:0; margin:0;
-        border:0; width:100%; height:calc(100% - var(--dsh-frame-chrome-top,0px)); max-width:none; max-height:none;
-        background:var(--dsw-alias-bg-base,Canvas); color:var(--dsw-alias-label-primary,CanvasText) }
-      /* Electron hit-tests the top document even through a modal iframe.
-         Only the empty top edge can drag while AA owns the window. */
-      html:has(dialog[data-aa-workbench][open]) [data-window-drag] { -webkit-app-region:initial!important }
-      [data-aa-workbench] iframe { display:block; width:100%; height:100%; border:0; -webkit-app-region:no-drag }
-      dialog[data-aa-workbench][open]::after { content:""; position:absolute; inset:0 0 auto; height:8px;
-        pointer-events:none; -webkit-app-region:drag }
-      [data-aa-workbench] [role=alert] { position:absolute; inset:40% 0 auto; text-align:center; font-size:14px }
-      [data-aa-workbench] button { margin:12px 4px; padding:7px 14px; border-radius:7px; cursor:pointer; background:var(--dsw-alias-interactive-bg-hover) }
-    `
+    style.textContent = workbenchStyles
     document.head.append(style)
     return () => style.remove()
   }, 'AA workbench')

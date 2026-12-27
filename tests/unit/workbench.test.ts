@@ -9,6 +9,8 @@ import { CONTROL, WORKBENCH } from '../../src/workbench/paths.js'
 
 test('AA desktop export maps device, Orches, and session RSC requests to static pages', () => {
   assert.equal(assetPath(WORKBENCH), 'index.html')
+  assert.equal(assetPath(WORKBENCH + '.txt'), 'index.txt')
+  assert.equal(assetPath(WORKBENCH + '.txt/other'), null)
   assert.equal(assetPath(WORKBENCH + '/sessions/this-machine/session-1.txt'), 'sessions/_/_.txt')
   assert.equal(assetPath(WORKBENCH + '/sessions/device/session/__next._tree.txt'), 'sessions/_/_/__next._tree.txt')
   assert.equal(assetPath(WORKBENCH + '/devices/computer'), 'devices/_.html')

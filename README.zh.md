@@ -13,11 +13,13 @@
 
 ## AA 工作台预览
 
-启用本插件并等待 Connector 就绪。展开 DSH 侧边栏，点击左上角标题，选择 **Agents Anywhere**。点击 AA 字标，选择 **DeepSeek Harness** 即可返回。两边保留各自的草稿。在桌面端，拖动 AA 窗口最上沿可移动窗口，顶栏按钮保持可点击。AA 页面里的新建、发送和设备操作会真实生效。
+启用本插件并等待 Connector 就绪。展开侧边栏，点击字标旁的双箭头按钮，即可在 DSH 和 Agents Anywhere 之间切换。两边保留各自的草稿。窄窗口下，打开 AA 导航抽屉，点击双箭头返回 DSH。
+
+桌面宽度下，侧栏沿用 DSH 的布局、背景材质和宽度。新会话按钮和导航项在 AA 中打开对应的 AA 页面。设备、项目、会话列表、账号区和右侧内容均使用 AA 原有组件。AA 内的新建、发送和设备操作会真实生效。
 
 安装包内含 AA Alpha 的 Cordis 工作台，复用插件当前管理或已接入的 Connector 和账号。已有登录状态由 Connector 提供。未登录时可以在 AA 内打开登录弹窗。外部 Connector 仍由原应用管理，账号切换、上下线等操作可能需要在原应用完成。自托管时，MeshCall Router 的公开地址须与控制服务使用相同主机名，HTTPS 部署须使用 WSS。
 
-需要提供 `sidebar.brand.name`、`shell.overlay`、`webServer` 和 `connection` 的 DSH 环境。预览版在 DSH Desktop Beta 中验证。无需修改 DSH、单独安装 AA Alpha 或启用另一个插件。独立桌面端的系统钥匙串、应用升级、CLI 安装等功能不在预览范围内。AA 按浏览器的信任级别运行，临时密钥仅在内存中保存，重启后加密设备可能需要重新配对。
+需要提供 `sidebar.brand.name`、`sidebar.session.action`、`sidebar.panellist`、`shell.overlay`、`webServer` 和 `connection` 的 DSH 环境。预览版在 DSH Desktop Beta 中验证。无需修改 DSH、单独安装 AA Alpha 或启用另一个插件。独立桌面端的系统钥匙串、应用升级、CLI 安装等功能不在预览范围内。AA 按浏览器的信任级别运行，临时密钥仅在内存中保存，重启后加密设备可能需要重新配对。
 
 ## 可以做什么
 

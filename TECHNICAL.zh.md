@@ -6,13 +6,16 @@
 
 ## AA 工作台
 
-客户端通过 `sidebar.brand.name` 和 `shell.overlay` 挂载切换菜单和工作台，首次选择 AA 才加载同源页面。DSH 会话服务和 AA 的 Cordis 工作台各自管理状态。AA 打开时暂停底层 DSH 的窗口拖动区，保留顶部 8 像素用于拖动。插件卸载时移除界面、路由和本地、云端连接。
+客户端在 `sidebar.brand.name` 旁挂载独立的切换按钮，首次进入 AA 才在 `shell.overlay` 加载同源工作台。切回 DSH 后隐藏工作台，两边分别保留会话状态。卸载插件时移除按钮、界面、路由和本地、云端连接。
+
+- 桌面侧栏由 DSH 提供透明材质和布局。插件在 AA 模式下通过 `sidebar.session.action` 接管新会话，按 AA 返回的可用项注册 `sidebar.panellist`。两边只接受指定同源窗口的消息。AA 负责路由、列表、账号、弹窗和正文。
+- 插件观察 DSH 侧栏宽度和工作区起点，将尺寸和主题变量传给 AA。原生按钮位于透明区域上方。保留侧栏的拖动区和正文顶部 8 像素的拖动区。避免裁切 iframe，否则 Chromium 会截断正文顶部的渐变模糊。模糊开关跟随 AA 偏好和外层窗口焦点。窄窗口改用 AA 的导航抽屉。
 
 - `/agents-anywhere/workbench` 通过 DSH WebServer 提供静态导出和动态路由占位页面。仅 DSH owner 可访问。
 - `/api/agents-anywhere/agent-bridge/workbench` 使用现有 Supervisor，读取状态、执行受管操作、为工作台提供当前账号的短期访问令牌。管理凭据、刷新令牌和本地隧道凭据留在 Host。控制面请求仅转发至配置的服务路径。
 - `/local` 子路由将 AA 的 MeshCallRpc 请求交给本机业务隧道，限制为当前设备和七个业务服务。插件不会接管外部进程。
 - `/mesh` 子路由承载 AA 的设备同步和远端隧道。只连接当前控制服务从 `/auth/router-token` 返回的同主机名 Router。HTTPS 服务仅允许 WSS。账号切换、Connector 更换或禁用时关闭连接并清空地址。通过 MeshCall 的 WebSocket 选项接入，配对、端到端加密和重连均由 AA 前端负责。
-- 常规构建使用系统 `tar` 解包经校验的 `vendor/workbench/aa-web.tgz`。更新界面时先在 AA 的 `alpha/web-alpha` 按其说明安装依赖，再执行 `AA_SOURCE=/path/to/Agents-Anywhere pnpm run vendor:workbench`。可通过 `AA_SOURCE_REV` 选择提交。构建只处理临时副本。一起审查并提交归档和 manifest，运行 `pnpm run check` 及 `pnpm pack`。安装打好的包不需要 AA 源码。
+- 常规构建使用系统 `tar` 解包经校验的 `vendor/workbench/aa-web.tgz`。更新界面时先在 AA 的 `alpha/web-alpha` 按其说明安装依赖，再执行 `AA_SOURCE=/path/to/Agents-Anywhere pnpm run vendor:workbench`。可通过 `AA_SOURCE_REV` 选择提交。构建只处理临时副本。一起审查并提交归档、manifest 和生成的 `wordmark.ts`，运行 `pnpm run check` 及 `pnpm pack`。安装打好的包不需要 AA 源码。
 
 ## 链路
 

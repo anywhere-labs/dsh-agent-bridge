@@ -1,0 +1,62 @@
+/* The DSH AppFrame owns the material and geometry. AA only paints the list and account content. */
+html[data-dsh-shell], html[data-dsh-shell] body,
+html[data-dsh-shell] [data-workbench-shell],
+html[data-dsh-shell] [data-slot="sidebar-inner"] {
+  background: transparent !important;
+}
+html[data-dsh-shell] [data-workbench-shell] {
+  --sidebar-width: var(--dsh-column) !important;
+}
+html[data-dsh-shell] [data-slot="sidebar-gap"],
+html[data-dsh-shell] [data-slot="sidebar-container"] {
+  transition: none !important;
+}
+html[data-dsh-shell] [data-slot="sidebar-container"][data-side="left"] {
+  top: var(--dsh-list-top);
+  height: auto;
+  border: 0;
+}
+html[data-dsh-shell] [data-sidebar="header"],
+html[data-dsh-shell] [data-dsh-nav],
+html[data-dsh-shell] [data-dsh-resize] {
+  display: none !important;
+}
+html[data-dsh-shell] [data-sidebar-pane="home"] > [data-sidebar="group"] {
+  padding-block: 0;
+}
+html[data-dsh-shell] [data-sidebar="group-label"] {
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--dsh-caption);
+}
+html[data-dsh-shell] [data-sidebar="menu-button"] {
+  gap: 6px;
+  border-radius: var(--dsh-radius, 12px);
+}
+html[data-dsh-shell] [data-sidebar="group-label"] > div:first-child { flex: 1; }
+[data-dsh-search] { display: none; }
+html[data-dsh-shell] [data-dsh-search] {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-left: auto;
+  border-radius: 8px;
+  cursor: pointer;
+}
+html[data-dsh-shell] [data-dsh-search]:hover { background: var(--dsh-hover); }
+html[data-dsh-shell="collapsed"] [data-slot="sidebar"] {
+  display: none !important;
+}
+html[data-dsh-shell="collapsed"] [data-slot="conversation-header"] .desktop-drag {
+  padding-left: max(16px, var(--dsh-leading, 0px));
+}
+html[data-dsh-shell] .desktop-top-drag-strip { pointer-events: none; }
+html[data-dsh-shell] [data-slot="sidebar-inner"] {
+  color: var(--dsh-ink, var(--sidebar-foreground));
+  --foreground: var(--dsh-ink);
+  --sidebar-accent-foreground: var(--dsh-ink);
+  --sidebar-foreground: var(--dsh-ink, var(--foreground));
+  --muted-foreground: var(--dsh-caption, var(--foreground));
+  --sidebar-accent: var(--dsh-hover, var(--accent));
+}
