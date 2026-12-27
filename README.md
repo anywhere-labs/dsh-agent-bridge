@@ -11,6 +11,14 @@ There are two ways to connect:
 - **Local MeshCall Router (default, for Agents Anywhere Connector & programmatic clients)**: the plugin starts an embedded `meshcall-router` on `127.0.0.1` (`routerPort: 0` ephemeral by default, configurable via `routerPort` or `DSH_AGENT_BRIDGE_PORT`) with a `0600` dual API-key auth file (no anonymous access), mounts `aap.v1.Agents`, `aap.v1.Sessions`, and `aa.dsh.bridge.v1.Acp` under the instance's UUID `instance_id`, and publishes a `0600` discovery record at `~/.agents-anywhere/dsh-agent-bridge/endpoints/<instance_id>.json`. Any MeshCall client (including AA Connector) can connect directly with `Mesh.connect(new Router(record.router_url), { token: record.token })`, or use `@agents-anywhere/dsh-agent-bridge/client`. See [Connecting from other programs](#connecting-from-other-programs).
 - **ACP / AAP v0.1 over stdio (auto-detected by default)**: an ACP or AAP application/script runs the generated launcher (`dsh-agent-bridge`) without extra flags; it inspects the first frame (`--protocol auto`, default) to speak either ACP JSON-RPC or multiplexed AAP v0.1 NDJSON, and also accepts explicit `--protocol acp` or `--protocol aap`.
 
+## AA workbench preview
+
+Enable this plugin and wait for the Connector to be ready. Expand the DSH sidebar, click the title and choose **Agents Anywhere**. Click the AA wordmark and choose **DeepSeek Harness** to return. Each workspace retains its drafts. Creating sessions, sending messages and managing devices in AA are live actions.
+
+The package includes the AA Alpha Cordis workbench. It uses the plugin’s managed or attached Connector and its existing account. If signed out, use the AA sign-in dialog. For an externally owned Connector, account and connectivity changes may require the owning app.
+
+The workbench requires the DSH `sidebar.brand.name` and `shell.overlay` slots and the `webServer` and `connection` services. Tested in DSH Desktop Beta. No host changes, extra plugin or separate AA Alpha installation are required. Native keychain support, app updates and CLI installation are outside this preview. AA uses browser trust and keeps temporary secrets in memory. Encrypted devices may require pairing again after a restart.
+
 ## What it does
 
 These capabilities are exposed through ACP. How tool cards, forms, plans and menus are displayed and used depends on the client implementation.
@@ -136,7 +144,7 @@ The plugin's own log lines are in the DSH log and start with `agent-bridge`.
 
 ## Data and security
 
-- All communication stays on this computer. It does not pass through the Agents Anywhere Server and needs no account.
+- The local ACP and AAP bridge needs no AA account. Cloud features in the AA workbench contact the configured Connector’s service. The workbench and plugin routes require an authenticated DSH owner.
 - The embedded `meshcall-router` binds strictly to `127.0.0.1` with a `0600` auth file containing no `anonymous` permissions and two scoped 256-bit API keys (`server` restricted to registering `instance_id`, `client` restricted to calling the bridge services and `meshcall.router.v1.Registry/*`).
 - Discovery records (`endpoints/<instance_id>.json`) are written atomically with `0600` permissions (owner-only readable) and regenerated on every DSH startup.
 - A local user who can run the launcher or read `0600` endpoint records can use every DSH session on this computer, just as in DSH Desktop; so can the programs that user runs through the client API.

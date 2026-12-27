@@ -1889,6 +1889,11 @@ export class ConnectorSupervisor {
       return { serverUrl, accessToken: tokenRes.access_token }
     }
 
+    return this.withActiveConnector(fromMesh)
+  }
+
+  /** Share the plugin's existing Connector selection. A delegated process remains externally owned. */
+  private async withActiveConnector<T>(fromMesh: (mesh: Mesh, serverUrl?: string | null) => Promise<T>): Promise<T> {
     if (this.ownership === 'managed' && this.adminMesh && this.child) {
       return await fromMesh(this.adminMesh, this.status?.serverUrl)
     }
@@ -1908,6 +1913,37 @@ export class ConnectorSupervisor {
       }
     }
     throw new MobileLoginError('connector_unavailable', 400, 'Connector 未运行或尚未登录。')
+  }
+
+  /** AA's short-lived business tunnel, scoped by Connector. Never expose the administrative connection. */
+  async workbenchTunnel() {
+    return this.withActiveConnector(async mesh => {
+      const tunnel = await mesh.unary<object, {
+        router_url: string; http_url: string | null; credential: string; device_id: string; expires_at: string
+      }>(LOCAL_ADMIN_SERVICE, 'open_local_tunnel', {
+        ttl_seconds: 900, principal: 'dsh-agent-bridge-workbench',
+      }, { timeoutMs: RPC_TIMEOUT_MS })
+      return {
+        routerUrl: tunnel.router_url, httpUrl: tunnel.http_url, credential: tunnel.credential,
+        deviceId: tunnel.device_id, expiresAt: tunnel.expires_at,
+      }
+    })
+  }
+
+  async workbenchAccess() {
+    return this.withActiveConnector(async mesh => {
+      const { access_token, access_level, expires_at, server_url, user_id } = await mesh.unary<object, {
+        access_token: string; access_level: string; expires_at: string | null; server_url: string; user_id: string
+      }>(LOCAL_ADMIN_SERVICE, 'get_access_token', { min_validity_seconds: 60 }, { timeoutMs: RPC_TIMEOUT_MS })
+      if (!this.status?.loggedIn || user_id !== this.status.user?.id || server_url !== this.status.serverUrl) {
+        throw new Error('Connector account changed')
+      }
+      return { access_token, access_level, expires_at, server_url, user_id }
+    })
+  }
+
+  async workbenchAuthStatus() {
+    return this.withActiveConnector(mesh => mesh.unary(LOCAL_ADMIN_SERVICE, 'auth_status', {}, { timeoutMs: RPC_TIMEOUT_MS }))
   }
 
   async createMobileLoginQr(): Promise<ConnectorMobileLoginSnapshot> {

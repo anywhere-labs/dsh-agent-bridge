@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import test from 'node:test'
+import type { ConnectorSupervisor } from '../../src/connector-supervisor.js'
+import { assetPath, controlRequest, platformRequest } from '../../src/workbench/host.js'
+import { localTransport } from '../../src/workbench/local.js'
+import { CONTROL, WORKBENCH } from '../../src/workbench/paths.js'
+
+test('AA desktop export maps device, Orches, and session RSC requests to static pages', () => {
+  assert.equal(assetPath(WORKBENCH), 'index.html')
+  assert.equal(assetPath(WORKBENCH + '/sessions/this-machine/session-1.txt'), 'sessions/_/_.txt')
+  assert.equal(assetPath(WORKBENCH + '/sessions/device/session/__next._tree.txt'), 'sessions/_/_/__next._tree.txt')
+  assert.equal(assetPath(WORKBENCH + '/devices/computer'), 'devices/_.html')
+  assert.equal(assetPath(WORKBENCH + '/orches/conv-1'), 'orches/_.html')
+  assert.equal(assetPath(WORKBENCH + '/_next/chunks/%5Bid%5D.js'), '_next/chunks/[id].js')
+  assert.equal(assetPath(WORKBENCH + '/%2e%2e/index.js'), null)
+  assert.equal(assetPath(WORKBENCH + '/a%2fb.js'), null)
+  assert.equal(assetPath('/etc/hosts'), null)
+})
+
+test('delegated AA observes the same switch, account and control server without exposing admin state', async () => {
+  const state = {
+    settings: { enabled: true, serverUrl: '' }, ownership: 'delegated', pairings: [],
+    status: { pid: 42, serverUrl: 'https://control.example/api/control', loggedIn: true, user: { id: 'fixture' } },
+    dataDir: '/private',
+  }
+  const supervisor = { snapshot: () => state, onStateChanged: () => () => {} } as unknown as ConnectorSupervisor
+  const local = localTransport(supervisor)
+  const read = () => platformRequest(supervisor, new Request('http://localhost', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'state' }),
+  }), local)
+  try {
+    const response = await read()
+    const snapshot = await response.json() as { ownership: string; status: { logged_in: boolean }; controlUrl: string }
+    assert.equal(snapshot.ownership, 'attached')
+    assert.equal(snapshot.status.logged_in, true)
+    assert.equal(snapshot.controlUrl, state.status.serverUrl)
+    assert.equal(JSON.stringify(snapshot).includes('/private'), false)
+    state.settings.enabled = false
+    assert.equal((await read()).status, 503)
+  } finally {
+    await local.dispose()
+  }
+})
+
+test('control transport pins its destination, filters DSH headers and rejects redirects', async () => {
+  let calls = 0
+  const server = createServer((req, res) => {
+    calls++
+    assert.equal(req.headers.cookie, undefined)
+    assert.equal(req.headers.authorization, 'Bearer example')
+    assert.equal(req.headers['x-dsh-test'], undefined)
+    if (req.url === '/control/redirect') res.writeHead(302, { location: '/control/other' })
+    res.end('{}')
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  try {
+    const address = server.address()
+    assert.ok(address && typeof address === 'object')
+    const base = 'http://127.0.0.1:' + address.port + '/control'
+    const c = { snapshot: () => ({ ownership: 'managed', settings: { enabled: true, serverUrl: base } }) } as ConnectorSupervisor
+    const send = (target: string) => controlRequest(c, new Request('http://localhost' + CONTROL, {
+      method: 'POST', headers: {
+        'x-aa-target': target, 'x-aa-method': 'GET', 'x-aa-authorization': 'Bearer example',
+        cookie: 'test', authorization: 'Bearer dsh', 'x-dsh-test': 'private',
+      },
+    }))
+    assert.equal((await send(base + '/account')).status, 200)
+    assert.equal((await send(base + '/redirect')).status, 502)
+    assert.equal((await send(base + '/../../other')).status, 403)
+    assert.equal((await send('https://example.com/control/other')).status, 403)
+    assert.equal(calls, 2)
+  } finally {
+    server.close()
+  }
+})

@@ -18,6 +18,7 @@ import { fromCordis } from './host/log.js'
 import { ConnectorBootstrapLogs } from './logs/connector-logs.js'
 import { RuntimeLogStore } from './logs/runtime-logs.js'
 import { startupFailureDiagnostic } from './logs/sanitize.js'
+import { installWorkbench } from './workbench/host.js'
 import { installManagement } from './management.js'
 import type { StartupFailureDiagnostic } from './management-contract.js'
 import { defaultHome, logsDirectory } from './paths.js'
@@ -124,6 +125,7 @@ export function apply(ctx: Context, config: Config): void {
     }
   })
   const proxy = installConnectorProxy(ctx, { home, connector, connectorDataDir, log: pluginLog })
+  installWorkbench(ctx, connector)
   installManagement(ctx, bridge, home, bridgeStarted, connector, {
     runtimeLogs,
     bootstrapLogsDir: bridgeLogsDir,

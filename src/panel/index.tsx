@@ -4,6 +4,7 @@ import type {} from '@deepseek-ai/dsh-client-connection/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
+import { registerWorkbench } from './workbench.js'
 import { registerBridgeEntries } from './entries.js'
 import { BRIDGE_PACKAGE_NAME } from './entry-registry.js'
 import { PANEL_LOCALE_DICTS } from './i18n.js'
@@ -22,6 +23,7 @@ export function apply(ctx: Context): void {
   const t = ctx.locale.bind('agent-bridge')
   const placement = createBridgePlacement()
 
+  registerWorkbench(ctx)
   registerBridgeEntries(ctx, { label: () => t('title'), placement })
 
   ctx.effect(() => {

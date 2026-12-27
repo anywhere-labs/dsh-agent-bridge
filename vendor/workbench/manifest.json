@@ -1,0 +1,6 @@
+{
+  "web": "alpha/web-alpha",
+  "commit": "36a748246fd145ac3bf87b2db42c2c6b56872a2b",
+  "base": "/agents-anywhere/workbench",
+  "sha256": "bcea091d6368e63912b2f28d0ee5fd84be45550862d5502c8922934403da9bad"
+}

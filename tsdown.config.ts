@@ -94,6 +94,12 @@ export default defineConfig([{
     intro: 'var module = { exports: {} }; var exports = module.exports;',
   },
 }, {
+  name: 'workbench',
+  entry: { 'aa-platform': 'src/workbench/platform.ts' },
+  tsconfig: 'tsconfig.host.json',
+  outDir: 'lib', platform: 'browser', format: 'iife', target: 'es2022', clean: false, dts: false,
+  outExtensions: () => ({ js: '.js' }),
+}, {
   name: 'connector',
   entry: { connector: 'src/connector-entry.ts' },
   tsconfig: 'tsconfig.host.json',

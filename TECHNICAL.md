@@ -4,6 +4,15 @@
 
 For development and integration testing. For usage, see the [README](README.md).
 
+## AA workbench
+
+The client uses `sidebar.brand.name` and `shell.overlay` for switching and loads the same-origin workbench on first use. DSH sessions and the AA Cordis workbench retain separate state. Disposal removes the UI, routes and local business connection.
+
+- DSH WebServer serves the static export and dynamic route placeholders under `/agents-anywhere/workbench` for authenticated owners only.
+- `/api/agents-anywhere/agent-bridge/workbench` uses the existing supervisor for status, managed actions and the current account's short-lived access token. Admin, refresh and local tunnel credentials stay in the Host. The control transport forwards requests only to the configured service path.
+- The `/local` subroute carries AA MeshCallRpc requests over a Host-owned tunnel scoped to the current device and seven business services. Remote devices keep AA’s transport and pairing flow. The plugin retains external process ownership boundaries.
+- Normal builds verify `vendor/workbench/aa-web.tgz` and extract it with system `tar`. To refresh it, install AA's `alpha/web-alpha` dependencies and run `AA_SOURCE=/path/to/Agents-Anywhere pnpm run vendor:workbench`. Set `AA_SOURCE_REV` to pin the revision. Only a temporary copy is adapted. Review and commit the archive and manifest together, then run `pnpm run check` and `pnpm pack`. Installing a packed release requires no AA checkout.
+
 ## Path
 
 ```text

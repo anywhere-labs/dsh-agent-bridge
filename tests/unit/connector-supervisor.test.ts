@@ -14,6 +14,8 @@ import { BUNDLED_CONNECTOR_META } from '../../src/connector-bundled-meta.js'
 import { ConnectorSupervisor, resolveLoginServerUrl, sanitizeAvatarUrl, type RemoteUserProfile } from '../../src/connector-supervisor.js'
 import type { DesktopDetection, DesktopLaunchTarget } from '../../src/desktop/detect.js'
 import { V3_DESKTOP_PROTOCOL } from '../../src/desktop/launch.js'
+import { localTransport } from '../../src/workbench/local.js'
+import { platformRequest } from '../../src/workbench/host.js'
 import { processAlive } from '../../src/endpoint.js'
 
 const LOCAL_ADMIN_SERVICE = 'aa.v3.LocalAdmin'
@@ -217,6 +219,25 @@ test('ConnectorSupervisor spawns real lib/connector.js, exposes token-free statu
     assert.equal(started.status.connectorVersion, BUNDLED_CONNECTOR_META.version)
     assert.equal(started.status.loggedIn, false)
     assert.equal(started.status.connection, 'offline')
+
+    const local = localTransport(supervisor)
+    try {
+      const request = (body: object) => new Request('http://localhost/api/agent-bridge', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      })
+      const response = await platformRequest(supervisor, request({ action: 'tunnel' }), local)
+      const tunnel = await response.json() as { deviceId: string }
+      assert.deepEqual(Object.keys(tunnel).sort(), ['deviceId', 'expiresAt'])
+      const list = { kind: 'unary', device: tunnel.deviceId, service: 'aa.v3.Agents', method: 'list', params: {} }
+      const agents = await (await local.fetch(request(list))).json() as { value: { agents: unknown[] } }
+      assert.ok(agents.value.agents.length > 0)
+      assert.equal((await local.fetch(request({ ...list, device: 'other' }))).status, 403)
+      assert.equal((await local.fetch(request({ ...list, service: LOCAL_ADMIN_SERVICE }))).status, 400)
+      assert.equal((await platformRequest(supervisor, request({ action: 'restart' }), local)).status, 400)
+      assert.equal(supervisor.snapshot().status?.pid, childPid)
+    } finally {
+      await local.dispose()
+    }
 
     const discovery = JSON.parse(await readFile(join(dataDir, 'local-admin.json'), 'utf8')) as { admin_token?: string }
     assert.ok(discovery.admin_token)

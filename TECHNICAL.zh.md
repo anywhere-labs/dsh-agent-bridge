@@ -4,6 +4,15 @@
 
 面向开发和联调。使用方法见 [README](README.zh.md)。
 
+## AA 工作台
+
+客户端通过 `sidebar.brand.name` 和 `shell.overlay` 挂载切换菜单和工作台，首次选择 AA 才加载同源页面。DSH 会话服务和 AA 的 Cordis 工作台各自管理状态。插件卸载时移除界面、路由和本地业务连接。
+
+- `/agents-anywhere/workbench` 通过 DSH WebServer 提供静态导出和动态路由占位页面。仅 DSH owner 可访问。
+- `/api/agents-anywhere/agent-bridge/workbench` 使用现有 Supervisor，读取状态、执行受管操作、为工作台提供当前账号的短期访问令牌。管理凭据、刷新令牌和本地隧道凭据留在 Host。控制面请求仅转发至配置的服务路径。
+- `/local` 子路由将 AA 的 MeshCallRpc 请求交给本机业务隧道，限制为当前设备和七个业务服务。远端设备使用 AA 自身的传输及配对流程。插件不会接管外部进程。
+- 常规构建使用系统 `tar` 解包经校验的 `vendor/workbench/aa-web.tgz`。更新界面时先在 AA 的 `alpha/web-alpha` 按其说明安装依赖，再执行 `AA_SOURCE=/path/to/Agents-Anywhere pnpm run vendor:workbench`。可通过 `AA_SOURCE_REV` 选择提交。构建只处理临时副本。一起审查并提交归档和 manifest，运行 `pnpm run check` 及 `pnpm pack`。安装打好的包不需要 AA 源码。
+
 ## 链路
 
 ```text

@@ -11,6 +11,14 @@
 - **本机 MeshCall Router（默认开启，供 Agents Anywhere Connector 与程序直连）**：插件随启动在 `127.0.0.1` 拉起一个内嵌 `meshcall-router`（默认随机端口 `routerPort: 0`，可通过 `routerPort` 或环境变量 `DSH_AGENT_BRIDGE_PORT` 指定），配合无 `anonymous` 权限的 `0600` 双 API Key 鉴权文件，在实例 UUID `instance_id` 下同时挂载 `aap.v1.Agents`、`aap.v1.Sessions` 与 `aa.dsh.bridge.v1.Acp`，并在 `~/.agents-anywhere/dsh-agent-bridge/endpoints/<instance_id>.json` 写入 `0600` 发现记录。AA Connector 等任意 MeshCall 客户端可直接通过 `Mesh.connect(new Router(record.router_url), { token: record.token })` 接入，也可使用 `@agents-anywhere/dsh-agent-bridge/client`，见[从其他程序连接](#从其他程序连接)。
 - **ACP / AAP v0.1 stdio（默认自动识别）**：支持 ACP 或 AAP 的应用和脚本直接运行同一启动脚本（`dsh-agent-bridge`），默认以 `--protocol auto` 按首帧自动识别 ACP JSON-RPC 或多路复用 AAP v0.1 NDJSON，也支持显式指定 `--protocol acp` 或 `--protocol aap`。
 
+## AA 工作台预览
+
+启用本插件并等待 Connector 就绪。展开 DSH 侧边栏，点击左上角标题，选择 **Agents Anywhere**。点击 AA 字标，选择 **DeepSeek Harness** 即可返回。两边保留各自的草稿。AA 页面里的新建、发送和设备操作会真实生效。
+
+安装包内含 AA Alpha 的 Cordis 工作台，复用插件当前管理或已接入的 Connector 和账号。已有登录状态由 Connector 提供。未登录时可以在 AA 内打开登录弹窗。外部 Connector 仍由原应用管理，账号切换、上下线等操作可能需要在原应用完成。
+
+需要提供 `sidebar.brand.name`、`shell.overlay`、`webServer` 和 `connection` 的 DSH 环境。预览版在 DSH Desktop Beta 中验证。无需修改 DSH、单独安装 AA Alpha 或启用另一个插件。独立桌面端的系统钥匙串、应用升级、CLI 安装等功能不在预览范围内。AA 按浏览器的信任级别运行，临时密钥仅在内存中保存，重启后加密设备可能需要重新配对。
+
 ## 可以做什么
 
 以下能力通过 ACP 提供。工具卡片、表单、计划和菜单等具体展示与交互取决于客户端的实现。
@@ -136,7 +144,7 @@ DSH 加载插件后，会在本机写入一个启动脚本：
 
 ## 数据与安全
 
-- 所有通信只在本机进行，不经过 Agents Anywhere Server，也不需要账号。
+- 本机 ACP 和 AAP 桥接无需 AA 账号。打开 AA 工作台后，云端功能会连接当前 Connector 对应的服务。只有通过 DSH 认证的所有者才能加载工作台和调用插件接口。
 - 内嵌 `meshcall-router` 仅监听 `127.0.0.1`，配合无 `anonymous` 权限的 `0600` 鉴权文件与两套 256-bit 随机 API Key（`server` key 仅可注册绑定该 `instance_id` 的服务；`client` key 仅可调用桥接服务与 `meshcall.router.v1.Registry/*`）。
 - 发现记录（`endpoints/<instance_id>.json`）以 `0600` 权限原子写入（仅当前用户可读），每次 DSH 启动都会重新生成。
 - 能运行启动脚本或读取 `0600` 端点记录的本机用户，可以像在 DSH Desktop 里一样使用这台电脑上的所有 DSH 会话；这个用户通过客户端接口运行的程序也一样。

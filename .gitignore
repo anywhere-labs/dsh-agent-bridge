@@ -5,3 +5,4 @@ coverage/
 !vendor/aap/*.tgz
 !vendor/connector/*.tgz
 .DS_Store
+!vendor/workbench/*.tgz
