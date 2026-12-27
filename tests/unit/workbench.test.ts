@@ -19,6 +19,18 @@ test('AA desktop export maps device, Orches, and session RSC requests to static 
   assert.equal(assetPath('/etc/hosts'), null)
 })
 
+test('AA session IDs are opaque on initial navigation, Next prefetch and reload', () => {
+  for (const id of ['claude%3Ases_mock_1', 'codex:ses_mock_2', 'dsh%3Afoo%2520bar']) {
+    const route = WORKBENCH + '/sessions/dev%3A1/' + id
+    assert.equal(assetPath(route), 'sessions/_/_.html')
+    assert.equal(assetPath(route + '.txt'), 'sessions/_/_.txt')
+    assert.equal(assetPath(route + '/__next._full.txt'), 'sessions/_/_/__next._full.txt')
+  }
+  assert.equal(assetPath(WORKBENCH + '/sessions/one/%2e%2e'), null)
+  assert.equal(assetPath(WORKBENCH + '/sessions/one/id/extra%3Adata.txt'), null)
+  assert.equal(assetPath(WORKBENCH + '/_next/static/chunks/chunk%3A1.js'), null)
+})
+
 test('delegated AA observes the same switch, account and control server without exposing admin state', async () => {
   const state = {
     settings: { enabled: true, serverUrl: '' }, ownership: 'delegated', pairings: [],

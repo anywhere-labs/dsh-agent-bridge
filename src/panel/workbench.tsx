@@ -86,7 +86,7 @@ function Workbench({ view, t }: Props) {
   const active = useSyncExternalStore(view.subscribe, view.get, view.get)
   const dialog = useRef<HTMLDialogElement>(null)
   const frame = useRef<HTMLIFrameElement>(null)
-  const [phase, setPhase] = useState<'idle' | 'loading' | 'ready' | 'failed'>('idle')
+  const [phase, setPhase] = useState<'idle' | 'loading' | 'ready' | 'failed' | 'missing'>('idle')
   const zh = t('language') === 'zh'
   useLayoutEffect(() => {
     if (active) {
@@ -114,10 +114,17 @@ function Workbench({ view, t }: Props) {
     onCancel={event => { event.preventDefault(); view.set(false) }}>
     {phase === 'loading' || phase === 'ready'
       ? <iframe ref={frame} src={WORKBENCH} title="Agents Anywhere" allow="clipboard-write"
+        onLoad={event => {
+          // A full navigation to a missing export also fires load, with no AA script to notify the parent.
+          const doc = event.currentTarget.contentDocument
+          if (doc?.URL !== 'about:blank' && !doc?.querySelector('script[data-server]')) setPhase('missing')
+        }}
         sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox" />
       : null}
-    {phase === 'failed' && <div role="alert">
-      <p>{zh ? '无法连接 AA。请检查插件中的 Connector 是否已启用并就绪。' : 'Check that the plugin’s Connector is enabled and ready.'}</p>
+    {(phase === 'failed' || phase === 'missing') && <div role="alert">
+      <p>{phase === 'missing'
+        ? (zh ? 'AA 页面加载失败。可以重新打开工作台，或返回 DSH。' : 'The AA page failed to load. Reopen the workbench or return to DSH.')
+        : (zh ? '无法连接 AA。请检查插件中的 Connector 是否已启用并就绪。' : 'Check that the plugin’s Connector is enabled and ready.')}</p>
       <button onClick={() => view.set(false)}>{zh ? '返回 DSH' : 'Back to DSH'}</button>
       <button onClick={() => setPhase('loading')}>{t('common.retry')}</button>
     </div>}

@@ -28,11 +28,16 @@ export function assetPath(path: string): string | null {
   try {
     parts = path.slice(WORKBENCH.length + 1).split('/').map(decodeURIComponent)
   } catch { return null }
-  if (parts.some(p => !p || p === '.' || p === '..' || /[\\/:?#%\0]/u.test(p))) return null
+  if (parts.some(p => !p || p === '.' || p === '..' || /[\\/\0]/u.test(p))) return null
   const count = dynamic.get(parts[0]!) ?? 0
   if (count && parts.length > count && !parts[1]?.startsWith('__next.')) {
-    for (let i = 1; i <= count; i++) parts[i] = '_' + (parts[i]!.match(/\.(txt|html)$/u)?.[0] ?? '')
+    // AA IDs such as "claude:ses_1" are URL parameters, never filenames.
+    // Keep only a terminal payload suffix and validate the resulting static path.
+    const suffix = parts.length === count + 1 ? parts[count]!.match(/\.(txt|html)$/u)?.[0] : ''
+    parts.fill('_', 1, count + 1)
+    parts[count] += suffix ?? ''
   }
+  if (parts.some(p => /[:?#%]/u.test(p))) return null
   const name = parts.join('/')
   return extname(name) ? name : name + '.html'
 }
