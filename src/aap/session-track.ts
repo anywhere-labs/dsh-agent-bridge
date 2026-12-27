@@ -34,7 +34,7 @@ function parseInbox(value: unknown): InboxMirror {
 }
 
 export interface SessionTrackCallbacks {
-  refreshSessionMeta(sessionId: string): Promise<void>
+  refreshSessionMeta(sessionId: string): void
   isStreamOptimizationEnabled?(): boolean
   onTodosUpdated?(sessionId: string, entries: ReturnType<typeof dshTodosToChecklist>): void
   onPlanUpdated?(sessionId: string, plan: PlanDocumentUpdate): void
@@ -387,7 +387,7 @@ export class DshSessionTrack {
 
     if (event.type === 'turn/start') {
       this.engine.setSessionStatus(this.sessionId, 'running', isoInstant(event.time))
-      void this.callbacks.refreshSessionMeta(this.sessionId)
+      this.callbacks.refreshSessionMeta(this.sessionId)
     } else if (event.type === 'turn/end') {
       const liveRunning = this.host.live(this.sessionId)?.status === 'running'
       const lastTurn = this.projector.getTurnsSorted().at(-1)
@@ -398,7 +398,7 @@ export class DshSessionTrack {
           : 'idle'
       this.engine.setSessionStatus(this.sessionId, nextStatus, isoInstant(event.time))
       this.syncTurnCount()
-      void this.callbacks.refreshSessionMeta(this.sessionId)
+      this.callbacks.refreshSessionMeta(this.sessionId)
     }
 
     if (mutation.titleChanged) {
@@ -448,7 +448,7 @@ export class DshSessionTrack {
     }
 
     if (mutation.configChanged) {
-      void this.callbacks.refreshSessionMeta(this.sessionId)
+      this.callbacks.refreshSessionMeta(this.sessionId)
     }
   }
 

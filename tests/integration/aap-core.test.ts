@@ -445,3 +445,70 @@ test('AAP core: excludes deleted-workspace sessions and syncs workspace deletion
     await fixture.close()
   }
 })
+
+test('AAP core: snapshot metadata follows a replaced or retired agent', async () => {
+  const fixture = await startHost()
+  const host = new DshHost(fixture.ctx, silentLog)
+  const hub = new InteractionHub(fixture.ctx, silentLog)
+  const handler = new DshAapHandler(host, hub, silentLog)
+  try {
+    const { session } = await handler.createSession({ cwd: fixture.workspace }, {})
+    const sessionId = session.id
+    await handler.send({ session_id: sessionId, client_msg_id: 'live', parts: [{ type: 'text', text: '分段' }] }, {})
+    await waitFor(() => fixture.adapter.midway.reached > 0 && handler.engine.getSession(sessionId).status === 'running')
+    const original = host.live(sessionId)
+    assert.ok(original)
+    host.agentTeams = () => ({
+      isEnabled(agent) {
+        if (agent !== host.live(sessionId)) throw new Error('subagent tree access requires the exact live caller')
+        return true
+      },
+      async setEnabled() {},
+    })
+    // A new instance can take over the same session, or the host can retire it entirely.
+    for (const next of [new Proxy(original, {}), undefined]) {
+      const previous = host.live(sessionId)
+      host.commands = async agent => {
+        assert.equal(agent, previous)
+        host.live = () => next
+        return []
+      }
+      const snap = await handler.getSnapshot({ session_id: sessionId }, {})
+      assert.equal(snap.session.selections.find(s => s.id === OPTION.team)?.value, Boolean(next))
+    }
+  } finally {
+    fixture.adapter.midway.open()
+    handler.close()
+    await hub.close()
+    await fixture.close()
+  }
+})
+
+test('AAP core: a failed turn/end metadata refresh does not stop the session', async () => {
+  const fixture = await startHost()
+  const host = new DshHost(fixture.ctx, silentLog)
+  const hub = new InteractionHub(fixture.ctx, silentLog)
+  const failure = new Error('command catalog unavailable')
+  const errors: unknown[] = []
+  const handler = new DshAapHandler(host, hub, { ...silentLog, debug: (_, error) => errors.push(error) })
+  try {
+    const { session } = await handler.createSession({ cwd: fixture.workspace }, {})
+    const sessionId = session.id
+    await handler.send({ session_id: sessionId, client_msg_id: 'end', parts: [{ type: 'text', text: '分段' }] }, {})
+    await waitFor(() => fixture.adapter.midway.reached > 0 && handler.engine.getSession(sessionId).status === 'running')
+    const commands = host.commands
+    host.commands = async () => { throw failure }
+    fixture.adapter.midway.open()
+    await waitFor(() => errors.includes(failure))
+    await assert.rejects(handler.getSnapshot({ session_id: sessionId }, {}), failure)
+    host.commands = commands
+    const snap = await handler.getSnapshot({ session_id: sessionId }, {})
+    assert.equal(snap.turns.at(-1)?.status, 'completed')
+    assert.equal(snap.session.status, 'idle')
+  } finally {
+    fixture.adapter.midway.open()
+    handler.close()
+    await hub.close()
+    await fixture.close()
+  }
+})

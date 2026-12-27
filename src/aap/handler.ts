@@ -1170,7 +1170,7 @@ export class DshAapHandler implements AapHandler {
     this.pendingInteractions.delete(params.interaction_id)
 
     const settled = await entry.event.settle(outcome)
-    void this.refreshSessionMeta(params.session_id)
+    this.refreshSessionMetaInBackground(params.session_id)
     if (!settled) {
       throw new AapError('interaction_closed', `Interaction '${params.interaction_id}' was already settled elsewhere`)
     }
@@ -1501,7 +1501,7 @@ export class DshAapHandler implements AapHandler {
     let track = this.tracks.get(sessionId)
     if (!track) {
       track = new DshSessionTrack(sessionId, this.host, this.engine, this.log, {
-        refreshSessionMeta: id => this.refreshSessionMeta(id),
+        refreshSessionMeta: id => this.refreshSessionMetaInBackground(id),
         isStreamOptimizationEnabled: () => this.streamOptimizationEnabled,
         onTodosUpdated: (id, entries) => this.handleTodosUpdated(id, entries),
         onPlanUpdated: (id, plan) => this.handlePlanUpdated(id, plan),
@@ -1565,18 +1565,25 @@ export class DshAapHandler implements AapHandler {
     return this.host.defaultModel() ?? catalog?.default
   }
 
+  private refreshSessionMetaInBackground(sessionId: string): void {
+    void this.refreshSessionMeta(sessionId).catch(error => {
+      this.log.debug('agent-bridge/aap: background session metadata refresh failed', error)
+    })
+  }
+
   private async refreshSessionMeta(sessionId: string): Promise<void> {
     if (!this.engine.hasSession(sessionId)) return
     const current = this.engine.getSession(sessionId)
-    const live = this.host.live(sessionId)
     const locale = this.host.locale()
     const [catalog, presetChoices, hostCommands, projValues] = await Promise.all([
       this.host.catalog(),
       this.host.presetChoices(locale),
-      this.host.commands(live, current.cwd ?? process.cwd()),
+      this.host.commands(this.host.live(sessionId), current.cwd ?? process.cwd()),
       this.readProjections(sessionId),
     ])
     const model = await this.currentSessionModel(sessionId, catalog, projValues)
+    // DSH may retire or replace the agent during the reads above. Team mode requires the exact live caller.
+    const live = this.host.live(sessionId)
     const permissionChoices = this.host.permissionChoices(locale)
     const projectedPermission = record(projValues.permissions).currentValue
     const currentPermission = this.host.currentPermission(live)
@@ -2436,7 +2443,7 @@ export class DshAapHandler implements AapHandler {
     })
     try {
       this.engine.putInteraction(target.sessionId, interaction)
-      void this.refreshSessionMeta(target.sessionId)
+      this.refreshSessionMetaInBackground(target.sessionId)
     } catch (error) {
       this.pendingInteractions.delete(event.eventId)
       this.log.debug('agent-bridge/aap: failed to project pending interaction', error)
@@ -2451,7 +2458,7 @@ export class DshAapHandler implements AapHandler {
     if (this.engine.getInteraction(entry.sessionId, eventId)) {
       try {
         this.engine.closeInteraction(entry.sessionId, eventId)
-        void this.refreshSessionMeta(entry.sessionId)
+        this.refreshSessionMetaInBackground(entry.sessionId)
       } catch (error) {
         this.log.debug('agent-bridge/aap: failed to close interaction', error)
       }
