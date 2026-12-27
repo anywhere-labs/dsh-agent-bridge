@@ -148,7 +148,12 @@ export function registerWorkbench(ctx: Context) {
       dialog[data-aa-workbench] { position:fixed; inset:var(--dsh-frame-chrome-top,0px) 0 0; padding:0; margin:0;
         border:0; width:100%; height:calc(100% - var(--dsh-frame-chrome-top,0px)); max-width:none; max-height:none;
         background:var(--dsw-alias-bg-base,Canvas); color:var(--dsw-alias-label-primary,CanvasText) }
-      [data-aa-workbench] iframe { display:block; width:100%; height:100%; border:0 }
+      /* Electron hit-tests the top document even through a modal iframe.
+         Only the empty top edge can drag while AA owns the window. */
+      html:has(dialog[data-aa-workbench][open]) [data-window-drag] { -webkit-app-region:initial!important }
+      [data-aa-workbench] iframe { display:block; width:100%; height:100%; border:0; -webkit-app-region:no-drag }
+      dialog[data-aa-workbench][open]::after { content:""; position:absolute; inset:0 0 auto; height:8px;
+        pointer-events:none; -webkit-app-region:drag }
       [data-aa-workbench] [role=alert] { position:absolute; inset:40% 0 auto; text-align:center; font-size:14px }
       [data-aa-workbench] button { margin:12px 4px; padding:7px 14px; border-radius:7px; cursor:pointer; background:var(--dsw-alias-interactive-bg-hover) }
     `
