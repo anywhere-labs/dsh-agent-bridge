@@ -1,4 +1,4 @@
-/** AA is a self-contained Web client contribution. Both routes have the lifetime of the plugin. */
+/** AA is a self-contained Web client contribution. Its routes have the lifetime of the plugin. */
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-client-connection'
@@ -9,7 +9,8 @@ import { z } from 'zod'
 import type { ConnectorSupervisor } from '../connector-supervisor.js'
 import type { ConnectorManagementState } from '../management-contract.js'
 import { localTransport, ready } from './local.js'
-import { CONTROL, PLATFORM, WORKBENCH } from './paths.js'
+import { cloudTransport, controlBase } from './cloud.js'
+import { CLOUD, CONTROL, PLATFORM, WORKBENCH } from './paths.js'
 
 const mime: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css',
@@ -40,10 +41,6 @@ export function assetPath(path: string): string | null {
   if (parts.some(p => /[:?#%]/u.test(p))) return null
   const name = parts.join('/')
   return extname(name) ? name : name + '.html'
-}
-
-function controlBase(state: ConnectorManagementState) {
-  return (state.status?.serverUrl || state.settings.serverUrl || state.defaultServerUrl).replace(/\/+$/u, '')
 }
 
 export async function serveWorkbench(path: string, server: string) {
@@ -135,7 +132,7 @@ export async function platformRequest(c: ConnectorSupervisor, request: Request, 
 }
 
 /** Relay only requests for this Connector's control plane. Never send DSH credentials or follow redirects. */
-export async function controlRequest(c: ConnectorSupervisor, request: Request): Promise<Response> {
+export async function controlRequest(c: ConnectorSupervisor, request: Request, cloud?: ReturnType<typeof cloudTransport>): Promise<Response> {
   const state = c.snapshot()
   if (!ready(state)) return new Response(null, { status: 503 })
   const method = request.headers.get('x-aa-method') ?? ''
@@ -155,6 +152,9 @@ export async function controlRequest(c: ConnectorSupervisor, request: Request): 
       method, headers, redirect: 'error', signal: request.signal,
       ...(method !== 'GET' ? { body: await request.arrayBuffer() } : {}),
     })
+    if (cloud && upstream.ok && method === 'POST' && target.href === base.href + 'auth/router-token') {
+      cloud.discover(state, await upstream.clone().json())
+    }
     const eventStream = events && upstream.headers.get('content-type')?.split(';')[0] === 'text/event-stream'
     return new Response(upstream.body, {
       status: upstream.status, headers: { ...privateHeaders, 'content-type': eventStream ? 'text/event-stream' : 'application/json' },
@@ -167,6 +167,8 @@ export async function controlRequest(c: ConnectorSupervisor, request: Request): 
 export function installWorkbench(ctx: Context, connector: ConnectorSupervisor) {
   ctx.inject(['webServer', 'connection'], scope => {
     const local = localTransport(connector)
+    const cloud = cloudTransport(connector)
+    scope.effect(() => cloud.dispose, 'AA cloud transport')
     scope.effect(() => local.dispose, 'AA local business connection')
     scope.effect(() => scope.webServer.register({
       kind: 'prefix', path: WORKBENCH, auth: 'required',
@@ -178,7 +180,8 @@ export function installWorkbench(ctx: Context, connector: ConnectorSupervisor) {
     scope.connection.fetch.register({ path: PLATFORM, methods: ['POST'], requestBody: 'buffered',
       fetch: request => platformRequest(connector, request, local) })
     scope.connection.fetch.register({ path: PLATFORM + '/local', methods: ['POST'], requestBody: 'buffered', fetch: local.fetch })
+    scope.connection.fetch.register({ path: CLOUD, methods: ['POST'], requestBody: 'buffered', fetch: cloud.fetch })
     scope.connection.fetch.register({ path: CONTROL, methods: ['POST'], requestBody: 'buffered',
-      fetch: request => controlRequest(connector, request) })
+      fetch: request => controlRequest(connector, request, cloud) })
   })
 }

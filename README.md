@@ -13,9 +13,9 @@ There are two ways to connect:
 
 ## AA workbench preview
 
-Enable this plugin and wait for the Connector to be ready. Expand the DSH sidebar, click the title and choose **Agents Anywhere**. Click the AA wordmark and choose **DeepSeek Harness** to return. Each workspace retains its drafts. Creating sessions, sending messages and managing devices in AA are live actions.
+Enable this plugin and wait for the Connector to be ready. Expand the DSH sidebar, click the title and choose **Agents Anywhere**. Click the AA wordmark and choose **DeepSeek Harness** to return. Each workspace retains its drafts. On desktop, drag the top edge of the AA window to move it. The title bar controls remain clickable. Creating sessions, sending messages and managing devices in AA are live actions.
 
-The package includes the AA Alpha Cordis workbench. It uses the plugin’s managed or attached Connector and its existing account. If signed out, use the AA sign-in dialog. For an externally owned Connector, account and connectivity changes may require the owning app.
+The package includes the AA Alpha Cordis workbench. It uses the plugin’s managed or attached Connector and its existing account. If signed out, use the AA sign-in dialog. For an externally owned Connector, account and connectivity changes may require the owning app. For self-hosted deployments, use the same hostname for the public MeshCall Router and the control service. HTTPS deployments require WSS.
 
 The workbench requires the DSH `sidebar.brand.name` and `shell.overlay` slots and the `webServer` and `connection` services. Tested in DSH Desktop Beta. No host changes, extra plugin or separate AA Alpha installation are required. Native keychain support, app updates and CLI installation are outside this preview. AA uses browser trust and keeps temporary secrets in memory. Encrypted devices may require pairing again after a restart.
 

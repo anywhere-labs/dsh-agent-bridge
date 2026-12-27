@@ -1,0 +1,118 @@
+/** Owner-only carrier for the AA Web Mesh client. The Host never terminates device encryption. */
+import { randomUUID } from 'node:crypto'
+import WebSocket from 'ws'
+import { z } from 'zod'
+import type { ConnectorSupervisor } from '../connector-supervisor.js'
+import type { ConnectorManagementState } from '../management-contract.js'
+import { ready } from './local.js'
+
+export function controlBase(state: ConnectorManagementState) {
+  return (state.status?.serverUrl || state.settings.serverUrl || state.defaultServerUrl).replace(/\/+$/u, '')
+}
+
+const id = z.string().uuid()
+const frame = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('open'), url: z.string().url() }),
+  z.object({ kind: z.literal('send'), id, data: z.string().max(16 * 1024 * 1024) }),
+  z.object({ kind: z.literal('close'), id }),
+])
+const routers = z.object({ tokens: z.array(z.object({ router_url: z.string() })) })
+const headers = { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }
+
+function identity(state: ConnectorManagementState) {
+  return ready(state) ? JSON.stringify([controlBase(state), state.ownership, state.status?.pid, state.status?.user?.id]) : ''
+}
+
+export function cloudTransport(connector: ConnectorSupervisor) {
+  const sockets = new Map<string, WebSocket>()
+  const endpoints = new Set<string>()
+  let current = identity(connector.snapshot())
+  const clear = () => {
+    endpoints.clear()
+    for (const socket of sockets.values()) socket.terminate()
+    sockets.clear()
+  }
+  function sync() {
+    const next = identity(connector.snapshot())
+    if (current !== next) clear()
+    current = next
+  }
+  const unsubscribe = connector.onStateChanged(sync)
+
+  // Only learn addresses from the configured service's successful router-token response.
+  // No client-specified destinations, credentials in URLs, redirects or TLS downgrade.
+  function discover(state: ConnectorManagementState, payload: unknown) {
+    sync()
+    const result = routers.safeParse(payload)
+    const base = URL.parse(controlBase(state))
+    if (!current || current !== identity(state) || !result.success || !base) return
+    endpoints.clear()
+    for (const { router_url } of result.data.tokens) {
+      const url = URL.parse(router_url)
+      if (!url || url.username || url.password || url.hash || url.hostname !== base.hostname) continue
+      if (url.protocol === 'https:') url.protocol = 'wss:'
+      if (url.protocol === 'http:') url.protocol = 'ws:'
+      if (url.protocol === 'wss:' || (url.protocol === 'ws:' && base.protocol === 'http:')) endpoints.add(url.href)
+    }
+  }
+
+  function open(url: string, signal: AbortSignal) {
+    const key = randomUUID()
+    const socket = new WebSocket(url, { handshakeTimeout: 9000, followRedirects: false, perMessageDeflate: false })
+    sockets.set(key, socket)
+    let cancelled = false
+    const end = () => {
+      sockets.delete(key)
+      signal.removeEventListener('abort', end)
+      socket.terminate()
+    }
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const emit = (item: object) => controller.enqueue(Buffer.from(JSON.stringify(item) + '\n'))
+        socket.once('open', () => { if (sockets.has(key)) emit({ id: key }) })
+        socket.on('message', data => {
+          if (!sockets.has(key)) return
+          emit({ data: data.toString() })
+          if ((controller.desiredSize ?? 0) <= 0) socket.pause()
+        })
+        // ws always follows an error with close. Do not forward URL or handshake diagnostics.
+        socket.on('error', () => {})
+        socket.once('close', (code, reason) => {
+          signal.removeEventListener('abort', end)
+          if (sockets.delete(key)) emit({ code, reason: reason.toString() })
+          if (!cancelled) controller.close()
+        })
+        signal.addEventListener('abort', end, { once: true })
+        if (signal.aborted) end()
+      },
+      pull() { if (socket.isPaused) socket.resume() },
+      cancel() { cancelled = true; end() },
+    })
+    return new Response(body, { headers })
+  }
+
+  async function fetch(request: Request) {
+    if (request.headers.get('content-type') !== 'application/json') return new Response(null, { status: 415 })
+    const result = frame.safeParse(await request.json().catch(() => null))
+    if (!result.success) return new Response(null, { status: 400 })
+    sync()
+    if (!current) return new Response(null, { status: 503 })
+    const data = result.data
+    if (data.kind === 'open') {
+      const url = new URL(data.url).href
+      if (!endpoints.has(url)) return new Response(null, { status: 403 })
+      return open(url, request.signal)
+    }
+    const socket = sockets.get(data.id)
+    if (!socket) return new Response(null, { status: 404 })
+    if (data.kind === 'close') socket.close(1000)
+    else {
+      if (socket.readyState !== WebSocket.OPEN) return new Response(null, { status: 409 })
+      const ok = await new Promise<boolean>(resolve => socket.send(data.data, err => resolve(!err)))
+      if (!ok) return new Response(null, { status: 502 })
+    }
+    return new Response(null, { status: 204 })
+  }
+
+  return { discover, fetch, dispose() { unsubscribe(); clear() } }
+}

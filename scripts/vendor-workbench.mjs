@@ -42,13 +42,20 @@ try {
   for (const file of ['components/workbench/onboarding-dialog.tsx', 'components/workbench/mobile-connect-page.tsx']) {
     replace(file, /"\/(onboarding|mobile-connect)\//g, '"' + base + '/$1/')
   }
-  // Only the local hop needs the Host SDK. AA retains its own cloud and encrypted transports.
+  // Local calls use the Host SDK. AA's own cloud Mesh still owns pairing, encryption and reconnects.
   writeFileSync(source('lib/mesh/dsh-local-rpc.ts'), readFileSync(join(root, 'scripts/workbench/local-rpc.ts')))
   replace('lib/mesh/device-tunnel.ts', 'import { Mesh, Router,', 'import { localRpc } from "./dsh-local-rpc"\nimport { Mesh, Router,')
   replace('lib/mesh/device-tunnel.ts', /let pooledRef: PooledTunnel \| null = null(?=\s+let initialCredPending = true)[\s\S]*?pooledRef = pooled\n          return this.commitPooledTunnel\(device.id, gen, pooled, "Local tunnel was closed while connecting", true\)/, `return this.commitPooledTunnel(device.id, gen, {
             deviceId: device.id, mode: "local", tunnelId: "local", mesh: localRpc(device.id),
             expiresAtMs: Date.parse(localConn.expiresAt),
           }, "Local tunnel was closed while connecting", true)`)
+  // Inject only into MeshCall's WebSocket option. Leave browser WebSockets untouched.
+  writeFileSync(source('lib/mesh/dsh-socket.d.ts'), 'interface Window { aaMeshSocket: typeof WebSocket }\n')
+  const socket = 'WebSocket: window.aaMeshSocket, '
+  replace('lib/mesh/control-client.ts', '{ token: tokenSource }', '{ ' + socket + 'token: tokenSource }')
+  for (const file of ['lib/mesh/device-tunnel.ts', 'lib/mesh/tunnel/sas-pairing.ts']) {
+    replace(file, /tunnel: tunnelSource/g, socket + 'tunnel: tunnelSource')
+  }
   // DSH already has a configured Connector. Do not run the standalone install wizard (auto-enables agents).
   replace('components/workbench/workbench-shell.tsx', 'if (hasSeenOnboarding()) return', 'if (window.parent !== window || hasSeenOnboarding()) return')
   // Keep AA's existing wordmark menu, including any administrator destinations.

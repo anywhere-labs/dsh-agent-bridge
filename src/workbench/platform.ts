@@ -1,4 +1,5 @@
 /** Runs only inside the bundled AA export. No Electron preload or new Connector process. */
+import { MeshSocket } from './mesh-socket.js'
 import { CONTROL, PLATFORM } from './paths.js'
 
 const controlUrl = decodeURIComponent(document.currentScript?.getAttribute('data-server') ?? '')
@@ -139,7 +140,7 @@ const aaDesktop = {
   openExternal, onDeepLink: noSubscription, consumePendingDeepLinks: async () => [],
 }
 
-Object.assign(window, { aaDesktop, aaFetch })
+Object.assign(window, { aaDesktop, aaFetch, aaMeshSocket: MeshSocket })
 const refresh = () => { void getState().catch(() => {}) }
 window.addEventListener('focus', refresh)
 window.setInterval(refresh, 10_000)
