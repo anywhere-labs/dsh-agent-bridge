@@ -16,12 +16,13 @@ async function rpc<T>(action: string, input?: object): Promise<T> {
   return res.json() as Promise<T>
 }
 
-// Only AA control-http uses this transport. Browser fetch, file transfers and MeshCall remain AA's.
+// AA control-http and Cordis host.http share this transport. Other browser requests stay native.
 async function aaFetch(input: string, init: RequestInit = {}) {
   const target = input.startsWith('/api/control/') ? controlUrl + input.slice('/api/control'.length) : input
   if (!target.startsWith(controlUrl + '/')) return fetch(input, init)
   const original = new Headers(init.headers)
   const headers = new Headers({ 'x-aa-target': new URL(target).href, 'x-aa-method': init.method ?? 'GET' })
+  if (original.get('accept') === 'text/event-stream') headers.set('accept', 'text/event-stream')
   const authorization = original.get('authorization')
   if (authorization) headers.set('x-aa-authorization', authorization)
   const contentType = original.get('content-type')

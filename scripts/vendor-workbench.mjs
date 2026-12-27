@@ -36,6 +36,9 @@ try {
   replace('lib/platform/desktop.ts', 'return isDesktopApp() ? "verified_app" : "web_browser"', 'return "web_browser"')
   replace('lib/platform/desktop.ts', 'return `/api/remote?url=${encodeURIComponent(url)}`', 'return url')
   replace('lib/api/control-http.ts', /fetch\(controlFetchUrl\(/g, '((window as Window & { aaFetch?: typeof fetch }).aaFetch ?? fetch)(controlFetchUrl(')
+  // Cordis host.http (including drive and the transfer stream) has a separate fetch injection point.
+  replace('components/web-providers.tsx', 'createBrowserHostServices({', `createBrowserHostServices({
+      fetchImpl: (globalThis as typeof globalThis & { aaFetch?: typeof fetch }).aaFetch,`)
   for (const file of ['components/workbench/onboarding-dialog.tsx', 'components/workbench/mobile-connect-page.tsx']) {
     replace(file, /"\/(onboarding|mobile-connect)\//g, '"' + base + '/$1/')
   }

@@ -144,7 +144,8 @@ export async function controlRequest(c: ConnectorSupervisor, request: Request): 
   if (!target || !base || !['https:', 'http:'].includes(base.protocol) || target.origin !== base.origin
     || target.username || target.password || !target.pathname.startsWith(base.pathname)
     || !['GET', 'POST', 'PATCH', 'PUT', 'DELETE'].includes(method)) return new Response(null, { status: 403 })
-  const headers = new Headers({ accept: 'application/json' })
+  const events = method === 'GET' && request.headers.get('accept') === 'text/event-stream'
+  const headers = new Headers({ accept: events ? 'text/event-stream' : 'application/json' })
   const authorization = request.headers.get('x-aa-authorization')
   if (authorization?.startsWith('Bearer ')) headers.set('authorization', authorization)
   const type = request.headers.get('content-type')
@@ -154,8 +155,9 @@ export async function controlRequest(c: ConnectorSupervisor, request: Request): 
       method, headers, redirect: 'error', signal: request.signal,
       ...(method !== 'GET' ? { body: await request.arrayBuffer() } : {}),
     })
+    const eventStream = events && upstream.headers.get('content-type')?.split(';')[0] === 'text/event-stream'
     return new Response(upstream.body, {
-      status: upstream.status, headers: { ...privateHeaders, 'content-type': 'application/json' },
+      status: upstream.status, headers: { ...privateHeaders, 'content-type': eventStream ? 'text/event-stream' : 'application/json' },
     })
   } catch {
     return new Response(null, { status: 502, headers: privateHeaders })

@@ -63,6 +63,12 @@ test('control transport pins its destination, filters DSH headers and rejects re
     assert.equal(req.headers.cookie, undefined)
     assert.equal(req.headers.authorization, 'Bearer example')
     assert.equal(req.headers['x-dsh-test'], undefined)
+    if (req.url === '/control/drive/transfers/events') {
+      assert.equal(req.headers.accept, 'text/event-stream')
+      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+      res.end('data: {}\n\n')
+      return
+    }
     if (req.url === '/control/redirect') res.writeHead(302, { location: '/control/other' })
     res.end('{}')
   })
@@ -73,9 +79,9 @@ test('control transport pins its destination, filters DSH headers and rejects re
     assert.ok(address && typeof address === 'object')
     const base = 'http://127.0.0.1:' + address.port + '/control'
     const c = { snapshot: () => ({ ownership: 'managed', settings: { enabled: true, serverUrl: base } }) } as ConnectorSupervisor
-    const send = (target: string) => controlRequest(c, new Request('http://localhost' + CONTROL, {
+    const send = (target: string, accept = 'application/json') => controlRequest(c, new Request('http://localhost' + CONTROL, {
       method: 'POST', headers: {
-        'x-aa-target': target, 'x-aa-method': 'GET', 'x-aa-authorization': 'Bearer example',
+        accept, 'x-aa-target': target, 'x-aa-method': 'GET', 'x-aa-authorization': 'Bearer example',
         cookie: 'test', authorization: 'Bearer dsh', 'x-dsh-test': 'private',
       },
     }))
@@ -83,7 +89,10 @@ test('control transport pins its destination, filters DSH headers and rejects re
     assert.equal((await send(base + '/redirect')).status, 502)
     assert.equal((await send(base + '/../../other')).status, 403)
     assert.equal((await send('https://example.com/control/other')).status, 403)
-    assert.equal(calls, 2)
+    const stream = await send(base + '/drive/transfers/events', 'text/event-stream')
+    assert.equal(stream.headers.get('content-type'), 'text/event-stream')
+    assert.equal(await stream.text(), 'data: {}\n\n')
+    assert.equal(calls, 3)
   } finally {
     server.close()
   }
