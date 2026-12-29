@@ -399,6 +399,7 @@ export class ConnectorSupervisor {
 
   private mutex: Promise<unknown> = Promise.resolve()
   private generation = 0
+  private endpointEpoch = 0
   private closing = false
   private ownership: ConnectorOwnership = 'disabled'
   private delegatedKind: ConnectorDelegatedKind | undefined
@@ -950,6 +951,12 @@ export class ConnectorSupervisor {
     return false
   }
 
+  // Update attempts may reuse a generation for a bundled fallback. Track
+  // actual managed endpoint transitions, independently of status refreshes.
+  get connectionEpoch(): number {
+    return this.endpointEpoch
+  }
+
   onStateChanged(listener: () => void): () => void {
     this.stateListeners.add(listener)
     return () => {
@@ -999,6 +1006,7 @@ export class ConnectorSupervisor {
 
     const mesh = this.adminMesh
     this.adminMesh = undefined
+    this.endpointEpoch++
     if (mesh) await mesh.close().catch(() => undefined)
 
     const child = this.child
@@ -1325,6 +1333,7 @@ export class ConnectorSupervisor {
       this.loginWatchAbort = undefined
       const oldMesh = this.adminMesh
       this.adminMesh = undefined
+      this.endpointEpoch++
       void oldMesh?.close().catch(() => undefined)
       if (this.closing || generation !== this.generation) return
       const detail = parseStderrMessage(stderrBuf)
@@ -1341,6 +1350,7 @@ export class ConnectorSupervisor {
       return
     }
     this.adminMesh = mesh
+    this.endpointEpoch++
     try {
       await this.syncManagedDetails(mesh)
     } catch (error) {
