@@ -17,7 +17,7 @@ import type {} from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-questions'
 import { readFileSync } from 'node:fs'
-import { connectConnector, ensureAgentReady, type ConnectorLocalConnection } from '../connector-client.js'
+import { connectConnector, ensureAgentReady } from '../connector-client.js'
 import type { ConnectorSupervisor } from '../connector-supervisor.js'
 import type { Log } from '../host/log.js'
 import {
@@ -30,6 +30,7 @@ import {
 } from '../management-contract.js'
 import { orchesSettingsPath, parseOrchesSettings } from '../orches-settings.js'
 import { ApprovalBridge } from './approval-bridge.js'
+import { createConnectionCache } from './connection-cache.js'
 import {
   CONNECTOR_PROVIDER_ID, ConnectorLlmAdapter, type ConnectorCatalogSource,
 } from './llm-adapter.js'
@@ -79,46 +80,6 @@ function readInitialOrchesSettings(home: string): OrchesSettings {
   }
 }
 
-function createDefaultClientProvider(
-  connectorDataDir: string,
-  connector: ConnectorSupervisor | undefined,
-): ConnectorClientProvider & { close(): Promise<void> } {
-  let activeConn: ConnectorLocalConnection | undefined
-  let connectPromise: Promise<ConnectorLocalConnection> | undefined
-
-  const getConnection = async (signal?: AbortSignal): Promise<ConnectorLocalConnection> => {
-    if (activeConn) return activeConn
-    if (connectPromise) return await connectPromise
-    connectPromise = connectConnector({
-      dataDir: connector?.dataDir ?? connectorDataDir,
-    }).then((conn) => {
-      activeConn = conn
-      return conn
-    }).finally(() => {
-      connectPromise = undefined
-    })
-    if (signal?.aborted) {
-      throw (signal.reason instanceof Error ? signal.reason : new Error('Aborted'))
-    }
-    return await connectPromise
-  }
-
-  return {
-    getConnection,
-    resetConnection(conn) {
-      if (activeConn === conn) {
-        activeConn = undefined
-        void conn.close().catch(() => undefined)
-      }
-    },
-    async close() {
-      const conn = activeConn
-      activeConn = undefined
-      if (conn) await conn.close().catch(() => undefined)
-    },
-  }
-}
-
 export function installConnectorProxy(ctx: Context, options: ConnectorProxyOptions): ConnectorProxyController {
   const store = new ConnectorProxyStore(options.home)
   const initialSettings = readInitialOrchesSettings(options.home)
@@ -137,9 +98,9 @@ export function installConnectorProxy(ctx: Context, options: ConnectorProxyOptio
 
   const defaultProvider = options.clientProvider
     ? undefined
-    : createDefaultClientProvider(
-        options.connectorDataDir ?? options.connector?.dataDir ?? '',
-        options.connector,
+    : createConnectionCache(
+        () => connectConnector({ dataDir: options.connector?.dataDir ?? options.connectorDataDir ?? '' }),
+        () => options.connector?.connectionEpoch,
       )
   const clientProvider: ConnectorClientProvider = options.clientProvider ?? defaultProvider!
 
