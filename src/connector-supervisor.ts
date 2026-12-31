@@ -40,12 +40,35 @@ async function waitWithTimeout(promise: Promise<void>, timeoutMs: number): Promi
   }
 }
 
-async function valueWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | undefined> {
+export async function valueWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  onLateResolve?: (value: T) => void,
+): Promise<T | undefined> {
   let timer: ReturnType<typeof setTimeout> | undefined
+  let timedOut = false
+  const tracked = promise.then(
+    value => {
+      if (timedOut) {
+        onLateResolve?.(value)
+        return undefined
+      }
+      return value
+    },
+    error => {
+      if (timedOut) return undefined
+      throw error
+    },
+  )
   try {
     return await Promise.race([
-      promise,
-      new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), timeoutMs) }),
+      tracked,
+      new Promise<undefined>(resolve => {
+        timer = setTimeout(() => {
+          timedOut = true
+          resolve(undefined)
+        }, timeoutMs)
+      }),
     ])
   } finally {
     if (timer !== undefined) clearTimeout(timer)
@@ -620,10 +643,14 @@ export class ConnectorSupervisor {
     if (!discovery) return undefined
     let mesh: Mesh | undefined
     try {
-      mesh = await valueWithTimeout(Mesh.connect(new Router(discovery.router_url), {
-        token: discovery.admin_token,
-        retry: false,
-      }), PROBE_TIMEOUT_MS)
+      mesh = await valueWithTimeout(
+        Mesh.connect(new Router(discovery.router_url), {
+          token: discovery.admin_token,
+          retry: false,
+        }),
+        PROBE_TIMEOUT_MS,
+        lateMesh => { void lateMesh.close().catch(() => undefined) },
+      )
       if (!mesh) return undefined
 
       const rawStatus = await mesh.unary<Record<string, never>, RawLocalAdminStatus>(

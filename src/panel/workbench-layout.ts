@@ -1,5 +1,14 @@
 import type { View } from './workbench-view.js'
 
+export type HostTheme = 'light' | 'dark'
+
+/** DSH toggles `body[data-ds-dark-theme]` for resolved theme; also fall back to `html[data-ds-theme]`. */
+export function readHostTheme(doc: Pick<Document, 'body' | 'documentElement'> = document): HostTheme {
+  return doc.body?.hasAttribute('data-ds-dark-theme') || doc.documentElement?.dataset.dsTheme === 'dark'
+    ? 'dark'
+    : 'light'
+}
+
 /** A single AA tree owns lists, menus, dialogs and the conversation. Its two visible areas
  * follow DSH's live workspace slot and content column, including while dragging the divider. */
 export function bindLayout(surface: HTMLElement, frame: HTMLIFrameElement | null, view: View) {
@@ -8,6 +17,8 @@ export function bindLayout(surface: HTMLElement, frame: HTMLIFrameElement | null
   if (!layout || !column) return
   const doc = frame?.contentDocument
   const root = doc?.documentElement
+  let syncedTheme: HostTheme | undefined
+  let rafId = 0
   const update = () => {
     const narrow = layout.hasAttribute('data-sidebar-drawer') || window.innerWidth < 768
     const collapsed = layout.hasAttribute('data-sidebar-collapsed')
@@ -17,30 +28,56 @@ export function bindLayout(surface: HTMLElement, frame: HTMLIFrameElement | null
     const top = Math.max(0, height - surface.getBoundingClientRect().top)
     layout.dataset.aaMode = narrow ? 'drawer' : collapsed ? 'collapsed' : 'expanded'
     surface.style.setProperty('--aa-width', width + 'px')
+    surface.style.setProperty('--aa-list-top', top + 'px')
+    const theme = readHostTheme()
+    if (root) {
+      root.classList.remove('light', 'dark')
+      root.classList.add(theme)
+      root.style.colorScheme = theme
+    }
+    if (frame?.contentWindow && theme !== syncedTheme) {
+      syncedTheme = theme
+      frame.contentWindow.postMessage({ type: 'agent-bridge:theme', theme }, location.origin)
+    }
     if (!root) return
     if (narrow) { delete root.dataset.dshShell; return }
     root.dataset.dshShell = layout.dataset.aaMode
-    root.style.setProperty('--dsh-column', width + 'px')
+    root.style.setProperty('--dsh-column', collapsed ? '0px' : width + 'px')
     root.style.setProperty('--dsh-list-top', top + 'px')
     const style = getComputedStyle(column)
     for (const [key, token] of Object.entries({
       ink: '--dsw-alias-label-primary', caption: '--dsw-alias-label-caption',
       hover: '--dsw-alias-interactive-bg-hover', radius: '--dsw-radius-md',
     })) root.style.setProperty('--dsh-' + key, style.getPropertyValue(token))
-    root.style.setProperty('--dsh-leading', style.getPropertyValue('--dsh-frame-leading-clearance') || '0px')
+    const rawLeading = parseFloat(style.getPropertyValue('--dsh-frame-leading-clearance')) || 0
+    root.style.setProperty('--dsh-leading', Math.max(0, collapsed ? rawLeading - width : rawLeading) + 'px')
   }
   const resize = new ResizeObserver(update)
   resize.observe(column)
   resize.observe(layout)
+  let observedNav: Element | null = null
+  const navChanges = new MutationObserver(update)
   const watchNav = () => {
     const nav = column.querySelector('nav')
-    if (nav) resize.observe(nav)
+    if (nav !== observedNav) {
+      navChanges.disconnect()
+      observedNav = nav
+      if (nav) {
+        resize.observe(nav)
+        navChanges.observe(nav, { childList: true, subtree: true })
+      }
+    }
     update()
   }
   const changes = new MutationObserver(watchNav)
   changes.observe(layout, { attributes: true, attributeFilter: ['data-sidebar-drawer', 'data-sidebar-collapsed'] })
   changes.observe(document.documentElement, { attributes: true, attributeFilter: ['data-fullscreen', 'data-ds-theme', 'data-ds-theme-source'] })
+  if (document.body) changes.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
   changes.observe(column.querySelector('[data-slot="sidebar"]') ?? column, { childList: true, subtree: false })
+  const unsubView = view.subscribe(() => {
+    watchNav()
+    if (!rafId) rafId = requestAnimationFrame(() => { rafId = 0; watchNav() })
+  })
   const overlay = () => {
     surface.toggleAttribute('data-aa-modal', !!doc?.querySelector('[aria-modal="true"],[data-slot="dialog-overlay"],[role="alertdialog"]'))
   }
@@ -70,7 +107,10 @@ export function bindLayout(surface: HTMLElement, frame: HTMLIFrameElement | null
   window.addEventListener('keydown', shortcuts, true)
   doc?.defaultView?.addEventListener('keydown', shortcuts, true)
   return () => {
+    if (rafId) cancelAnimationFrame(rafId)
+    unsubView()
     resize.disconnect()
+    navChanges.disconnect()
     changes.disconnect()
     modals.disconnect()
     delete layout.dataset.aaMode
@@ -99,8 +139,8 @@ export const workbenchStyles = `
 [data-aa-mode] [data-slot="sidebar"] nav > :not(:has([data-aa-tab])),
 [data-aa-mode] [data-slot="sidebar"] nav > :has([data-aa-tab]) > button:not(:has([data-aa-tab])),
 [data-aa-mode] [data-slot="sidebar.workspaces"],
-[data-aa-mode] [data-slot="sidebar.settings"],
-[data-aa-mode] [data-slot="sidebar.footer.action"],
+html body [data-aa-mode] [data-slot="sidebar"] [data-slot="sidebar.settings"],
+html body [data-aa-mode] [data-slot="sidebar"] [data-slot="sidebar.footer.action"],
 [data-aa-mode] [data-sidebar-scrollport] + span,
 [data-aa-mode] > [data-side="right"] { display:none!important }
 [data-aa-mode] [data-sidebar-scrollport] { overflow:hidden }
@@ -110,18 +150,25 @@ export const workbenchStyles = `
 [data-aa-mode=expanded] button[data-aa-badge]::after {
   content:attr(data-aa-badge); position:absolute; right:11px; font-size:12px; color:var(--dsw-alias-label-caption)
 }
-[data-aa-mode=expanded] > [data-side=sidebar], [data-aa-mode=collapsed] > [data-shell-leading] { z-index:23 }
+[data-aa-mode=expanded] > [data-side=sidebar],
+[data-aa-mode=collapsed]:not(:has([data-aa-modal])) > :has(> [data-slot=sidebar]),
+[data-aa-mode=collapsed] > [data-shell-leading] { position:relative; z-index:23 }
+[data-aa-mode=collapsed] [data-aa-workbench] { left:var(--aa-width) }
+[data-aa-mode=collapsed] [data-aa-workbench]::after,
+[data-aa-mode=collapsed] [data-aa-workbench] [role=alert],
+[data-aa-mode=collapsed] [data-aa-workbench] [data-aa-loading] { left:0 }
 [data-aa-mode=drawer] > [data-shell-leading],
+html:not([data-platform="darwin"]):not([data-windows-titlebar]) [data-aa-mode] [data-desktop-topbar-restart],
 [data-aa-mode=drawer] [data-desktop-topbar-restart],
 [data-aa-mode]:has([data-aa-modal]) [data-desktop-topbar-restart] { display:none!important }
 [data-aa-mode=drawer] > :is([data-sidebar-mask],:has(> [data-slot=sidebar])) { visibility:hidden!important }
-/* Keep native controls above AA's transparent region. Clipping the iframe breaks
+/* Keep native controls above AA's transparent region in expanded mode. Clipping the iframe breaks
    Chromium's compositing of masked backdrop filters on the conversation header. */
-[data-aa-mode]:not([data-aa-mode=drawer],:has([data-aa-modal])) [data-slot=sidebar] > div {
+[data-aa-mode=expanded]:not(:has([data-aa-modal])) [data-slot=sidebar] > div {
   position:relative; z-index:22; background:transparent; pointer-events:none
 }
-[data-aa-mode]:not([data-aa-mode=drawer]) [data-slot=sidebar] > div > :is([data-window-drag],:has(> [data-slot="sidebar.session.action"])),
-[data-aa-mode]:not([data-aa-mode=drawer]) [data-slot=sidebar] nav { pointer-events:auto }
+[data-aa-mode=expanded] [data-slot=sidebar] > div > :is([data-window-drag],:has(> [data-slot="sidebar.session.action"])),
+[data-aa-mode=expanded] [data-slot=sidebar] nav { pointer-events:auto }
 [data-aa-mode] [data-slot=main], [data-aa-mode] [data-rightbar-col], [data-aa-mode] [data-shell-bottom] { visibility:hidden }
 [data-aa-mode] [data-slot=main] [data-window-drag], [data-aa-mode] [data-rightbar-col] [data-window-drag],
 [data-aa-mode]:has([data-aa-modal]) [data-window-drag],
@@ -130,12 +177,28 @@ export const workbenchStyles = `
 }
 [data-aa-workbench] { position:absolute; inset:var(--dsh-frame-chrome-top,0px) 0 0; pointer-events:none;
   --aa-width:0px; color:var(--dsw-alias-label-primary,CanvasText) }
-[data-aa-workbench] iframe { display:block; width:100%; height:100%; border:0; background:transparent; pointer-events:auto }
+[data-aa-workbench] iframe { display:block; width:100%; height:100%; border:0; background:transparent; pointer-events:auto;
+  transition:opacity 140ms ease-out }
+[data-aa-workbench][data-aa-phase=loading] iframe { opacity:0; pointer-events:none }
 [data-aa-workbench][data-aa-modal] iframe { -webkit-app-region:no-drag }
 [data-aa-mode]:has([data-aa-modal]) > :is([data-side=sidebar],[data-shell-leading]) { pointer-events:none; z-index:10 }
 [data-aa-workbench]::after { content:""; position:absolute; inset:0 0 auto var(--aa-width); height:8px;
   pointer-events:none; -webkit-app-region:drag }
-[data-aa-workbench] [role=alert] { position:absolute; inset:0 0 0 var(--aa-width); text-align:center; font-size:14px;
-  padding-top:30vh; background:var(--dsw-alias-bg-base,Canvas); pointer-events:auto }
-[data-aa-workbench] button { margin:12px 4px; padding:7px 14px; border-radius:7px; cursor:pointer; background:var(--dsw-alias-interactive-bg-hover) }
+[data-aa-workbench] [data-aa-loading] { position:absolute; inset:0 0 0 var(--aa-width); display:flex; flex-direction:column;
+  align-items:center; justify-content:center; gap:12px; font-size:14px; color:var(--dsw-alias-label-caption,CanvasText);
+  background:var(--dsw-alias-bg-base,Canvas); pointer-events:auto }
+[data-aa-workbench] [data-aa-loading] svg { width:20px; height:20px; animation:aa-spin 1s linear infinite }
+@keyframes aa-spin { to { transform:rotate(360deg) } }
+@media (prefers-reduced-motion:reduce) {
+  [data-aa-workbench] iframe { transition:none }
+  [data-aa-workbench] [data-aa-loading] svg { animation:none }
+}
+[data-aa-workbench] [role=alert] { position:absolute; inset:0 0 0 var(--aa-width); display:flex; flex-direction:column;
+  align-items:center; justify-content:center; gap:12px; text-align:center; font-size:14px; padding:24px;
+  background:var(--dsw-alias-bg-base,Canvas); pointer-events:auto }
+[data-aa-workbench] [role=alert] p { margin:0; max-width:420px; color:var(--dsw-alias-label-primary,CanvasText) }
+[data-aa-workbench] [role=alert] div { display:flex; gap:8px }
+[data-aa-workbench] [role=alert] button { margin:0; padding:7px 14px; border:1px solid var(--dsw-alias-border-l2,transparent);
+  border-radius:8px; cursor:pointer; font:inherit; color:inherit; background:var(--dsw-alias-interactive-bg-hover) }
+[data-aa-workbench] [role=alert] button:hover { filter:brightness(0.96) }
 `

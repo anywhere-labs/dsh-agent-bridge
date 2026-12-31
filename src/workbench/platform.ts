@@ -7,6 +7,64 @@ const notify = (event: string) => {
   if (parent !== window) parent.postMessage('agent-bridge:' + event, location.origin)
 }
 
+type Theme = 'light' | 'dark'
+
+function readParentTheme(): Theme | null {
+  if (parent === window) return null
+  try {
+    const pdoc = parent.document
+    if (pdoc.body?.hasAttribute('data-ds-dark-theme') || pdoc.documentElement.dataset.dsTheme === 'dark') return 'dark'
+    if (pdoc.body) return 'light'
+  } catch { /* cross-origin fallback */ }
+  return null
+}
+
+function applyTheme(theme: Theme, dispatchStorage = false) {
+  settings = { ...settings, theme }
+  try { localStorage.setItem('theme', theme) } catch {}
+  const root = document.documentElement
+  root.classList.remove('light', 'dark')
+  root.classList.add(theme)
+  root.style.colorScheme = theme
+  if (dispatchStorage) {
+    try { window.dispatchEvent(new StorageEvent('storage', { key: 'theme', newValue: theme })) } catch {}
+  }
+}
+
+function syncParentShell() {
+  if (parent === window) return
+  try {
+    const pdoc = parent.document
+    const layout = pdoc.querySelector<HTMLElement>('[data-aa-mode]')
+    const mode = layout?.dataset.aaMode
+    if (!mode || mode === 'drawer') return
+    const root = document.documentElement
+    root.dataset.dshShell = mode
+    const surface = pdoc.querySelector<HTMLElement>('[data-aa-workbench]')
+    const width = mode === 'collapsed' ? '0px' : (surface?.style.getPropertyValue('--aa-width') || '0px')
+    root.style.setProperty('--dsh-column', width)
+    const top = surface?.style.getPropertyValue('--aa-list-top')
+    if (top) root.style.setProperty('--dsh-list-top', top)
+    const column = layout.querySelector<HTMLElement>('[data-slot="sidebar"]')?.parentElement
+    if (column) {
+      const style = parent.getComputedStyle(column)
+      for (const [key, token] of Object.entries({
+        ink: '--dsw-alias-label-primary', caption: '--dsw-alias-label-caption',
+        hover: '--dsw-alias-interactive-bg-hover', radius: '--dsw-radius-md',
+      })) root.style.setProperty('--dsh-' + key, style.getPropertyValue(token))
+      const rawLeading = parseFloat(style.getPropertyValue('--dsh-frame-leading-clearance')) || 0
+      const surfaceWidth = parseFloat(surface?.style.getPropertyValue('--aa-width') || '0') || 0
+      root.style.setProperty('--dsh-leading', Math.max(0, mode === 'collapsed' ? rawLeading - surfaceWidth : rawLeading) + 'px')
+    }
+    if (!document.querySelector('style[data-aa-dsh-boot]')) {
+      const style = document.createElement('style')
+      style.dataset.aaDshBoot = ''
+      style.textContent = 'html[data-dsh-shell],html[data-dsh-shell] body{background:transparent!important}html[data-dsh-shell] body>[role=status]{margin-left:var(--dsh-column,0px);background:var(--background,transparent)}'
+      document.head.append(style)
+    }
+  } catch {}
+}
+
 async function rpc<T>(action: string, input?: object): Promise<T> {
   const res = await fetch(PLATFORM, {
     method: 'POST', cache: 'no-store', headers: { 'content-type': 'application/json' },
@@ -141,7 +199,21 @@ const aaDesktop = {
 }
 
 Object.assign(window, { aaDesktop, aaFetch, aaMeshSocket: MeshSocket })
+const initialTheme = readParentTheme()
+if (initialTheme) applyTheme(initialTheme)
+syncParentShell()
+window.addEventListener('message', event => {
+  if (event.origin !== location.origin || event.source !== parent) return
+  if (event.data?.type === 'agent-bridge:theme' && (event.data.theme === 'light' || event.data.theme === 'dark')) {
+    applyTheme(event.data.theme, true)
+  }
+})
 const refresh = () => { void getState().catch(() => {}) }
 window.addEventListener('focus', refresh)
 window.setInterval(refresh, 10_000)
-window.addEventListener('DOMContentLoaded', () => notify('ready'), { once: true })
+const signalReady = () => { requestAnimationFrame(() => notify('ready')) }
+if (document.readyState === 'loading') {
+  window.addEventListener('DOMContentLoaded', signalReady, { once: true })
+} else {
+  signalReady()
+}

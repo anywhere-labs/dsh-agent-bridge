@@ -11,7 +11,7 @@ import { connectConnector } from '../../src/client.js'
 import { generateApiKey } from '../../src/aap/local-router.js'
 import { writeConnectorSettings } from '../../src/connector-settings.js'
 import { BUNDLED_CONNECTOR_META } from '../../src/connector-bundled-meta.js'
-import { ConnectorSupervisor, resolveLoginServerUrl, sanitizeAvatarUrl, type RemoteUserProfile } from '../../src/connector-supervisor.js'
+import { ConnectorSupervisor, resolveLoginServerUrl, sanitizeAvatarUrl, valueWithTimeout, type RemoteUserProfile } from '../../src/connector-supervisor.js'
 import type { DesktopDetection, DesktopLaunchTarget } from '../../src/desktop/detect.js'
 import { V3_DESKTOP_PROTOCOL } from '../../src/desktop/launch.js'
 import { localTransport } from '../../src/workbench/local.js'
@@ -1046,4 +1046,26 @@ test('ConnectorSupervisor falls back to installed state (not embedded Connector)
     await supervisor.close().catch(() => undefined)
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test('valueWithTimeout cleans up late-resolved resources and suppresses late rejections after timeout', async () => {
+  const closed: string[] = []
+  let resolveLate!: (value: { close: () => void }) => void
+  const slowResolve = new Promise<{ close: () => void }>(resolve => { resolveLate = resolve })
+  const timedOutResult = await valueWithTimeout(slowResolve, 20, late => late.close())
+  assert.equal(timedOutResult, undefined)
+  resolveLate({ close: () => { closed.push('closed') } })
+  await delay(10)
+  assert.deepEqual(closed, ['closed'])
+
+  let rejectLate!: (error: Error) => void
+  const slowReject = new Promise<string>((_resolve, reject) => { rejectLate = reject })
+  const rejectedAfterTimeout = await valueWithTimeout(slowReject, 20)
+  assert.equal(rejectedAfterTimeout, undefined)
+  rejectLate(new Error('late failure after timeout'))
+  await delay(10)
+
+  const fast = await valueWithTimeout(Promise.resolve('ok'), 100, () => { closed.push('unexpected') })
+  assert.equal(fast, 'ok')
+  assert.deepEqual(closed, ['closed'])
 })

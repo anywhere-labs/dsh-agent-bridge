@@ -100,11 +100,14 @@ function Workbench({ view, t }: Props) {
     return () => window.removeEventListener('message', receive)
   }, [view])
   useLayoutEffect(() => {
+    if (phase === 'failed' || phase === 'missing') view.sidebar({ nav: [] })
+  }, [phase, view])
+  useLayoutEffect(() => {
     if (phase !== 'loading') return
     const timer = setTimeout(() => setPhase('failed'), 15000)
     return () => clearTimeout(timer)
   }, [phase])
-  return <div data-aa-workbench="" ref={surface} hidden={!active} aria-label="Agents Anywhere">
+  return <div data-aa-workbench="" data-aa-phase={phase} ref={surface} hidden={!active} aria-label="Agents Anywhere">
     {phase === 'loading' || phase === 'ready'
       ? <iframe ref={frame} src={WORKBENCH} title="Agents Anywhere" allow="clipboard-write"
         onLoad={event => {
@@ -115,12 +118,20 @@ function Workbench({ view, t }: Props) {
         }}
         sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox" />
       : null}
+    {phase === 'loading' && <div data-aa-loading="" role="status" aria-live="polite">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+        <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+      </svg>
+      <span>{zh ? '加载中…' : 'Loading…'}</span>
+    </div>}
     {(phase === 'failed' || phase === 'missing') && <div role="alert">
       <p>{phase === 'missing'
         ? (zh ? 'AA 页面加载失败。可以重新打开工作台，或返回 DSH。' : 'The AA page failed to load. Reopen the workbench or return to DSH.')
         : (zh ? '无法连接 AA。请检查插件中的 Connector 是否已启用并就绪。' : 'Check that the plugin’s Connector is enabled and ready.')}</p>
-      <button onClick={() => view.set(false)}>{zh ? '返回 DSH' : 'Back to DSH'}</button>
-      <button onClick={() => setPhase('loading')}>{t('common.retry')}</button>
+      <div>
+        <button type="button" onClick={() => view.set(false)}>{zh ? '返回 DSH' : 'Back to DSH'}</button>
+        <button type="button" onClick={() => setPhase('loading')}>{t('common.retry')}</button>
+      </div>
     </div>}
   </div>
 }

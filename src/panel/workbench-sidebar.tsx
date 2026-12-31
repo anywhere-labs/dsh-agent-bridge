@@ -6,8 +6,16 @@ import { AGENTS_ANYWHERE_WORDMARK } from '../../vendor/workbench/wordmark.js'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
+    'sidebar.brand.mark': { kind: 'single'; scope: 'root'; owner: { size?: number } }
     'sidebar.session.action': { kind: 'hoc'; scope: 'root'; owner: { wide: boolean } }
   }
+}
+
+export function AaMark({ size = 24 }: { size?: number }) {
+  return <svg aria-label="Agents Anywhere" viewBox="0 0 64 64" width={size} height={size} fill="currentColor">
+    <path d="M13.5 14 L28.5 28 L13.5 42" fill="none" stroke="currentColor" strokeWidth="9.5" strokeLinecap="round" strokeLinejoin="round" />
+    <rect x="24" y="47" width="30" height="7" rx="2.5" />
+  </svg>
 }
 
 export function AaWordmark() {
@@ -63,6 +71,21 @@ function PanelIcon({ view, tab, size }: { view: View; tab: Tab; size: number }) 
 }
 
 export function registerSidebar(ctx: Context, view: View) {
+  ctx.slots.inject('sidebar.brand.mark', () => {
+    let remove: (() => void) | undefined
+    const sync = () => {
+      const { active } = view.get()
+      if (active && !remove) {
+        remove = ctx.slots.register({ name: 'sidebar.brand.mark', priority: -10 }, AaMark)
+      } else if (!active && remove) {
+        remove()
+        remove = undefined
+      }
+    }
+    sync()
+    const off = view.subscribe(sync)
+    return () => { off(); remove?.() }
+  })
   ctx.slots.inject('sidebar.session.action', () => ctx.slots.register({
     name: 'sidebar.session.action', id: 'agent-bridge-new', inject: () => ({ view }),
   }, NewSession))
