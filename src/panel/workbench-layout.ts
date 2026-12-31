@@ -60,6 +60,7 @@ export function bindLayout(surface: HTMLElement, frame: HTMLIFrameElement | null
   const watchNav = () => {
     const nav = column.querySelector('nav')
     if (nav !== observedNav) {
+      if (observedNav) resize.unobserve(observedNav)
       navChanges.disconnect()
       observedNav = nav
       if (nav) {
@@ -157,6 +158,9 @@ html body [data-aa-mode] [data-slot="sidebar"] [data-slot="sidebar.footer.action
 [data-aa-mode=collapsed] [data-aa-workbench]::after,
 [data-aa-mode=collapsed] [data-aa-workbench] [role=alert],
 [data-aa-mode=collapsed] [data-aa-workbench] [data-aa-loading] { left:0 }
+/* On native-titlebar layouts (Linux/Windows without data-windows-titlebar), DSH floats
+   [data-desktop-topbar-restart] inside the top-right content area where it collides with AA's
+   toolbar; DSH's own main header is hidden in AA mode, so its right padding never affects AA. */
 [data-aa-mode=drawer] > [data-shell-leading],
 html:not([data-platform="darwin"]):not([data-windows-titlebar]) [data-aa-mode] [data-desktop-topbar-restart],
 [data-aa-mode=drawer] [data-desktop-topbar-restart],

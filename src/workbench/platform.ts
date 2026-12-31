@@ -1,6 +1,7 @@
 /** Runs only inside the bundled AA export. No Electron preload or new Connector process. */
 import { MeshSocket } from './mesh-socket.js'
 import { CONTROL, PLATFORM } from './paths.js'
+import { scheduleReadySignal } from './ready.js'
 
 const controlUrl = decodeURIComponent(document.currentScript?.getAttribute('data-server') ?? '')
 const notify = (event: string) => {
@@ -211,7 +212,7 @@ window.addEventListener('message', event => {
 const refresh = () => { void getState().catch(() => {}) }
 window.addEventListener('focus', refresh)
 window.setInterval(refresh, 10_000)
-const signalReady = () => { requestAnimationFrame(() => notify('ready')) }
+const signalReady = () => { scheduleReadySignal(() => notify('ready')) }
 if (document.readyState === 'loading') {
   window.addEventListener('DOMContentLoaded', signalReady, { once: true })
 } else {

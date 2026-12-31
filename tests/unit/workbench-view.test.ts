@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readHostTheme, workbenchStyles } from '../../src/panel/workbench-layout.js'
+import { bindLayout, readHostTheme, workbenchStyles } from '../../src/panel/workbench-layout.js'
 import { bindTabs, workbenchView } from '../../src/panel/workbench-view.js'
+import { scheduleReadySignal } from '../../src/workbench/ready.js'
 
 test('AA sidebar registers available panels only while active and releases them on disposal', () => {
   const view = workbenchView('dsh-app://app')
@@ -78,4 +79,121 @@ test('workbenchStyles isolates collapsed rail, hides collapsed footer action, an
   assert.match(workbenchStyles, /\[data-aa-mode=collapsed\] \[data-aa-workbench\]\s*\{\s*left:var\(--aa-width\)\s*\}/u)
   assert.match(workbenchStyles, /html body \[data-aa-mode\] \[data-slot="sidebar"\] \[data-slot="sidebar\.footer\.action"\]/u)
   assert.match(workbenchStyles, /\[data-aa-workbench\]\[data-aa-phase=loading\] iframe\s*\{\s*opacity:0/u)
+})
+
+test('bindLayout unobserves replaced nav nodes on ResizeObserver and cleans up on dispose', () => {
+  const observed = new Set<unknown>()
+  const unobserved: unknown[] = []
+  const mutationCallbacks: Array<() => void> = []
+  const g = globalThis as Record<string, unknown>
+  const saved = {
+    window: g.window,
+    document: g.document,
+    location: g.location,
+    ResizeObserver: g.ResizeObserver,
+    MutationObserver: g.MutationObserver,
+    getComputedStyle: g.getComputedStyle,
+    requestAnimationFrame: g.requestAnimationFrame,
+    cancelAnimationFrame: g.cancelAnimationFrame,
+  }
+  const nav1 = { id: 'nav1', getBoundingClientRect: () => ({ bottom: 180 }) }
+  const nav2 = { id: 'nav2', getBoundingClientRect: () => ({ bottom: 200 }) }
+  let currentNav: unknown = nav1
+  const rect = () => ({ top: 0, right: 260, bottom: 800, left: 0 })
+  const sidebar = {}
+  const column = {
+    getBoundingClientRect: rect,
+    querySelector: (sel: string) => (sel === 'nav' ? currentNav : sel === '[data-slot="sidebar"]' ? sidebar : null),
+  }
+  const layout = {
+    dataset: {} as Record<string, string>,
+    hasAttribute: () => false,
+    querySelector: (sel: string) => (sel === '[data-slot="sidebar"]' ? { parentElement: column } : null),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }
+  const surface = {
+    style: { setProperty: () => {} },
+    closest: () => ({ parentElement: layout }),
+    getBoundingClientRect: rect,
+    toggleAttribute: () => {},
+    removeAttribute: () => {},
+    hasAttribute: () => false,
+  }
+  try {
+    g.window = { innerWidth: 1280, innerHeight: 800, addEventListener: () => {}, removeEventListener: () => {} }
+    g.document = { body: { hasAttribute: () => false }, documentElement: { dataset: {} } }
+    g.location = { origin: 'dsh-app://app' }
+    g.getComputedStyle = () => ({ getPropertyValue: () => '' })
+    g.requestAnimationFrame = () => 1
+    g.cancelAnimationFrame = () => {}
+    g.ResizeObserver = class {
+      observe(target: unknown) { observed.add(target) }
+      unobserve(target: unknown) { observed.delete(target); unobserved.push(target) }
+      disconnect() { observed.clear() }
+    }
+    g.MutationObserver = class {
+      constructor(cb: () => void) { mutationCallbacks.push(cb) }
+      observe() {}
+      disconnect() {}
+    }
+    const view = workbenchView('dsh-app://app')
+    const dispose = bindLayout(surface as unknown as HTMLElement, null, view)
+    assert.equal(observed.has(nav1), true)
+    currentNav = nav2
+    for (const cb of mutationCallbacks) cb()
+    assert.equal(observed.has(nav1), false)
+    assert.equal(observed.has(nav2), true)
+    assert.deepEqual(unobserved, [nav1])
+    dispose?.()
+    assert.equal(observed.size, 0)
+  } finally {
+    Object.assign(g, saved)
+  }
+})
+
+test('scheduleReadySignal notifies once across visible rAF, stalled rAF, and hidden windows', async () => {
+  // 1. Visible + rAF fires first -> emits once, clears fallback timer, late fallback is a no-op.
+  let visibleCount = 0
+  let cleared = false
+  let rafCb: (() => void) | undefined
+  scheduleReadySignal(() => { visibleCount++ }, {
+    visibilityState: 'visible',
+    requestAnimationFrame: cb => { rafCb = cb; return 1 },
+    setTimeout: () => 42,
+    clearTimeout: () => { cleared = true },
+  }, 120)
+  assert.ok(rafCb)
+  rafCb()
+  rafCb()
+  assert.equal(visibleCount, 1)
+  assert.equal(cleared, true)
+
+  // 2. Visible + rAF stalled (minimized/throttled) -> fallback timer fires once, late rAF ignored.
+  let stalledCount = 0
+  let stalledRaf: (() => void) | undefined
+  await new Promise<void>(resolve => {
+    scheduleReadySignal(() => { stalledCount++; resolve() }, {
+      visibilityState: 'visible',
+      requestAnimationFrame: cb => { stalledRaf = cb; return 1 },
+      setTimeout: (cb, ms) => setTimeout(cb, ms),
+      clearTimeout: timer => clearTimeout(timer),
+    }, 15)
+  })
+  stalledRaf?.()
+  assert.equal(stalledCount, 1)
+
+  // 3. Hidden window -> bypasses rAF entirely and notifies via immediate timeout.
+  let hiddenCount = 0
+  let hiddenRafCalls = 0
+  await new Promise<void>(resolve => {
+    scheduleReadySignal(() => { hiddenCount++; resolve() }, {
+      visibilityState: 'hidden',
+      requestAnimationFrame: () => { hiddenRafCalls++; return 1 },
+      setTimeout: (cb, ms) => setTimeout(cb, ms),
+      clearTimeout: timer => clearTimeout(timer),
+    }, 120)
+  })
+  assert.equal(hiddenCount, 1)
+  assert.equal(hiddenRafCalls, 0)
 })
