@@ -445,3 +445,43 @@ test('AAP core: excludes deleted-workspace sessions and syncs workspace deletion
     await fixture.close()
   }
 })
+
+test('AAP session actions: archive and unarchive write through to DSH', { timeout: 30_000 }, async () => {
+  const fixture = await startHost()
+  const host = new DshHost(fixture.ctx, silentLog)
+  const hub = new InteractionHub(fixture.ctx, silentLog)
+  const handler = new DshAapHandler(host, hub, silentLog, { runtimeVersion: '0.2.3-test', bridgeVersion: '1.0.0' })
+
+  try {
+    const { session: created } = await handler.createSession({
+      cwd: fixture.workspace,
+      initial_send: { client_msg_id: 'action-1', parts: [{ type: 'text', text: 'hello' }] },
+    }, {})
+    await waitFor(async () => (await handler.getSession({ session_id: created.id }, {})).session.status === 'idle')
+
+    // The session advertises the archive action; this is the hook a connector runs for `set_session_archived(..., also_agent)`.
+    const current = (await handler.getSession({ session_id: created.id }, {})).session
+    assert.ok(current.actions.some(a => a.id === 'archive' && a.kind === 'button' && a.disabled !== true))
+
+    await handler.runSessionAction({ session_id: created.id, action_id: 'archive' }, {})
+    assert.ok(fixture.ctx.workspaceRegistry.archivedSessionIds.includes(created.id as never), 'DSH archives the session')
+    assert.equal((await handler.getSessions({}, {})).sessions.some(s => s.id === created.id), false)
+
+    // Archiving again is a no-op rather than an error.
+    await handler.runSessionAction({ session_id: created.id, action_id: 'archive' }, {})
+
+    const restored = await handler.runSessionAction({ session_id: created.id, action_id: 'unarchive' }, {})
+    assert.equal(restored.session?.id, created.id)
+    assert.equal(fixture.ctx.workspaceRegistry.archivedSessionIds.includes(created.id as never), false)
+    assert.ok((await handler.getSessions({}, {})).sessions.some(s => s.id === created.id))
+
+    await assert.rejects(
+      handler.runSessionAction({ session_id: created.id, action_id: 'nope' }, {}),
+      (err: unknown) => err instanceof AapError && err.code === 'not_found',
+    )
+  } finally {
+    handler.close()
+    await hub.close()
+    await fixture.close()
+  }
+})
