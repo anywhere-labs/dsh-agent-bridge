@@ -19,6 +19,7 @@ import { platformRequest } from '../../src/workbench/host.js'
 import { processAlive } from '../../src/endpoint.js'
 
 const LOCAL_ADMIN_SERVICE = 'aa.v3.LocalAdmin'
+const AGENTS_SERVICE = 'aa.v3.Agents'
 
 @service(LOCAL_ADMIN_SERVICE, { targeted: false, description: 'Mock LocalAdmin service for delegation tests.' })
 class MockLocalAdminService {
@@ -56,6 +57,33 @@ class MockLocalAdminService {
       e2e_public_key: 'SECRET_E2E_KEY',
       connection: 'online',
       last_error: null,
+    }
+  }
+
+  @mutates({
+    description: 'Return a mock local tunnel.',
+    request: z.any(),
+    output: z.any(),
+  })
+  async open_local_tunnel() {
+    return { device_id: 'dev_1' }
+  }
+}
+
+@service(AGENTS_SERVICE, { targeted: true, description: 'Slow mock Agents service for delegated probe regression tests.' })
+class SlowMockAgentsService {
+  calls = 0
+
+  @query({ description: 'List agents slowly.', request: z.object({}), response: z.any() })
+  async list() {
+    this.calls++
+    await delay(2_000)
+    return {
+      agents: [{
+        agent_id: 'slow-agent', name: 'Slow Agent', kind: 'builtin', protocol: 'aap', enabled: true,
+        status: 'running', sleeping: false, installed: true, program: null, version: '1.0.0',
+        last_error: null, session_count: 0,
+      }],
     }
   }
 }
@@ -142,6 +170,97 @@ test('ConnectorSupervisor yields (delegated) to a live external Desktop Connecto
   } finally {
     await runningServer.close({ drain: false }).catch(() => undefined)
     await serverMesh.close().catch(() => undefined)
+    await router.close().catch(() => undefined)
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('delegated probe keeps Connector ready when optional agent discovery is slow', { timeout: 30_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-conn-slow-agents-'))
+  const bridgeHome = join(dir, 'bridge')
+  const dataDir = join(dir, 'connector-v3')
+  await mkdir(bridgeHome, { recursive: true })
+  await mkdir(dataDir, { recursive: true })
+
+  const serverKey = generateApiKey('server')
+  const adminKey = generateApiKey('admin')
+  const authPath = join(dir, 'mock-auth.json')
+  await writeFile(
+    authPath,
+    JSON.stringify({
+      api_keys: [
+        { id: serverKey.id, key_hash: serverKey.keyHash, roles: ['server'], register: [LOCAL_ADMIN_SERVICE, AGENTS_SERVICE] },
+        { id: adminKey.id, key_hash: adminKey.keyHash, roles: ['client'], call: [`${LOCAL_ADMIN_SERVICE}/*`, `${AGENTS_SERVICE}/*`] },
+      ],
+    }),
+  )
+
+  const router = await LocalRouter.start({
+    binaryPath: findRouterBinary(),
+    host: '127.0.0.1',
+    port: 0,
+    authFile: authPath,
+  })
+  const serverMesh = new Mesh(new Router(router.url), { token: serverKey.key })
+  serverMesh.mount(new MockLocalAdminService(dataDir), { accessLog: false })
+  const slowAgents = new SlowMockAgentsService()
+  const runningServer = await serverMesh.startServing({ accessLog: false })
+  const agentsMesh = new Mesh(new Router(router.url), { token: serverKey.key })
+  agentsMesh.mount(slowAgents, { accessLog: false })
+  const runningAgents = await agentsMesh.startServing({ instanceId: 'dev_1', accessLog: false })
+
+  try {
+    await writeFile(
+      join(dataDir, 'local-admin.json'),
+      JSON.stringify({
+        v: 1,
+        pid: process.pid,
+        instance_nonce: 'slow-agents-nonce',
+        mode: 'rpc',
+        connector_version: '3.0.0-alpha.1',
+        router_url: router.url,
+        admin_token: adminKey.key,
+        data_dir: dataDir,
+      }),
+    )
+
+    const supervisor = new ConnectorSupervisor({
+      dataDir,
+      bridgeHome,
+      entryPath: fileURLToPath(new URL('../../lib/connector.js', import.meta.url)),
+      enableDesktopHandoff: true,
+      desktopPollMs: 0,
+      detectDesktop: async () => ({
+        status: 'running', message: 'mock desktop', scheme: V3_DESKTOP_PROTOCOL,
+        executablePath: '/tmp/agents-anywhere', launchArgs: [], packaged: false,
+      }),
+      enableAutoUpdate: false,
+    })
+
+    try {
+      const state = await supervisor.start()
+      assert.equal(state.ownership, 'delegated')
+      assert.equal(state.desktop?.status, 'running')
+      assert.ok(state.status)
+      assert.equal(state.status?.deviceId, 'dev_1')
+      assert.deepEqual(state.agents ?? [], [])
+      assert.ok(slowAgents.calls > 0)
+      const local = localTransport(supervisor)
+      try {
+        assert.equal((await platformRequest(supervisor, new Request('http://localhost', {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'state' }),
+        }), local)).status, 200)
+      } finally {
+        await local.dispose()
+      }
+    } finally {
+      await supervisor.close()
+    }
+  } finally {
+    await runningServer.close({ drain: false }).catch(() => undefined)
+    await runningAgents.close({ drain: false }).catch(() => undefined)
+    await serverMesh.close().catch(() => undefined)
+    await agentsMesh.close().catch(() => undefined)
     await router.close().catch(() => undefined)
     await rm(dir, { recursive: true, force: true })
   }

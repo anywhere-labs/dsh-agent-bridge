@@ -40,6 +40,18 @@ async function waitWithTimeout(promise: Promise<void>, timeoutMs: number): Promi
   }
 }
 
+async function valueWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), timeoutMs) }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
 /**
  * Resolve the server URL passed to `aa.v3.LocalAdmin.login_start`.
  * When the caller explicitly provides an empty `serverUrl` (e.g. Cloud sign-in), it overrides
@@ -62,6 +74,7 @@ export function resolveLoginServerUrl(input: {
 const LOCAL_ADMIN_SERVICE = 'aa.v3.LocalAdmin'
 const AGENTS_SERVICE = 'aa.v3.Agents'
 const PROBE_TIMEOUT_MS = 1_500
+const PROBE_DETAILS_TIMEOUT_MS = 1_500
 const READY_TIMEOUT_MS = 20_000
 const RPC_TIMEOUT_MS = 10_000
 const STOP_TIMEOUT_MS = 5_000
@@ -606,12 +619,13 @@ export class ConnectorSupervisor {
     const discovery = await readDiscovery(this.dataDir)
     if (!discovery) return undefined
     let mesh: Mesh | undefined
-    let timer: NodeJS.Timeout | undefined
-    const work = (async (): Promise<{ status: RawLocalAdminStatus; accessToken?: string; agents?: ConnectorAgentSummary[] }> => {
-      mesh = await Mesh.connect(new Router(discovery.router_url), {
+    try {
+      mesh = await valueWithTimeout(Mesh.connect(new Router(discovery.router_url), {
         token: discovery.admin_token,
         retry: false,
-      })
+      }), PROBE_TIMEOUT_MS)
+      if (!mesh) return undefined
+
       const rawStatus = await mesh.unary<Record<string, never>, RawLocalAdminStatus>(
         LOCAL_ADMIN_SERVICE,
         'status',
@@ -624,7 +638,10 @@ export class ConnectorSupervisor {
           ...rawStatus,
           connector_version: discovery.connector_version?.trim() || rawStatus.connector_version || '',
         }
-      const [accessToken, agents] = await Promise.all([
+
+      // Status is the liveness signal. Agent discovery and profile token lookup are
+      // enrichment, so their latency must never make a healthy Connector unavailable.
+      const details = await valueWithTimeout(Promise.all([
         (async (): Promise<string | undefined> => {
           if (
             options?.syncProfile
@@ -637,7 +654,7 @@ export class ConnectorSupervisor {
               LOCAL_ADMIN_SERVICE,
               'get_access_token',
               { min_validity_seconds: 30 },
-              { timeoutMs: PROBE_TIMEOUT_MS },
+              { timeoutMs: PROBE_DETAILS_TIMEOUT_MS },
             ).catch(() => undefined)
             if (typeof tokenRes?.access_token === 'string' && tokenRes.access_token) {
               return tokenRes.access_token
@@ -645,23 +662,16 @@ export class ConnectorSupervisor {
           }
           return undefined
         })(),
-        this.fetchAgentsFromMesh(mesh, false, PROBE_TIMEOUT_MS),
-      ])
+        this.fetchAgentsFromMesh(mesh, false, PROBE_DETAILS_TIMEOUT_MS),
+      ] as const).catch(() => [undefined, undefined] as const), PROBE_DETAILS_TIMEOUT_MS)
       return {
         status,
-        ...(accessToken ? { accessToken } : {}),
-        ...(agents ? { agents } : {}),
+        ...(details?.[0] ? { accessToken: details[0] } : {}),
+        ...(details?.[1] ? { agents: details[1] } : {}),
       }
-    })()
-    const timeout = new Promise<undefined>(resolve => {
-      timer = setTimeout(() => resolve(undefined), PROBE_TIMEOUT_MS)
-      timer.unref()
-    })
-    try {
-      return await Promise.race([work.catch(() => undefined), timeout])
+    } catch {
+      return undefined
     } finally {
-      if (timer) clearTimeout(timer)
-      void work.catch(() => undefined)
       await mesh?.close().catch(() => undefined)
     }
   }
@@ -825,7 +835,7 @@ export class ConnectorSupervisor {
     this.status = external ? toStatusSummary(external.status) : undefined
     this.pendingLogin = undefined
     this.pairings.clear()
-    this.setAgents(external?.agents ?? [])
+    this.setAgents(external?.agents ?? this.agents)
     this.lastError = undefined
     this.setStartupFailure(null)
     if (!external) this.clearProfileCache()
@@ -909,7 +919,7 @@ export class ConnectorSupervisor {
     this.status = toStatusSummary(raw)
     this.pendingLogin = undefined
     this.pairings.clear()
-    this.setAgents(agents ?? [])
+    this.setAgents(agents ?? this.agents)
     this.lastError = undefined
     this.setStartupFailure(null)
     if (changed) {
