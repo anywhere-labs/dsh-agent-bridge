@@ -103,6 +103,10 @@ function Workbench({ view, t }: Props) {
     if (phase === 'failed' || phase === 'missing') view.sidebar({ nav: [] })
   }, [phase, view])
   useLayoutEffect(() => {
+    if (phase !== 'ready') return
+    frame.current?.contentWindow?.postMessage({ type: 'agent-bridge:active', active }, location.origin)
+  }, [active, phase, loaded])
+  useLayoutEffect(() => {
     if (phase !== 'loading') return
     const timer = setTimeout(() => setPhase('failed'), 15000)
     return () => clearTimeout(timer)

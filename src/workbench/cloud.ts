@@ -4,11 +4,9 @@ import WebSocket from 'ws'
 import { z } from 'zod'
 import type { ConnectorSupervisor } from '../connector-supervisor.js'
 import type { ConnectorManagementState } from '../management-contract.js'
-import { ready } from './local.js'
+import { connectorIdentity, controlBase } from './local.js'
 
-export function controlBase(state: ConnectorManagementState) {
-  return (state.status?.serverUrl || state.settings.serverUrl || state.defaultServerUrl).replace(/\/+$/u, '')
-}
+export { controlBase }
 
 const id = z.string().uuid()
 const frame = z.discriminatedUnion('kind', [
@@ -19,21 +17,17 @@ const frame = z.discriminatedUnion('kind', [
 const routers = z.object({ tokens: z.array(z.object({ router_url: z.string() })) })
 const headers = { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }
 
-function identity(state: ConnectorManagementState) {
-  return ready(state) ? JSON.stringify([controlBase(state), state.ownership, state.status?.pid, state.status?.user?.id]) : ''
-}
-
 export function cloudTransport(connector: ConnectorSupervisor) {
   const sockets = new Map<string, WebSocket>()
   const endpoints = new Set<string>()
-  let current = identity(connector.snapshot())
+  let current = connectorIdentity(connector.snapshot())
   const clear = () => {
     endpoints.clear()
     for (const socket of sockets.values()) socket.terminate()
     sockets.clear()
   }
   function sync() {
-    const next = identity(connector.snapshot())
+    const next = connectorIdentity(connector.snapshot())
     if (current !== next) clear()
     current = next
   }
@@ -45,7 +39,7 @@ export function cloudTransport(connector: ConnectorSupervisor) {
     sync()
     const result = routers.safeParse(payload)
     const base = URL.parse(controlBase(state))
-    if (!current || current !== identity(state) || !result.success || !base) return
+    if (!current || current !== connectorIdentity(state) || !result.success || !base) return
     endpoints.clear()
     for (const { router_url } of result.data.tokens) {
       const url = URL.parse(router_url)

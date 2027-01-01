@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import test from 'node:test'
+import { Mesh } from 'meshcall'
 import type { ConnectorSupervisor } from '../../src/connector-supervisor.js'
 import { assetPath, controlRequest, platformRequest } from '../../src/workbench/host.js'
 import { localTransport } from '../../src/workbench/local.js'
@@ -125,4 +126,60 @@ test('control transport allows read-only HTTPS GET /v1/models on tokens-anywhere
     { href: 'https://tokens-anywhere.com/v1/models?protocol=any', method: 'GET', auth: 'Bearer tok_123' },
     { href: 'https://tokens-anywhere.cn/v1/models', method: 'GET', auth: 'Bearer tok_123' },
   ])
+})
+
+test('localTransport duplex send and end return HTTP 200 instead of 204 for Electron custom protocol compatibility', async t => {
+  const sent: unknown[] = []
+  let closedSend = false
+  let finishStream!: () => void
+  const donePromise = new Promise<void>(resolve => { finishStream = resolve })
+  const fakeMesh = {
+    duplex: () => ({
+      async send(item: unknown) { sent.push(item) },
+      async closeSend() { closedSend = true; finishStream() },
+      async next() { await donePromise; return { done: true as const, value: undefined } },
+      async cancel() { finishStream() },
+    }),
+    close: async () => {},
+  }
+  t.mock.method(Mesh, 'connect', async () => fakeMesh as unknown as Mesh)
+  const supervisor = {
+    snapshot: () => ({
+      ownership: 'managed',
+      defaultServerUrl: 'https://v3.agents-anywhere.com/api/control',
+      settings: { enabled: true, serverUrl: '' },
+      status: { pid: 9, deviceId: 'dev-1', user: { id: 'u-1' } },
+    }),
+    onStateChanged: () => () => {},
+    workbenchTunnel: async () => ({
+      routerUrl: 'ws://127.0.0.1:1',
+      credential: 'cred',
+      deviceId: 'dev-1',
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    }),
+  } as unknown as ConnectorSupervisor
+  const local = localTransport(supervisor)
+  const id = '11111111-1111-4111-8111-111111111111'
+  try {
+    const duplexRes = await local.fetch(new Request('http://localhost/local', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'duplex', id, device: 'dev-1', service: 'aa.v3.Terminals', method: 'attach', params: {} }),
+    }))
+    assert.equal(duplexRes.status, 200)
+    const sendRes = await local.fetch(new Request('http://localhost/local', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'send', id, item: { data: 'ls\n' } }),
+    }))
+    assert.equal(sendRes.status, 200)
+    const endRes = await local.fetch(new Request('http://localhost/local', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'end', id }),
+    }))
+    assert.equal(endRes.status, 200)
+    assert.deepEqual(sent, [{ data: 'ls\n' }])
+    assert.equal(closedSend, true)
+    await duplexRes.body?.cancel()
+  } finally {
+    await local.dispose()
+  }
 })

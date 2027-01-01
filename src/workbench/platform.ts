@@ -1,7 +1,7 @@
 /** Runs only inside the bundled AA export. No Electron preload or new Connector process. */
 import { MeshSocket } from './mesh-socket.js'
 import { CONTROL, PLATFORM } from './paths.js'
-import { scheduleReadySignal } from './ready.js'
+import { createAvailabilityGuard, scheduleReadySignal } from './ready.js'
 
 const controlUrl = decodeURIComponent(document.currentScript?.getAttribute('data-server') ?? '')
 const nativeFetch = window.fetch.bind(window)
@@ -74,7 +74,7 @@ async function rpc<T>(action: string, input?: object): Promise<T> {
     method: 'POST', cache: 'no-store', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ ...input, action }),
   })
-  if (res.status === 503 || res.status === 404) notify('unavailable')
+  availability.recordStatus(res.status)
   if (!res.ok) throw new Error('AA Connector unavailable. Check the Agents Anywhere plugin in DSH.')
   return res.json() as Promise<T>
 }
@@ -140,7 +140,9 @@ async function loadState() {
   }
   const previous = current?.localConnection
   state.localConnection = previous && Date.parse(previous.expiresAt) > Date.now() + 60_000
-    && previous.deviceId === state.status?.device_id && current?.status?.pid === state.status?.pid
+    && previous.deviceId === state.status?.device_id
+    && current?.status?.pid === state.status?.pid
+    && current?.status?.user?.id === state.status?.user?.id
     ? previous : await openTunnel().catch(() => null)
   current = state
   if (previous !== state.localConnection) connections.emit(state.localConnection)
@@ -214,15 +216,49 @@ window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
 const initialTheme = readParentTheme()
 if (initialTheme) applyTheme(initialTheme)
 syncParentShell()
+let isActive = true
+try {
+  if (parent !== window) {
+    isActive = !parent.document.querySelector('[data-aa-workbench]')?.hasAttribute('hidden')
+  }
+} catch {}
+const refresh = () => { if (isActive) void getState().catch(() => {}) }
+const availability = createAvailabilityGuard({
+  threshold: 3,
+  retryDelayMs: 1_000,
+  isActive: () => isActive,
+  onRetry: refresh,
+  onUnavailable: () => notify('unavailable'),
+})
+let pollTimer: number | undefined
+const syncPolling = (next: boolean) => {
+  const resumed = !isActive && next
+  isActive = next
+  if (isActive) {
+    if (pollTimer === undefined) pollTimer = window.setInterval(refresh, 10_000)
+    if (resumed) {
+      availability.reset()
+      refresh()
+    }
+  } else {
+    if (pollTimer !== undefined) {
+      window.clearInterval(pollTimer)
+      pollTimer = undefined
+    }
+    availability.cancel()
+  }
+}
 window.addEventListener('message', event => {
   if (event.origin !== location.origin || event.source !== parent) return
   if (event.data?.type === 'agent-bridge:theme' && (event.data.theme === 'light' || event.data.theme === 'dark')) {
     applyTheme(event.data.theme, true)
   }
+  if (event.data?.type === 'agent-bridge:active' && typeof event.data.active === 'boolean') {
+    syncPolling(event.data.active)
+  }
 })
-const refresh = () => { void getState().catch(() => {}) }
 window.addEventListener('focus', refresh)
-window.setInterval(refresh, 10_000)
+syncPolling(isActive)
 const signalReady = () => { scheduleReadySignal(() => notify('ready')) }
 if (document.readyState === 'loading') {
   window.addEventListener('DOMContentLoaded', signalReady, { once: true })

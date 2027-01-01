@@ -6,6 +6,7 @@ import { WebSocketServer } from 'ws'
 import type { ConnectorSupervisor } from '../../src/connector-supervisor.js'
 import { cloudTransport } from '../../src/workbench/cloud.js'
 import { controlRequest } from '../../src/workbench/host.js'
+import { connectorIdentity } from '../../src/workbench/local.js'
 import { MeshSocket } from '../../src/workbench/mesh-socket.js'
 import { CLOUD, CONTROL } from '../../src/workbench/paths.js'
 
@@ -91,3 +92,20 @@ test('AA Web Mesh carries ordered text frames through a discovered router and cl
       server.close()
     }
   })
+
+test('connectorIdentity tracks serverUrl, ownership, pid, deviceId, and userId consistently', () => {
+  const base = {
+    ownership: 'managed',
+    defaultServerUrl: 'https://v3.agents-anywhere.com/api/control',
+    settings: { enabled: true, serverUrl: '' },
+    status: { pid: 10, deviceId: 'dev-1', serverUrl: 'https://v3.agents-anywhere.com/api/control', user: { id: 'u-1' } },
+  }
+  const id0 = connectorIdentity(base as never)
+  assert.ok(id0.length > 0)
+  assert.notEqual(id0, connectorIdentity({ ...base, status: { ...base.status, serverUrl: 'https://other.example/api/control' } } as never))
+  assert.notEqual(id0, connectorIdentity({ ...base, ownership: 'delegated' } as never))
+  assert.notEqual(id0, connectorIdentity({ ...base, status: { ...base.status, pid: 11 } } as never))
+  assert.notEqual(id0, connectorIdentity({ ...base, status: { ...base.status, deviceId: 'dev-2' } } as never))
+  assert.notEqual(id0, connectorIdentity({ ...base, status: { ...base.status, user: { id: 'u-2' } } } as never))
+  assert.equal(connectorIdentity({ ...base, settings: { ...base.settings, enabled: false } } as never), '')
+})

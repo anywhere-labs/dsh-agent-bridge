@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { bindLayout, readHostTheme, workbenchStyles } from '../../src/panel/workbench-layout.js'
 import { bindTabs, workbenchView } from '../../src/panel/workbench-view.js'
-import { scheduleReadySignal } from '../../src/workbench/ready.js'
+import { createAvailabilityGuard, scheduleReadySignal } from '../../src/workbench/ready.js'
 
 test('AA sidebar registers available panels only while active and releases them on disposal', () => {
   const view = workbenchView('dsh-app://app')
@@ -198,4 +198,49 @@ test('scheduleReadySignal notifies once across visible rAF, stalled rAF, and hid
   })
   assert.equal(hiddenCount, 1)
   assert.equal(hiddenRafCalls, 0)
+})
+
+test('createAvailabilityGuard tolerates transient 503s, fails after threshold or 404, and pauses when inactive', () => {
+  const scheduled: Array<() => void> = []
+  let retries = 0
+  let unavailable = 0
+  let active = true
+  const guard = createAvailabilityGuard({
+    threshold: 3,
+    retryDelayMs: 50,
+    isActive: () => active,
+    onRetry: () => { retries++ },
+    onUnavailable: () => { unavailable++ },
+    setTimeout: cb => { scheduled.push(cb); return scheduled.length },
+    clearTimeout: () => {},
+  })
+
+  // 2 transient 503s followed by 200 recovery -> never notifies unavailable.
+  guard.recordStatus(503)
+  assert.equal(unavailable, 0)
+  assert.equal(scheduled.length, 1)
+  scheduled.shift()!()
+  assert.equal(retries, 1)
+  guard.recordStatus(503)
+  assert.equal(unavailable, 0)
+  guard.recordStatus(200)
+
+  // 3 consecutive 503s -> notifies unavailable on the 3rd.
+  guard.recordStatus(503)
+  guard.recordStatus(503)
+  assert.equal(unavailable, 0)
+  guard.recordStatus(503)
+  assert.equal(unavailable, 1)
+
+  // 404 fails immediately without waiting for retries.
+  guard.reset()
+  guard.recordStatus(404)
+  assert.equal(unavailable, 2)
+
+  // Inactive frame does not schedule retries.
+  guard.reset()
+  active = false
+  scheduled.length = 0
+  guard.recordStatus(503)
+  assert.equal(scheduled.length, 0)
 })

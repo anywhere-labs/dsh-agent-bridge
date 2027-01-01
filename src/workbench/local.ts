@@ -8,6 +8,17 @@ export function ready(state: ConnectorManagementState) {
     || (state.ownership === 'delegated' && state.desktop?.status !== 'installed' && !!state.status))
 }
 
+export function controlBase(state: ConnectorManagementState) {
+  return (state.status?.serverUrl || state.settings.serverUrl || state.defaultServerUrl || '').replace(/\/+$/u, '')
+}
+
+/** Shared Connector identity across local and cloud transports so any account, device, server, or PID switch drops stale handles. */
+export function connectorIdentity(state: ConnectorManagementState) {
+  return ready(state)
+    ? JSON.stringify([controlBase(state), state.ownership, state.status?.pid, state.status?.deviceId, state.status?.user?.id])
+    : ''
+}
+
 // Mirror AA's local business contract. The Connector further constrains the tunnel itself.
 const service = z.enum([
   'aap.v1.Agents', 'aap.v1.Sessions', 'aa.v3.Agents', 'aa.v3.Device',
@@ -59,8 +70,7 @@ export function localTransport(connector: ConnectorSupervisor) {
     await active?.then(({ mesh }) => mesh.close()).catch(() => {})
   }
   const sync = () => {
-    const state = connector.snapshot()
-    const key = ready(state) ? JSON.stringify([state.ownership, state.status?.pid, state.status?.deviceId, state.status?.user?.id]) : ''
+    const key = connectorIdentity(connector.snapshot())
     if (identity !== key) void close()
     identity = key
   }
@@ -90,7 +100,8 @@ export function localTransport(connector: ConnectorSupervisor) {
         if (!channel) return new Response(null, { status: 404 })
         if (data.kind === 'send') await channel.send(data.item)
         else await channel.closeSend()
-        return new Response(null, { status: 204 })
+        // Return 200 instead of 204: Electron's custom-protocol fetch reports 204 responses as net::ERR_ABORTED.
+        return new Response('', { status: 200, headers: { ...headers, 'content-type': 'text/plain' } })
       }
       if (deviceId !== data.device) return new Response(null, { status: 403 })
       const options = {
