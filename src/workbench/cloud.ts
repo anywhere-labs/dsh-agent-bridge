@@ -111,7 +111,11 @@ export function cloudTransport(connector: ConnectorSupervisor) {
       const ok = await new Promise<boolean>(resolve => socket.send(data.data, err => resolve(!err)))
       if (!ok) return new Response(null, { status: 502 })
     }
-    return new Response(null, { status: 204 })
+    // Return 200 instead of 204: Electron's custom-protocol fetch reports 204 responses as net::ERR_ABORTED.
+    return new Response('', {
+      status: 200,
+      headers: { 'content-type': 'text/plain', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' },
+    })
   }
 
   return { discover, fetch, dispose() { unsubscribe(); clear() } }

@@ -99,3 +99,30 @@ test('control transport pins its destination, filters DSH headers and rejects re
     server.close()
   }
 })
+
+test('control transport allows read-only HTTPS GET /v1/models on tokens-anywhere.com/.cn and blocks all other methods or paths', async t => {
+  const seen: Array<{ href: string; method: string; auth: string | null }> = []
+  t.mock.method(globalThis, 'fetch', async (url: URL | string, init?: RequestInit) => {
+    const headers = new Headers(init?.headers)
+    seen.push({ href: String(url), method: init?.method ?? 'GET', auth: headers.get('authorization') })
+    return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { 'content-type': 'application/json' } })
+  })
+  const c = { snapshot: () => ({ ownership: 'managed', settings: { enabled: true, serverUrl: 'https://v3.agents-anywhere.com/api/control' } }) } as ConnectorSupervisor
+  const send = (target: string, method = 'GET') => controlRequest(c, new Request('http://localhost' + CONTROL, {
+    method: 'POST', headers: {
+      'x-aa-target': target, 'x-aa-method': method, 'x-aa-authorization': 'Bearer tok_123',
+      cookie: 'dsh-secret', authorization: 'Bearer dsh-secret',
+    },
+  }))
+  assert.equal((await send('https://tokens-anywhere.com/v1/models?protocol=any')).status, 200)
+  assert.equal((await send('https://tokens-anywhere.cn/v1/models')).status, 200)
+  assert.equal((await send('https://tokens-anywhere.com/v1/models', 'POST')).status, 403)
+  assert.equal((await send('https://tokens-anywhere.com/v1/chat/completions')).status, 403)
+  assert.equal((await send('http://tokens-anywhere.com/v1/models')).status, 403)
+  assert.equal((await send('https://tokens-anywhere.com:8443/v1/models')).status, 403)
+  assert.equal((await send('https://evil.tokens-anywhere.com/v1/models')).status, 403)
+  assert.deepEqual(seen, [
+    { href: 'https://tokens-anywhere.com/v1/models?protocol=any', method: 'GET', auth: 'Bearer tok_123' },
+    { href: 'https://tokens-anywhere.cn/v1/models', method: 'GET', auth: 'Bearer tok_123' },
+  ])
+})

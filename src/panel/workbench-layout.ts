@@ -46,9 +46,11 @@ export function bindLayout(surface: HTMLElement, frame: HTMLIFrameElement | null
     root.style.setProperty('--dsh-list-top', top + 'px')
     const style = getComputedStyle(column)
     for (const [key, token] of Object.entries({
-      ink: '--dsw-alias-label-primary', caption: '--dsw-alias-label-caption',
+      ink: '--dsw-alias-label-primary',
       hover: '--dsw-alias-interactive-bg-hover', radius: '--dsw-radius-md',
     })) root.style.setProperty('--dsh-' + key, style.getPropertyValue(token))
+    // Use DSH tertiary label for AA muted-foreground (project names, section headers, email) so light mode stays legible.
+    root.style.setProperty('--dsh-caption', style.getPropertyValue('--dsw-alias-label-tertiary') || style.getPropertyValue('--dsw-alias-label-caption'))
     const rawLeading = parseFloat(style.getPropertyValue('--dsh-frame-leading-clearance')) || 0
     root.style.setProperty('--dsh-leading', Math.max(0, collapsed ? rawLeading - width : rawLeading) + 'px')
   }
@@ -160,11 +162,12 @@ html body [data-aa-mode] [data-slot="sidebar"] [data-slot="sidebar.footer.action
 [data-aa-mode=collapsed] [data-aa-workbench] [data-aa-loading] { left:0 }
 /* On native-titlebar layouts (Linux/Windows without data-windows-titlebar), DSH floats
    [data-desktop-topbar-restart] inside the top-right content area where it collides with AA's
-   toolbar; DSH's own main header is hidden in AA mode, so its right padding never affects AA. */
+   toolbar; DSH's own main header is hidden in AA mode, so its right padding never affects AA.
+   On Windows custom titlebar, the restart button lives above the workbench so keep it steady during modals. */
 [data-aa-mode=drawer] > [data-shell-leading],
 html:not([data-platform="darwin"]):not([data-windows-titlebar]) [data-aa-mode] [data-desktop-topbar-restart],
 [data-aa-mode=drawer] [data-desktop-topbar-restart],
-[data-aa-mode]:has([data-aa-modal]) [data-desktop-topbar-restart] { display:none!important }
+html:not([data-windows-titlebar]) [data-aa-mode]:has([data-aa-modal]) [data-desktop-topbar-restart] { display:none!important }
 [data-aa-mode=drawer] > :is([data-sidebar-mask],:has(> [data-slot=sidebar])) { visibility:hidden!important }
 /* Keep native controls above AA's transparent region in expanded mode. Clipping the iframe breaks
    Chromium's compositing of masked backdrop filters on the conversation header. */
@@ -185,7 +188,8 @@ html:not([data-platform="darwin"]):not([data-windows-titlebar]) [data-aa-mode] [
   transition:opacity 140ms ease-out }
 [data-aa-workbench][data-aa-phase=loading] iframe { opacity:0; pointer-events:none }
 [data-aa-workbench][data-aa-modal] iframe { -webkit-app-region:no-drag }
-[data-aa-mode]:has([data-aa-modal]) > :is([data-side=sidebar],[data-shell-leading]) { pointer-events:none; z-index:10 }
+[data-aa-mode]:has([data-aa-modal]) > :is([data-side=sidebar],[data-shell-leading]),
+[data-aa-mode]:has([data-aa-modal]) [data-sidebar-toggle] { pointer-events:none; z-index:10 }
 [data-aa-workbench]::after { content:""; position:absolute; inset:0 0 auto var(--aa-width); height:8px;
   pointer-events:none; -webkit-app-region:drag }
 [data-aa-workbench] [data-aa-loading] { position:absolute; inset:0 0 0 var(--aa-width); display:flex; flex-direction:column;

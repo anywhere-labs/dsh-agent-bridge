@@ -57,7 +57,10 @@ export class MeshSocket {
   send(data: string) {
     if (this.readyState !== WebSocket.OPEN) throw new Error('AA Router closed')
     this.writer = this.writer.then(async () => {
-      if (!this.abort.signal.aborted) await this.request({ kind: 'send', id: this.id, data }, this.abort.signal)
+      if (!this.abort.signal.aborted) {
+        const res = await this.request({ kind: 'send', id: this.id, data }, this.abort.signal)
+        await res.text()
+      }
     }).catch(() => this.finish(1006))
   }
 
@@ -71,7 +74,7 @@ export class MeshSocket {
     if (this.readyState === WebSocket.CLOSED) return
     this.readyState = WebSocket.CLOSED
     if (this.id && !this.abort.signal.aborted && code === 1000) {
-      void this.request({ kind: 'close', id: this.id }).catch(() => {})
+      void this.request({ kind: 'close', id: this.id }).then(res => res.text()).catch(() => {})
     }
     this.abort.abort()
     this.onclose?.(new CloseEvent('close', { code, reason, wasClean: code === 1000 }))

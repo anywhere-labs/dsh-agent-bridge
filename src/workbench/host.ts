@@ -132,17 +132,24 @@ export async function platformRequest(c: ConnectorSupervisor, request: Request, 
   }
 }
 
-/** Relay only requests for this Connector's control plane. Never send DSH credentials or follow redirects. */
+const TOKENS_ANYWHERE_HOSTS = new Set(['tokens-anywhere.com', 'tokens-anywhere.cn'])
+
+/** Relay only requests for this Connector's control plane (plus read-only Tokens Anywhere model listing).
+ * Never send DSH credentials or follow redirects. */
 export async function controlRequest(c: ConnectorSupervisor, request: Request, cloud?: ReturnType<typeof cloudTransport>): Promise<Response> {
   const state = c.snapshot()
   if (!ready(state)) return new Response(null, { status: 503 })
   const method = request.headers.get('x-aa-method') ?? ''
   const target = URL.parse(request.headers.get('x-aa-target') ?? '')
   const base = URL.parse(controlBase(state) + '/')
-  if (!target || !base || !['https:', 'http:'].includes(base.protocol) || target.origin !== base.origin
-    || target.username || target.password || !target.pathname.startsWith(base.pathname)
-    || !['GET', 'POST', 'PATCH', 'PUT', 'DELETE'].includes(method)) return new Response(null, { status: 403 })
-  const events = method === 'GET' && request.headers.get('accept') === 'text/event-stream'
+  if (!target || target.username || target.password) return new Response(null, { status: 403 })
+  const isControl = !!base && ['https:', 'http:'].includes(base.protocol)
+    && target.origin === base.origin && target.pathname.startsWith(base.pathname)
+    && ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'].includes(method)
+  const isTokensModels = target.protocol === 'https:' && !target.port
+    && TOKENS_ANYWHERE_HOSTS.has(target.hostname) && target.pathname === '/v1/models' && method === 'GET'
+  if (!isControl && !isTokensModels) return new Response(null, { status: 403 })
+  const events = isControl && method === 'GET' && request.headers.get('accept') === 'text/event-stream'
   const headers = new Headers({ accept: events ? 'text/event-stream' : 'application/json' })
   const authorization = request.headers.get('x-aa-authorization')
   if (authorization?.startsWith('Bearer ')) headers.set('authorization', authorization)
@@ -153,7 +160,7 @@ export async function controlRequest(c: ConnectorSupervisor, request: Request, c
       method, headers, redirect: 'error', signal: request.signal,
       ...(method !== 'GET' ? { body: await request.arrayBuffer() } : {}),
     })
-    if (cloud && upstream.ok && method === 'POST' && target.href === base.href + 'auth/router-token') {
+    if (cloud && isControl && upstream.ok && method === 'POST' && target.href === base!.href + 'auth/router-token') {
       cloud.discover(state, await upstream.clone().json())
     }
     const eventStream = events && upstream.headers.get('content-type')?.split(';')[0] === 'text/event-stream'

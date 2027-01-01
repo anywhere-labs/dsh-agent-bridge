@@ -79,6 +79,8 @@ test('workbenchStyles isolates collapsed rail, hides collapsed footer action, an
   assert.match(workbenchStyles, /\[data-aa-mode=collapsed\] \[data-aa-workbench\]\s*\{\s*left:var\(--aa-width\)\s*\}/u)
   assert.match(workbenchStyles, /html body \[data-aa-mode\] \[data-slot="sidebar"\] \[data-slot="sidebar\.footer\.action"\]/u)
   assert.match(workbenchStyles, /\[data-aa-workbench\]\[data-aa-phase=loading\] iframe\s*\{\s*opacity:0/u)
+  assert.match(workbenchStyles, /html:not\(\[data-windows-titlebar\]\) \[data-aa-mode\]:has\(\[data-aa-modal\]\) \[data-desktop-topbar-restart\]/u)
+  assert.match(workbenchStyles, /\[data-aa-mode\]:has\(\[data-aa-modal\]\) \[data-sidebar-toggle\]/u)
 })
 
 test('bindLayout unobserves replaced nav nodes on ResizeObserver and cleans up on dispose', () => {

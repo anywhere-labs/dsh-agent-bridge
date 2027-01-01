@@ -62,9 +62,13 @@ test('AA Web Mesh carries ordered text frames through a discovered router and cl
       assert.equal((await open(url)).status, 403)
       await (await issue('/auth/router-token')).text()
       assert.equal((await open(url + '/other')).status, 403)
-      t.mock.method(globalThis, 'fetch', (path: string, init: RequestInit) => {
+      const sendStatuses: number[] = []
+      t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
         assert.equal(path, CLOUD)
-        return cloud.fetch(new Request('http://localhost' + path, init))
+        const res = await cloud.fetch(new Request('http://localhost' + path, init))
+        const body = typeof init.body === 'string' ? JSON.parse(init.body) as { kind?: string } : null
+        if (body?.kind === 'send') sendStatuses.push(res.status)
+        return res
       })
       const client = new MeshSocket(url)
       const closed = new Promise<void>(resolve => { client.onclose = () => resolve() })
@@ -75,6 +79,7 @@ test('AA Web Mesh carries ordered text frames through a discovered router and cl
         client.onmessage = e => { seen.push(e.data); if (seen.length === messages.length) resolve() }
       })
       assert.deepEqual(seen, messages)
+      assert.deepEqual(sendStatuses, [200, 200, 200])
       state.status.user.id = 'other'
       notify()
       await closed

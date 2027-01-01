@@ -4,6 +4,8 @@ import { CONTROL, PLATFORM } from './paths.js'
 import { scheduleReadySignal } from './ready.js'
 
 const controlUrl = decodeURIComponent(document.currentScript?.getAttribute('data-server') ?? '')
+const nativeFetch = window.fetch.bind(window)
+const isTokensModels = (url: string) => /^https:\/\/tokens-anywhere\.(?:com|cn)\/v1\/models(?:[?#]|$)/u.test(url)
 const notify = (event: string) => {
   if (parent !== window) parent.postMessage('agent-bridge:' + event, location.origin)
 }
@@ -50,9 +52,10 @@ function syncParentShell() {
     if (column) {
       const style = parent.getComputedStyle(column)
       for (const [key, token] of Object.entries({
-        ink: '--dsw-alias-label-primary', caption: '--dsw-alias-label-caption',
+        ink: '--dsw-alias-label-primary',
         hover: '--dsw-alias-interactive-bg-hover', radius: '--dsw-radius-md',
       })) root.style.setProperty('--dsh-' + key, style.getPropertyValue(token))
+      root.style.setProperty('--dsh-caption', style.getPropertyValue('--dsw-alias-label-tertiary') || style.getPropertyValue('--dsw-alias-label-caption'))
       const rawLeading = parseFloat(style.getPropertyValue('--dsh-frame-leading-clearance')) || 0
       const surfaceWidth = parseFloat(surface?.style.getPropertyValue('--aa-width') || '0') || 0
       root.style.setProperty('--dsh-leading', Math.max(0, mode === 'collapsed' ? rawLeading - surfaceWidth : rawLeading) + 'px')
@@ -67,7 +70,7 @@ function syncParentShell() {
 }
 
 async function rpc<T>(action: string, input?: object): Promise<T> {
-  const res = await fetch(PLATFORM, {
+  const res = await nativeFetch(PLATFORM, {
     method: 'POST', cache: 'no-store', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ ...input, action }),
   })
@@ -76,10 +79,11 @@ async function rpc<T>(action: string, input?: object): Promise<T> {
   return res.json() as Promise<T>
 }
 
-// AA control-http and Cordis host.http share this transport. Other browser requests stay native.
+// AA control-http, Cordis host.http, telemetry and Tokens Anywhere model listing share this transport.
 async function aaFetch(input: string, init: RequestInit = {}) {
   const target = input.startsWith('/api/control/') ? controlUrl + input.slice('/api/control'.length) : input
-  if (!target.startsWith(controlUrl + '/')) return fetch(input, init)
+  const relayControl = !!controlUrl && target.startsWith(controlUrl + '/')
+  if (!relayControl && !isTokensModels(target)) return nativeFetch(input, init)
   const original = new Headers(init.headers)
   const headers = new Headers({ 'x-aa-target': new URL(target).href, 'x-aa-method': init.method ?? 'GET' })
   if (original.get('accept') === 'text/event-stream') headers.set('accept', 'text/event-stream')
@@ -87,7 +91,7 @@ async function aaFetch(input: string, init: RequestInit = {}) {
   if (authorization) headers.set('x-aa-authorization', authorization)
   const contentType = original.get('content-type')
   if (contentType) headers.set('content-type', contentType)
-  return fetch(CONTROL, { ...init, method: 'POST', headers, cache: 'no-store' })
+  return nativeFetch(CONTROL, { ...init, method: 'POST', headers, cache: 'no-store' })
 }
 
 interface Tunnel { expiresAt: string; deviceId: string }
@@ -200,6 +204,13 @@ const aaDesktop = {
 }
 
 Object.assign(window, { aaDesktop, aaFetch, aaMeshSocket: MeshSocket })
+window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+  const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : null
+  if (raw && ((controlUrl && raw.startsWith(controlUrl + '/')) || isTokensModels(raw))) {
+    return aaFetch(raw, init)
+  }
+  return nativeFetch(input, init)
+}
 const initialTheme = readParentTheme()
 if (initialTheme) applyTheme(initialTheme)
 syncParentShell()
