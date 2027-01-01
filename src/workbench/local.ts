@@ -107,6 +107,9 @@ export function localTransport(connector: ConnectorSupervisor) {
         if (!channel || reqEpoch !== epoch) return new Response(null, { status: 404 })
         if (data.kind === 'send') await channel.send(data.item)
         else await channel.closeSend()
+        // Connector identity may change while MeshCall is awaiting the write. Do not
+        // report success for a channel that was invalidated during the operation.
+        if (reqEpoch !== epoch) return new Response(null, { status: 409 })
         // Return 200 instead of 204: Electron's custom-protocol fetch reports 204 responses as net::ERR_ABORTED.
         return new Response('', { status: 200, headers: { ...headers, 'content-type': 'text/plain' } })
       }

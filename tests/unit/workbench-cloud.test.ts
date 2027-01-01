@@ -11,20 +11,20 @@ import { MeshSocket } from '../../src/workbench/mesh-socket.js'
 import { CLOUD, CONTROL } from '../../src/workbench/paths.js'
 
 function fixture(serverUrl: string) {
-  let changed = () => {}
+  const listeners = new Set<() => void>()
   const state = {
     ownership: 'managed', settings: { enabled: true, serverUrl },
     status: { pid: 32, user: { id: 'test' } },
   }
   const connector = {
     snapshot: () => state,
-    onStateChanged(listener: () => void) { changed = listener; return () => {} },
+    onStateChanged(listener: () => void) { listeners.add(listener); return () => listeners.delete(listener) },
   } as unknown as ConnectorSupervisor
   const cloud = cloudTransport(connector)
   const open = (url: string) => cloud.fetch(new Request('http://localhost' + CLOUD, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'open', url }),
   }))
-  return { connector, cloud, state, open, notify: () => changed() }
+  return { connector, cloud, state, open, notify: () => { for (const listener of listeners) listener() } }
 }
 
 test('AA cloud sockets reject unannounced addresses, host changes and TLS downgrades', async () => {

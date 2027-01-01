@@ -81,6 +81,8 @@ function Workbench({ view, t }: Props) {
   const [loaded, setLoaded] = useState(0)
   const frame = useRef<HTMLIFrameElement>(null)
   const [phase, setPhase] = useState<'idle' | 'loading' | 'ready' | 'failed' | 'missing'>('idle')
+  const phaseRef = useRef(phase)
+  phaseRef.current = phase
   const zh = t('language') === 'zh'
   useLayoutEffect(() => {
     if (!active || !surface.current) return
@@ -96,8 +98,8 @@ function Workbench({ view, t }: Props) {
       if (event.data?.type === 'agent-bridge:sidebar') view.sidebar(event.data)
       if (event.data === 'agent-bridge:back') view.set(false)
       if (event.data === 'agent-bridge:ready') setPhase('ready')
-      // Never let a background failure while DSH is active unmount a hidden AA frame.
-      if (event.data === 'agent-bridge:unavailable' && activeRef.current) setPhase('failed')
+      // Keep a loaded frame through Connector reconnects. Missing Host routes still fail fast.
+      if (event.data === 'agent-bridge:unavailable' && activeRef.current && phaseRef.current !== 'ready') setPhase('failed')
     }
     window.addEventListener('message', receive)
     return () => window.removeEventListener('message', receive)

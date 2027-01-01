@@ -228,7 +228,7 @@ const availability = createAvailabilityGuard({
   retryDelayMs: 1_000,
   isActive: () => isActive,
   onRetry: refresh,
-  onUnavailable: () => notify('unavailable'),
+  onUnavailable: reason => notify(reason === 'not-found' ? 'unavailable' : 'reconnecting'),
 })
 let pollTimer: number | undefined
 const syncPolling = (next: boolean) => {

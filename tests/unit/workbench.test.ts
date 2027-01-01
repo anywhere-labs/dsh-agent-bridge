@@ -240,3 +240,84 @@ test('localTransport cancels active duplex terminals and rejects stale in-flight
     await local.dispose()
   }
 })
+
+test('localTransport rejects a duplex write that finishes after Connector identity changes', async t => {
+  let cancelled = false
+  let resolveSend!: () => void
+  const sendDone = new Promise<void>(resolve => { resolveSend = resolve })
+  const fakeMesh = {
+    duplex: () => ({
+      async send() { await sendDone },
+      async closeSend() {},
+      async next() { return new Promise<{ done: true; value: undefined }>(() => {}) },
+      async cancel() { cancelled = true },
+    }),
+    close: async () => {},
+  }
+  t.mock.method(Mesh, 'connect', async () => fakeMesh as unknown as Mesh)
+  let onChanged = () => {}
+  const state = {
+    ownership: 'managed',
+    defaultServerUrl: 'https://v3.agents-anywhere.com/api/control',
+    settings: { enabled: true, serverUrl: '' },
+    status: { pid: 9, startedAt: 't1', deviceId: 'dev-1', user: { id: 'u-1' } },
+  }
+  const supervisor = {
+    snapshot: () => state,
+    onStateChanged: (fn: () => void) => { onChanged = fn; return () => {} },
+    workbenchTunnel: async () => ({
+      routerUrl: 'ws://127.0.0.1:1', credential: 'cred', deviceId: state.status.deviceId,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    }),
+  } as unknown as ConnectorSupervisor
+  const local = localTransport(supervisor)
+  const id = '33333333-3333-4333-8333-333333333333'
+  try {
+    const duplexRes = await local.fetch(new Request('http://localhost/local', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'duplex', id, device: 'dev-1', service: 'aa.v3.Terminals', method: 'attach', params: {} }),
+    }))
+    const send = local.fetch(new Request('http://localhost/local', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'send', id, item: { data: 'whoami\n' } }),
+    }))
+    await new Promise(resolve => setTimeout(resolve, 10))
+    state.status = { ...state.status, user: { id: 'u-2' }, startedAt: 't2' }
+    onChanged()
+    resolveSend()
+    assert.equal((await send).status, 409)
+    assert.equal(cancelled, true)
+    await duplexRes.body?.cancel()
+  } finally {
+    await local.dispose()
+  }
+})
+
+test('controlRequest aborts and drops an in-flight request after Connector identity changes', async t => {
+  let rejectFetch!: (error: unknown) => void
+  t.mock.method(globalThis, 'fetch', async (_url: URL | string, init?: RequestInit) => {
+    init?.signal?.addEventListener('abort', () => rejectFetch(new DOMException('Aborted', 'AbortError')), { once: true })
+    return await new Promise<Response>((_resolve, reject) => { rejectFetch = reject })
+  })
+  const listeners = new Set<() => void>()
+  const state = {
+    ownership: 'managed',
+    defaultServerUrl: 'https://v3.agents-anywhere.com/api/control',
+    settings: { enabled: true, serverUrl: '' },
+    status: { pid: 9, startedAt: 't1', serverUrl: 'https://v3.agents-anywhere.com/api/control', deviceId: 'dev-1', user: { id: 'u-1' } },
+  }
+  const supervisor = {
+    snapshot: () => state,
+    onStateChanged: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn) },
+  } as unknown as ConnectorSupervisor
+  const pending = controlRequest(supervisor, new Request('http://localhost/control', {
+    method: 'POST', headers: {
+      'x-aa-target': 'https://v3.agents-anywhere.com/api/control/sessions',
+      'x-aa-method': 'POST', 'content-type': 'application/json',
+    }, body: '{}',
+  }))
+  await new Promise(resolve => setTimeout(resolve, 10))
+  state.status = { ...state.status, startedAt: 't2', user: { id: 'u-2' } }
+  for (const listener of listeners) listener()
+  assert.equal((await pending).status, 409)
+})

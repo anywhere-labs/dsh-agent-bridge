@@ -40,7 +40,7 @@ export interface AvailabilityGuardOptions<Timer = unknown> {
   retryDelayMs?: number
   isActive?: () => boolean
   onRetry: () => void
-  onUnavailable: () => void
+  onUnavailable: (reason: 'not-found' | 'timeout') => void
   setTimeout?: (callback: () => void, ms: number) => Timer
   clearTimeout?: (timer: Timer) => void
 }
@@ -53,6 +53,7 @@ export function createAvailabilityGuard<Timer = number>(options: AvailabilityGua
   const clear = options.clearTimeout ?? (timer => window.clearTimeout(timer as unknown as number))
   let consecutive503 = 0
   let retryTimer: Timer | undefined
+  let unavailable = false
 
   const cancel = () => {
     if (retryTimer !== undefined) {
@@ -64,24 +65,37 @@ export function createAvailabilityGuard<Timer = number>(options: AvailabilityGua
   return {
     recordOk() {
       consecutive503 = 0
+      unavailable = false
       cancel()
     },
     recordStatus(status: number) {
       if (status >= 200 && status < 300) {
         consecutive503 = 0
+        unavailable = false
         cancel()
         return
       }
       if (status === 404) {
         cancel()
-        options.onUnavailable()
+        unavailable = true
+        options.onUnavailable('not-found')
         return
       }
       if (status !== 503) return
+      if (unavailable) return
       consecutive503 += 1
       if (consecutive503 >= threshold) {
         cancel()
-        options.onUnavailable()
+        unavailable = true
+        options.onUnavailable('timeout')
+        if (options.isActive ? options.isActive() : true) {
+          retryTimer = schedule(() => {
+            retryTimer = undefined
+            unavailable = false
+            consecutive503 = 0
+            if (!options.isActive || options.isActive()) options.onRetry()
+          }, retryDelayMs)
+        }
         return
       }
       if (retryTimer === undefined && (options.isActive ? options.isActive() : true)) {
@@ -93,6 +107,7 @@ export function createAvailabilityGuard<Timer = number>(options: AvailabilityGua
     },
     reset() {
       consecutive503 = 0
+      unavailable = false
       cancel()
     },
     cancel,

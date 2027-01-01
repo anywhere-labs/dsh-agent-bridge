@@ -244,3 +244,29 @@ test('createAvailabilityGuard tolerates transient 503s, fails after threshold or
   guard.recordStatus(503)
   assert.equal(scheduled.length, 0)
 })
+
+test('createAvailabilityGuard retries a sustained 503 outage without repeating unavailable notifications', () => {
+  const scheduled: Array<() => void> = []
+  const reasons: string[] = []
+  let retries = 0
+  const guard = createAvailabilityGuard({
+    threshold: 3,
+    retryDelayMs: 50,
+    onRetry: () => { retries++ },
+    onUnavailable: reason => { reasons.push(reason) },
+    setTimeout: cb => { scheduled.push(cb); return scheduled.length },
+    clearTimeout: () => {},
+  })
+
+  guard.recordStatus(503)
+  guard.recordStatus(503)
+  guard.recordStatus(503)
+  assert.deepEqual(reasons, ['timeout'])
+  assert.equal(scheduled.length, 2)
+  guard.recordStatus(503)
+  assert.deepEqual(reasons, ['timeout'])
+  scheduled[1]!()
+  assert.equal(retries, 1)
+  guard.recordStatus(404)
+  assert.deepEqual(reasons, ['timeout', 'not-found'])
+})

@@ -8,7 +8,7 @@ import { extname } from 'node:path'
 import { z } from 'zod'
 import type { ConnectorSupervisor } from '../connector-supervisor.js'
 import type { ConnectorManagementState } from '../management-contract.js'
-import { localTransport, ready } from './local.js'
+import { connectorIdentity, localTransport, ready } from './local.js'
 import { cloudTransport, controlBase } from './cloud.js'
 import { CLOUD, CONTROL, PLATFORM, WORKBENCH } from './paths.js'
 
@@ -139,16 +139,38 @@ const TOKENS_ANYWHERE_HOSTS = new Set(['tokens-anywhere.com', 'tokens-anywhere.c
 export async function controlRequest(c: ConnectorSupervisor, request: Request, cloud?: ReturnType<typeof cloudTransport>): Promise<Response> {
   const state = c.snapshot()
   if (!ready(state)) return new Response(null, { status: 503 })
+  const requestIdentity = connectorIdentity(state)
+  let changed = false
+  const abort = new AbortController()
+  const abortOnRequest = () => abort.abort()
+  request.signal.addEventListener('abort', abortOnRequest, { once: true })
+  if (request.signal.aborted) abort.abort()
+  const offState = typeof c.onStateChanged === 'function'
+    ? c.onStateChanged(() => {
+      if (connectorIdentity(c.snapshot()) !== requestIdentity) {
+        changed = true
+        abort.abort()
+      }
+    })
+    : () => {}
   const method = request.headers.get('x-aa-method') ?? ''
   const target = URL.parse(request.headers.get('x-aa-target') ?? '')
   const base = URL.parse(controlBase(state) + '/')
-  if (!target || target.username || target.password) return new Response(null, { status: 403 })
+  if (!target || target.username || target.password) {
+    offState()
+    request.signal.removeEventListener('abort', abortOnRequest)
+    return new Response(null, { status: 403 })
+  }
   const isControl = !!base && ['https:', 'http:'].includes(base.protocol)
     && target.origin === base.origin && target.pathname.startsWith(base.pathname)
     && ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'].includes(method)
   const isTokensModels = target.protocol === 'https:' && !target.port
     && TOKENS_ANYWHERE_HOSTS.has(target.hostname) && target.pathname === '/v1/models' && method === 'GET'
-  if (!isControl && !isTokensModels) return new Response(null, { status: 403 })
+  if (!isControl && !isTokensModels) {
+    offState()
+    request.signal.removeEventListener('abort', abortOnRequest)
+    return new Response(null, { status: 403 })
+  }
   const events = isControl && method === 'GET' && request.headers.get('accept') === 'text/event-stream'
   const headers = new Headers({ accept: events ? 'text/event-stream' : 'application/json' })
   const authorization = request.headers.get('x-aa-authorization')
@@ -157,9 +179,12 @@ export async function controlRequest(c: ConnectorSupervisor, request: Request, c
   if (type) headers.set('content-type', type)
   try {
     const upstream = await fetch(target, {
-      method, headers, redirect: 'error', signal: request.signal,
+      method, headers, redirect: 'error', signal: abort.signal,
       ...(method !== 'GET' ? { body: await request.arrayBuffer() } : {}),
     })
+    if (changed || connectorIdentity(c.snapshot()) !== requestIdentity) {
+      return new Response(null, { status: 409, headers: privateHeaders })
+    }
     if (cloud && isControl && upstream.ok && method === 'POST' && target.href === base!.href + 'auth/router-token') {
       cloud.discover(state, await upstream.clone().json())
     }
@@ -168,7 +193,10 @@ export async function controlRequest(c: ConnectorSupervisor, request: Request, c
       status: upstream.status, headers: { ...privateHeaders, 'content-type': eventStream ? 'text/event-stream' : 'application/json' },
     })
   } catch {
-    return new Response(null, { status: 502, headers: privateHeaders })
+    return new Response(null, { status: changed ? 409 : 502, headers: privateHeaders })
+  } finally {
+    offState()
+    request.signal.removeEventListener('abort', abortOnRequest)
   }
 }
 

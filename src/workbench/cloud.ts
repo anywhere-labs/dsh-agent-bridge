@@ -107,12 +107,16 @@ export function cloudTransport(connector: ConnectorSupervisor) {
     }
     const socket = sockets.get(data.id)
     if (!socket) return new Response(null, { status: 404 })
+    if (reqEpoch !== epoch) return new Response(null, { status: 409 })
     if (data.kind === 'close') socket.close(1000)
     else {
       if (socket.readyState !== WebSocket.OPEN) return new Response(null, { status: 409 })
       const ok = await new Promise<boolean>(resolve => socket.send(data.data, err => resolve(!err)))
       if (!ok) return new Response(null, { status: 502 })
     }
+    // A Connector switch can terminate the socket while the write callback is pending.
+    // Never turn that stale operation into a successful response.
+    if (reqEpoch !== epoch) return new Response(null, { status: 409 })
     // Return 200 instead of 204: Electron's custom-protocol fetch reports 204 responses as net::ERR_ABORTED.
     return new Response('', {
       status: 200,
