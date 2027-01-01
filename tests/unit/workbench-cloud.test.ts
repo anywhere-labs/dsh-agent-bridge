@@ -105,6 +105,7 @@ test('connectorIdentity tracks serverUrl, ownership, pid, deviceId, and userId c
   assert.notEqual(id0, connectorIdentity({ ...base, status: { ...base.status, serverUrl: 'https://other.example/api/control' } } as never))
   assert.notEqual(id0, connectorIdentity({ ...base, ownership: 'delegated' } as never))
   assert.notEqual(id0, connectorIdentity({ ...base, status: { ...base.status, pid: 11 } } as never))
+  assert.notEqual(id0, connectorIdentity({ ...base, status: { ...base.status, startedAt: '2027-01-01T00:00:00Z' } } as never))
   assert.notEqual(id0, connectorIdentity({ ...base, status: { ...base.status, deviceId: 'dev-2' } } as never))
   assert.notEqual(id0, connectorIdentity({ ...base, status: { ...base.status, user: { id: 'u-2' } } } as never))
   assert.equal(connectorIdentity({ ...base, settings: { ...base.settings, enabled: false } } as never), '')

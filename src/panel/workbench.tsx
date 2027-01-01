@@ -75,6 +75,8 @@ function Title({ view, t }: Props) {
 
 function Workbench({ view, t }: Props) {
   const { active } = useSyncExternalStore(view.subscribe, view.get, view.get)
+  const activeRef = useRef(active)
+  activeRef.current = active
   const surface = useRef<HTMLDivElement>(null)
   const [loaded, setLoaded] = useState(0)
   const frame = useRef<HTMLIFrameElement>(null)
@@ -94,7 +96,8 @@ function Workbench({ view, t }: Props) {
       if (event.data?.type === 'agent-bridge:sidebar') view.sidebar(event.data)
       if (event.data === 'agent-bridge:back') view.set(false)
       if (event.data === 'agent-bridge:ready') setPhase('ready')
-      if (event.data === 'agent-bridge:unavailable') setPhase('failed')
+      // Never let a background failure while DSH is active unmount a hidden AA frame.
+      if (event.data === 'agent-bridge:unavailable' && activeRef.current) setPhase('failed')
     }
     window.addEventListener('message', receive)
     return () => window.removeEventListener('message', receive)

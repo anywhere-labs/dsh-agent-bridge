@@ -21,6 +21,7 @@ export function cloudTransport(connector: ConnectorSupervisor) {
   const sockets = new Map<string, WebSocket>()
   const endpoints = new Set<string>()
   let current = connectorIdentity(connector.snapshot())
+  let epoch = 0
   const clear = () => {
     endpoints.clear()
     for (const socket of sockets.values()) socket.terminate()
@@ -28,7 +29,10 @@ export function cloudTransport(connector: ConnectorSupervisor) {
   }
   function sync() {
     const next = connectorIdentity(connector.snapshot())
-    if (current !== next) clear()
+    if (current !== next) {
+      epoch += 1
+      clear()
+    }
     current = next
   }
   const unsubscribe = connector.onStateChanged(sync)
@@ -50,7 +54,7 @@ export function cloudTransport(connector: ConnectorSupervisor) {
     }
   }
 
-  function open(url: string, signal: AbortSignal) {
+  function open(url: string, signal: AbortSignal, reqEpoch: number) {
     const key = randomUUID()
     const socket = new WebSocket(url, { handshakeTimeout: 9000, followRedirects: false, perMessageDeflate: false })
     sockets.set(key, socket)
@@ -63,9 +67,12 @@ export function cloudTransport(connector: ConnectorSupervisor) {
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
         const emit = (item: object) => controller.enqueue(Buffer.from(JSON.stringify(item) + '\n'))
-        socket.once('open', () => { if (sockets.has(key)) emit({ id: key }) })
+        socket.once('open', () => {
+          if (reqEpoch !== epoch) { end(); return }
+          if (sockets.has(key)) emit({ id: key })
+        })
         socket.on('message', data => {
-          if (!sockets.has(key)) return
+          if (reqEpoch !== epoch || !sockets.has(key)) return
           emit({ data: data.toString() })
           if ((controller.desiredSize ?? 0) <= 0) socket.pause()
         })
@@ -77,7 +84,7 @@ export function cloudTransport(connector: ConnectorSupervisor) {
           if (!cancelled) controller.close()
         })
         signal.addEventListener('abort', end, { once: true })
-        if (signal.aborted) end()
+        if (signal.aborted || reqEpoch !== epoch) end()
       },
       pull() { if (socket.isPaused) socket.resume() },
       cancel() { cancelled = true; end() },
@@ -91,11 +98,12 @@ export function cloudTransport(connector: ConnectorSupervisor) {
     if (!result.success) return new Response(null, { status: 400 })
     sync()
     if (!current) return new Response(null, { status: 503 })
+    const reqEpoch = epoch
     const data = result.data
     if (data.kind === 'open') {
       const url = new URL(data.url).href
       if (!endpoints.has(url)) return new Response(null, { status: 403 })
-      return open(url, request.signal)
+      return open(url, request.signal, reqEpoch)
     }
     const socket = sockets.get(data.id)
     if (!socket) return new Response(null, { status: 404 })

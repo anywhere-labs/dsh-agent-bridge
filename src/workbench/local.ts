@@ -15,7 +15,7 @@ export function controlBase(state: ConnectorManagementState) {
 /** Shared Connector identity across local and cloud transports so any account, device, server, or PID switch drops stale handles. */
 export function connectorIdentity(state: ConnectorManagementState) {
   return ready(state)
-    ? JSON.stringify([controlBase(state), state.ownership, state.status?.pid, state.status?.deviceId, state.status?.user?.id])
+    ? JSON.stringify([controlBase(state), state.ownership, state.status?.pid, state.status?.startedAt, state.status?.deviceId, state.status?.user?.id])
     : ''
 }
 
@@ -63,26 +63,33 @@ export function localTransport(connector: ConnectorSupervisor) {
   let pending: ReturnType<typeof open> | undefined
   const terminals = new Map<string, RpcDuplex<unknown, unknown>>()
   let identity = ''
+  let epoch = 0
   const close = async () => {
     const active = pending
     pending = undefined
+    const activeTerminals = [...terminals.values()]
     terminals.clear()
+    for (const channel of activeTerminals) void channel.cancel().catch(() => {})
     await active?.then(({ mesh }) => mesh.close()).catch(() => {})
   }
   const sync = () => {
     const key = connectorIdentity(connector.snapshot())
-    if (identity !== key) void close()
+    if (identity !== key) {
+      epoch += 1
+      void close()
+    }
     identity = key
   }
   const unsubscribe = connector.onStateChanged(sync)
   async function acquire() {
     sync()
     if (!identity) throw new Error('Connector unavailable')
+    const reqEpoch = epoch
     const job = pending ??= open(connector)
     try {
       const result = await job
-      if (job !== pending) throw new Error('Connector changed')
-      return result
+      if (job !== pending || reqEpoch !== epoch) throw new Error('Connector changed')
+      return { ...result, epoch: reqEpoch }
     } catch (err) {
       if (job === pending) pending = undefined
       throw err
@@ -94,10 +101,10 @@ export function localTransport(connector: ConnectorSupervisor) {
     if (!result.success) return new Response(null, { status: 400 })
     const data = result.data
     try {
-      const { mesh, deviceId } = await acquire()
+      const { mesh, deviceId, epoch: reqEpoch } = await acquire()
       if (data.kind === 'send' || data.kind === 'end') {
         const channel = terminals.get(data.id)
-        if (!channel) return new Response(null, { status: 404 })
+        if (!channel || reqEpoch !== epoch) return new Response(null, { status: 404 })
         if (data.kind === 'send') await channel.send(data.item)
         else await channel.closeSend()
         // Return 200 instead of 204: Electron's custom-protocol fetch reports 204 responses as net::ERR_ABORTED.
@@ -116,23 +123,26 @@ export function localTransport(connector: ConnectorSupervisor) {
         const value = data.kind === 'unary'
           ? await mesh.unary(service, method, params, options)
           : await mesh.clientStream(service, method, params, (async function* () { yield* data.items })(), options)
+        if (reqEpoch !== epoch) throw new Error('Connector changed')
         return Response.json({ value }, { headers })
       }
+      if (reqEpoch !== epoch) throw new Error('Connector changed')
       if (terminals.has(data.id)) return new Response(null, { status: 409 })
       const duplex = data.kind === 'duplex' ? mesh.duplex(service, method, params, options) : undefined
       if (duplex) terminals.set(data.id, duplex)
       const stream = duplex ?? mesh.serverStream(service, method, params, options)
-      const finish = () => { if (duplex) terminals.delete(data.id) }
+      const finish = () => { if (duplex && terminals.get(data.id) === duplex) terminals.delete(data.id) }
       const encode = (item: object) => Buffer.from(JSON.stringify(item) + '\n')
       const body = new ReadableStream({
         // Flush headers before the first terminal input.
         start(controller) { controller.enqueue(Buffer.from('\n')) },
         async pull(controller) {
           try {
+            if (reqEpoch !== epoch) throw new Error('Connector changed')
             const item = await stream.next()
-            if (!item.done) { controller.enqueue(encode({ value: item.value })); return }
+            if (!item.done && reqEpoch === epoch) { controller.enqueue(encode({ value: item.value })); return }
           } catch (err) {
-            if (!request.signal.aborted) controller.enqueue(encode(failure(err)))
+            if (!request.signal.aborted && reqEpoch === epoch) controller.enqueue(encode(failure(err)))
           }
           finish()
           controller.close()

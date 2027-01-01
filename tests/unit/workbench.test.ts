@@ -183,3 +183,60 @@ test('localTransport duplex send and end return HTTP 200 instead of 204 for Elec
     await local.dispose()
   }
 })
+
+test('localTransport cancels active duplex terminals and rejects stale in-flight calls when connector identity changes', async t => {
+  let cancelled = false
+  let resolveUnary!: (val: unknown) => void
+  const unaryDone = new Promise(resolve => { resolveUnary = resolve })
+  const fakeMesh = {
+    unary: () => unaryDone,
+    duplex: () => ({
+      async send() {},
+      async closeSend() {},
+      async next() { return new Promise<{ done: true; value: undefined }>(() => {}) },
+      async cancel() { cancelled = true },
+    }),
+    close: async () => {},
+  }
+  t.mock.method(Mesh, 'connect', async () => fakeMesh as unknown as Mesh)
+  let onChanged = () => {}
+  const state = {
+    ownership: 'managed',
+    defaultServerUrl: 'https://v3.agents-anywhere.com/api/control',
+    settings: { enabled: true, serverUrl: '' },
+    status: { pid: 9, startedAt: 't1', deviceId: 'dev-1', user: { id: 'u-1' } },
+  }
+  const supervisor = {
+    snapshot: () => state,
+    onStateChanged: (fn: () => void) => { onChanged = fn; return () => {} },
+    workbenchTunnel: async () => ({
+      routerUrl: 'ws://127.0.0.1:1',
+      credential: 'cred',
+      deviceId: state.status.deviceId,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    }),
+  } as unknown as ConnectorSupervisor
+  const local = localTransport(supervisor)
+  const id = '22222222-2222-4222-8222-222222222222'
+  try {
+    const duplexRes = await local.fetch(new Request('http://localhost/local', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'duplex', id, device: 'dev-1', service: 'aa.v3.Terminals', method: 'attach', params: {} }),
+    }))
+    const inFlightUnary = local.fetch(new Request('http://localhost/local', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'unary', device: 'dev-1', service: 'aa.v3.Agents', method: 'list', params: {} }),
+    }))
+    await new Promise(r => setTimeout(r, 10))
+    // Simulate Connector restart / account switch while terminal + unary call are active.
+    state.status = { pid: 9, startedAt: 't2', deviceId: 'dev-1', user: { id: 'u-2' } }
+    onChanged()
+    resolveUnary({ agents: ['stale'] })
+    const unaryPayload = await (await inFlightUnary).json() as { error?: { code: string } }
+    assert.equal(cancelled, true)
+    assert.equal(unaryPayload.error?.code, 'unavailable')
+    await duplexRes.body?.cancel()
+  } finally {
+    await local.dispose()
+  }
+})

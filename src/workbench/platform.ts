@@ -74,7 +74,7 @@ async function rpc<T>(action: string, input?: object): Promise<T> {
     method: 'POST', cache: 'no-store', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ ...input, action }),
   })
-  availability.recordStatus(res.status)
+  if (isActive) availability.recordStatus(res.status)
   if (!res.ok) throw new Error('AA Connector unavailable. Check the Agents Anywhere plugin in DSH.')
   return res.json() as Promise<T>
 }

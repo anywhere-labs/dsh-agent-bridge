@@ -1017,7 +1017,16 @@ export class ConnectorSupervisor {
 
   private emitStateChanged(): void {
     if (this.stateListeners.size === 0) return
-    const nextJson = JSON.stringify(this.liveSummary())
+    const nextJson = JSON.stringify([
+      this.liveSummary(),
+      this.settings.enabled,
+      this.settings.serverUrl,
+      this.status?.pid,
+      this.status?.startedAt,
+      this.status?.serverUrl,
+      this.status?.deviceId,
+      this.status?.user?.id,
+    ])
     if (nextJson === this.lastStateSummaryJson) return
     this.lastStateSummaryJson = nextJson
     for (const listener of this.stateListeners) {
