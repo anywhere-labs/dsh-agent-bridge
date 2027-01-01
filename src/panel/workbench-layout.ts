@@ -16,6 +16,7 @@ export function bindLayout(surface: HTMLElement, frame: HTMLIFrameElement | null
   const column = layout?.querySelector<HTMLElement>('[data-slot="sidebar"]')?.parentElement
   if (!layout || !column) return
   const doc = frame?.contentDocument
+  const frameWindow = doc?.defaultView
   const root = doc?.documentElement
   let syncedTheme: HostTheme | undefined
   let rafId = 0
@@ -108,7 +109,7 @@ export function bindLayout(surface: HTMLElement, frame: HTMLIFrameElement | null
   }
   layout.addEventListener('click', leading, true)
   window.addEventListener('keydown', shortcuts, true)
-  doc?.defaultView?.addEventListener('keydown', shortcuts, true)
+  frameWindow?.addEventListener('keydown', shortcuts, true)
   return () => {
     if (rafId) cancelAnimationFrame(rafId)
     unsubView()
@@ -120,7 +121,7 @@ export function bindLayout(surface: HTMLElement, frame: HTMLIFrameElement | null
     surface.removeAttribute('data-aa-modal')
     layout.removeEventListener('click', leading, true)
     window.removeEventListener('keydown', shortcuts, true)
-    doc?.defaultView?.removeEventListener('keydown', shortcuts, true)
+    frameWindow?.removeEventListener('keydown', shortcuts, true)
   }
 }
 

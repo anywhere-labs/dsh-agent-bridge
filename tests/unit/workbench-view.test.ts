@@ -159,6 +159,71 @@ test('bindLayout unobserves replaced nav nodes on ResizeObserver and cleans up o
   }
 })
 
+test('bindLayout removes iframe keydown listener even if contentDocument detaches after navigation', () => {
+  const g = globalThis as Record<string, unknown>
+  const saved = {
+    window: g.window,
+    document: g.document,
+    location: g.location,
+    ResizeObserver: g.ResizeObserver,
+    MutationObserver: g.MutationObserver,
+    getComputedStyle: g.getComputedStyle,
+    requestAnimationFrame: g.requestAnimationFrame,
+    cancelAnimationFrame: g.cancelAnimationFrame,
+  }
+  const frameListeners = new Set<unknown>()
+  const frameWin = {
+    addEventListener: (_type: string, fn: unknown) => frameListeners.add(fn),
+    removeEventListener: (_type: string, fn: unknown) => frameListeners.delete(fn),
+    postMessage: () => {},
+  }
+  const frameDoc: { defaultView: typeof frameWin | null; documentElement: unknown; querySelector: () => null } = {
+    defaultView: frameWin,
+    documentElement: { classList: { remove: () => {}, add: () => {} }, style: { colorScheme: '', setProperty: () => {} }, dataset: {} },
+    querySelector: () => null,
+  }
+  const rect = () => ({ top: 0, right: 260, bottom: 800, left: 0 })
+  const column = { getBoundingClientRect: rect, querySelector: () => null }
+  const layout = {
+    dataset: {} as Record<string, string>,
+    hasAttribute: () => false,
+    querySelector: (sel: string) => (sel === '[data-slot="sidebar"]' ? { parentElement: column } : null),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }
+  const surface = {
+    style: { setProperty: () => {} },
+    closest: () => ({ parentElement: layout }),
+    getBoundingClientRect: rect,
+    toggleAttribute: () => {},
+    removeAttribute: () => {},
+    hasAttribute: () => false,
+  }
+  try {
+    g.window = { innerWidth: 1280, innerHeight: 800, addEventListener: () => {}, removeEventListener: () => {} }
+    g.document = { body: { hasAttribute: () => false }, documentElement: { dataset: {} } }
+    g.location = { origin: 'dsh-app://app' }
+    g.getComputedStyle = () => ({ getPropertyValue: () => '' })
+    g.requestAnimationFrame = () => 1
+    g.cancelAnimationFrame = () => {}
+    g.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+    g.MutationObserver = class { observe() {} disconnect() {} }
+    const view = workbenchView('dsh-app://app')
+    const dispose = bindLayout(
+      surface as unknown as HTMLElement,
+      { contentDocument: frameDoc, contentWindow: frameWin } as unknown as HTMLIFrameElement,
+      view,
+    )
+    assert.equal(frameListeners.size, 1)
+    // Simulate iframe navigating from about:blank to AA export: old Document's defaultView becomes null.
+    frameDoc.defaultView = null
+    dispose?.()
+    assert.equal(frameListeners.size, 0)
+  } finally {
+    Object.assign(g, saved)
+  }
+})
+
 test('scheduleReadySignal notifies once across visible rAF, stalled rAF, and hidden windows', async () => {
   // 1. Visible + rAF fires first -> emits once, clears fallback timer, late fallback is a no-op.
   let visibleCount = 0
