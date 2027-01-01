@@ -1,6 +1,7 @@
 /** Runs only inside the bundled AA export. No Electron preload or new Connector process. */
 import { MeshSocket } from './mesh-socket.js'
 import { CONTROL, PLATFORM } from './paths.js'
+import { delegatedUiStyles, syncDelegatedUi } from './delegated-ui.js'
 import { createAvailabilityGuard, scheduleReadySignal } from './ready.js'
 
 const controlUrl = decodeURIComponent(document.currentScript?.getAttribute('data-server') ?? '')
@@ -112,6 +113,7 @@ async function aaFetch(input: string, init: RequestInit = {}) {
 interface Tunnel { expiresAt: string; deviceId: string }
 interface Pairing { pairing_id: string }
 interface State {
+  ownership?: string
   status: { pid: number; device_id: string | null; user?: { id: string } } | null
   controlUrl: string
   pendingPairings: Pairing[]
@@ -149,6 +151,7 @@ async function refreshLocalConnection() {
 
 async function loadState() {
   const state = await rpc<State>('state')
+  setAttachedMode(state.ownership === 'attached')
   if (state.controlUrl !== controlUrl) {
     notify('unavailable')
     throw new Error('AA server changed')
@@ -231,6 +234,33 @@ window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
 const initialTheme = readParentTheme()
 if (initialTheme) applyTheme(initialTheme)
 syncParentShell()
+let attachedMode = false
+let delegatedSyncQueued = false
+const flushDelegatedUi = () => {
+  delegatedSyncQueued = false
+  syncDelegatedUi(document, attachedMode)
+}
+const scheduleDelegatedSync = () => {
+  if (!attachedMode || delegatedSyncQueued) return
+  delegatedSyncQueued = true
+  queueMicrotask(flushDelegatedUi)
+}
+const setAttachedMode = (next: boolean) => {
+  const changed = attachedMode !== next
+  attachedMode = next
+  if (changed || next) syncDelegatedUi(document, attachedMode)
+}
+if (!document.querySelector('style[data-aa-delegated-ui]')) {
+  const style = document.createElement('style')
+  style.dataset.aaDelegatedUi = ''
+  style.textContent = delegatedUiStyles
+  document.head.append(style)
+}
+const observeDelegatedUi = () => {
+  if (!document.body) return
+  new MutationObserver(scheduleDelegatedSync).observe(document.body, { childList: true, subtree: true })
+  if (attachedMode) syncDelegatedUi(document, true)
+}
 let isActive = true
 try {
   if (parent !== window) {
@@ -278,7 +308,10 @@ window.addEventListener('message', event => {
 })
 window.addEventListener('focus', refresh)
 syncPolling(isActive)
-const signalReady = () => { scheduleReadySignal(() => notify('ready')) }
+const signalReady = () => {
+  observeDelegatedUi()
+  scheduleReadySignal(() => notify('ready'))
+}
 if (document.readyState === 'loading') {
   window.addEventListener('DOMContentLoaded', signalReady, { once: true })
 } else {

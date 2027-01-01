@@ -2,6 +2,10 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { bindLayout, readHostTheme, workbenchStyles } from '../../src/panel/workbench-layout.js'
 import { bindTabs, workbenchView } from '../../src/panel/workbench-view.js'
+import {
+  DELEGATED_HIDDEN_ATTR, delegatedUiStyles, isDelegatedHiddenSectionText,
+  isDelegatedSignInOptionLabel, syncDelegatedUi,
+} from '../../src/workbench/delegated-ui.js'
 import { createAvailabilityGuard, scheduleReadySignal } from '../../src/workbench/ready.js'
 
 test('AA sidebar registers available panels only while active and releases them on disposal', () => {
@@ -295,4 +299,69 @@ test('createAvailabilityGuard stops fast retries once unavailable and notifies r
   assert.deepEqual(reasons, ['timeout', 'timeout'])
   guard.recordStatus(404)
   assert.deepEqual(reasons, ['timeout', 'timeout', 'not-found'])
+})
+
+test('delegatedUi rules hide local-Connector auth controls in attached mode without matching remote devices', () => {
+  assert.match(delegatedUiStyles, /html\[data-aa-ownership="attached"\] \[data-sidebar-signin\]/u)
+  assert.match(delegatedUiStyles, /html\[data-aa-ownership="attached"\] \[data-sidebar-continue-mobile\]/u)
+  assert.match(delegatedUiStyles, /html\[data-aa-ownership="attached"\] \[data-sidebar-device-settings\] ~ \*/u)
+  assert.match(delegatedUiStyles, /html\[data-aa-ownership="attached"\] \[data-aa-delegated-hidden\]/u)
+
+  // Local account sign-out, local unbind, and local remote-control toggle match in zh & en.
+  assert.equal(isDelegatedHiddenSectionText('退出账号 退出此电脑上的云端账号，本地 Agent 与文件仍可离线使用。'), true)
+  assert.equal(isDelegatedHiddenSectionText('Sign out Signs out of your cloud account on this computer. Local agents stay offline.'), true)
+  assert.equal(isDelegatedHiddenSectionText('在此设备上登出 将退出这台电脑上的云端账号并回到离线模式。你的本地项目不会受影响。'), true)
+  assert.equal(isDelegatedHiddenSectionText('Sign out on this device Signs out of your cloud account on this computer and switches back to offline mode.'), true)
+  assert.equal(isDelegatedHiddenSectionText('远程访问 允许远程控制这台电脑'), true)
+  assert.equal(isDelegatedHiddenSectionText('Remote Access Allow remote control of this computer'), true)
+
+  // Remote device sign-out/delete uses different copy and must NOT be hidden.
+  assert.equal(isDelegatedHiddenSectionText('在此设备上登出 将在此设备上登出账号、清除本地云端凭据，设备将回到离线模式。'), false)
+  assert.equal(isDelegatedHiddenSectionText('Sign out on this device Signs out on this device, clears its local cloud credentials, and returns it to offline mode.'), false)
+
+  // Offline command-palette sign-in label matches exact zh/en titles only.
+  assert.equal(isDelegatedSignInOptionLabel('登录'), true)
+  assert.equal(isDelegatedSignInOptionLabel(' Sign in '), true)
+  assert.equal(isDelegatedSignInOptionLabel('扫码登录手机'), false)
+
+  // syncDelegatedUi toggles data-aa-ownership and section/option markers cleanly between attached and managed.
+  const makeEl = (text: string, hasButton = true) => {
+    const attrs = new Set<string>()
+    return {
+      textContent: text,
+      attrs,
+      querySelector: (sel: string) => (sel.includes('button') && hasButton ? {} : sel === 'span' ? { textContent: text } : null),
+      setAttribute: (name: string) => attrs.add(name),
+      removeAttribute: (name: string) => attrs.delete(name),
+      hasAttribute: (name: string) => attrs.has(name),
+    }
+  }
+  const signOutSec = makeEl('退出账号 退出此电脑上的云端账号，本地 Agent 与文件仍可离线使用。', true)
+  const remoteSec = makeEl('在此设备上登出 将在此设备上登出账号、清除本地云端凭据，设备将回到离线模式。', true)
+  const textOnlySec = makeEl('退出此电脑上的云端账号', false)
+  const signInOpt = makeEl('登录', false)
+  const otherOpt = makeEl('新建对话', false)
+  const all = [signOutSec, remoteSec, textOnlySec, signInOpt, otherOpt]
+  const doc = {
+    documentElement: { dataset: {} as Record<string, string> },
+    querySelectorAll: (sel: string) => {
+      if (sel === 'section') return [signOutSec, remoteSec, textOnlySec]
+      if (sel === '#command-palette-listbox [role="option"]') return [signInOpt, otherOpt]
+      if (sel === `[${DELEGATED_HIDDEN_ATTR}]`) return all.filter(el => el.hasAttribute(DELEGATED_HIDDEN_ATTR))
+      return []
+    },
+  } as unknown as Document
+
+  syncDelegatedUi(doc, true)
+  assert.equal(doc.documentElement.dataset.aaOwnership, 'attached')
+  assert.equal(signOutSec.hasAttribute(DELEGATED_HIDDEN_ATTR), true)
+  assert.equal(remoteSec.hasAttribute(DELEGATED_HIDDEN_ATTR), false)
+  assert.equal(textOnlySec.hasAttribute(DELEGATED_HIDDEN_ATTR), false)
+  assert.equal(signInOpt.hasAttribute(DELEGATED_HIDDEN_ATTR), true)
+  assert.equal(otherOpt.hasAttribute(DELEGATED_HIDDEN_ATTR), false)
+
+  syncDelegatedUi(doc, false)
+  assert.equal(doc.documentElement.dataset.aaOwnership, undefined)
+  assert.equal(signOutSec.hasAttribute(DELEGATED_HIDDEN_ATTR), false)
+  assert.equal(signInOpt.hasAttribute(DELEGATED_HIDDEN_ATTR), false)
 })
