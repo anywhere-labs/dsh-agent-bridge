@@ -81,6 +81,7 @@ test('workbenchStyles isolates collapsed rail, hides collapsed footer action, an
   assert.match(workbenchStyles, /\[data-aa-workbench\]\[data-aa-phase=loading\] iframe\s*\{\s*opacity:0/u)
   assert.match(workbenchStyles, /html:not\(\[data-windows-titlebar\]\) \[data-aa-mode\]:has\(\[data-aa-modal\]\) \[data-desktop-topbar-restart\]/u)
   assert.match(workbenchStyles, /\[data-aa-mode\]:has\(\[data-aa-modal\]\) \[data-sidebar-toggle\]/u)
+  assert.match(workbenchStyles, /\[data-aa-workbench\] \[data-aa-reconnecting\]/u)
 })
 
 test('bindLayout unobserves replaced nav nodes on ResizeObserver and cleans up on dispose', () => {
@@ -245,28 +246,53 @@ test('createAvailabilityGuard tolerates transient 503s, fails after threshold or
   assert.equal(scheduled.length, 0)
 })
 
-test('createAvailabilityGuard retries a sustained 503 outage without repeating unavailable notifications', () => {
+test('createAvailabilityGuard stops fast retries once unavailable and notifies recovery on 200', () => {
   const scheduled: Array<() => void> = []
   const reasons: string[] = []
   let retries = 0
+  let recovered = 0
   const guard = createAvailabilityGuard({
     threshold: 3,
     retryDelayMs: 50,
     onRetry: () => { retries++ },
     onUnavailable: reason => { reasons.push(reason) },
+    onRecovered: () => { recovered++ },
     setTimeout: cb => { scheduled.push(cb); return scheduled.length },
     clearTimeout: () => {},
   })
 
+  // Normal 200 before any outage does not fire onRecovered.
+  guard.recordStatus(200)
+  assert.equal(recovered, 0)
+
+  // First two 503s schedule fast retries; 3rd enters unavailable once without a tight 1s loop.
   guard.recordStatus(503)
-  guard.recordStatus(503)
-  guard.recordStatus(503)
-  assert.deepEqual(reasons, ['timeout'])
-  assert.equal(scheduled.length, 2)
-  guard.recordStatus(503)
-  assert.deepEqual(reasons, ['timeout'])
-  scheduled[1]!()
+  assert.equal(scheduled.length, 1)
+  scheduled.shift()!()
   assert.equal(retries, 1)
+  guard.recordStatus(503)
+  assert.equal(scheduled.length, 1)
+  scheduled.shift()!()
+  assert.equal(retries, 2)
+  guard.recordStatus(503)
+  assert.deepEqual(reasons, ['timeout'])
+  assert.equal(scheduled.length, 0)
+
+  // Further 503s during outage do not re-emit timeout or schedule fast loops.
+  guard.recordStatus(503)
+  assert.deepEqual(reasons, ['timeout'])
+  assert.equal(scheduled.length, 0)
+
+  // 200 recovery emits onRecovered once; subsequent 200s are silent.
+  guard.recordStatus(200)
+  guard.recordStatus(200)
+  assert.equal(recovered, 1)
+
+  // 404 still fails immediately even after a sustained 503 outage.
+  guard.recordStatus(503)
+  guard.recordStatus(503)
+  guard.recordStatus(503)
+  assert.deepEqual(reasons, ['timeout', 'timeout'])
   guard.recordStatus(404)
-  assert.deepEqual(reasons, ['timeout', 'not-found'])
+  assert.deepEqual(reasons, ['timeout', 'timeout', 'not-found'])
 })

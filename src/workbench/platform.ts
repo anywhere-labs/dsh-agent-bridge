@@ -69,13 +69,28 @@ function syncParentShell() {
   } catch {}
 }
 
+const isZh = () => settings.locale.startsWith('zh')
+
 async function rpc<T>(action: string, input?: object): Promise<T> {
   const res = await nativeFetch(PLATFORM, {
     method: 'POST', cache: 'no-store', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ ...input, action }),
   })
   if (isActive) availability.recordStatus(res.status)
-  if (!res.ok) throw new Error('AA Connector unavailable. Check the Agents Anywhere plugin in DSH.')
+  if (!res.ok) {
+    if (res.status === 409) {
+      const body = await res.json().catch(() => null) as { code?: string } | null
+      if (body?.code === 'delegated') {
+        throw new Error(isZh()
+          ? '当前正连接到外部 Agents Anywhere 客户端，请在 Agents Anywhere 客户端中执行此操作。'
+          : 'Connected to an external Agents Anywhere app. Please perform this action in the Agents Anywhere app.')
+      }
+      throw new Error(isZh()
+        ? '当前无法执行此操作，请重试或检查 Agents Anywhere 插件状态。'
+        : 'This action could not be completed. Retry or check the Agents Anywhere plugin.')
+    }
+    throw new Error('AA Connector unavailable. Check the Agents Anywhere plugin in DSH.')
+  }
   return res.json() as Promise<T>
 }
 
@@ -228,7 +243,8 @@ const availability = createAvailabilityGuard({
   retryDelayMs: 1_000,
   isActive: () => isActive,
   onRetry: refresh,
-  onUnavailable: reason => notify(reason === 'not-found' ? 'unavailable' : 'reconnecting'),
+  onUnavailable: reason => notify(reason === 'not-found' || !current ? 'unavailable' : 'reconnecting'),
+  onRecovered: () => notify('recovered'),
 })
 let pollTimer: number | undefined
 const syncPolling = (next: boolean) => {
@@ -255,6 +271,9 @@ window.addEventListener('message', event => {
   }
   if (event.data?.type === 'agent-bridge:active' && typeof event.data.active === 'boolean') {
     syncPolling(event.data.active)
+  }
+  if (event.data?.type === 'agent-bridge:retry') {
+    refresh()
   }
 })
 window.addEventListener('focus', refresh)

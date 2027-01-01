@@ -41,6 +41,7 @@ export interface AvailabilityGuardOptions<Timer = unknown> {
   isActive?: () => boolean
   onRetry: () => void
   onUnavailable: (reason: 'not-found' | 'timeout') => void
+  onRecovered?: () => void
   setTimeout?: (callback: () => void, ms: number) => Timer
   clearTimeout?: (timer: Timer) => void
 }
@@ -62,17 +63,21 @@ export function createAvailabilityGuard<Timer = number>(options: AvailabilityGua
     }
   }
 
+  const markRecovered = () => {
+    const wasUnavailable = unavailable
+    consecutive503 = 0
+    unavailable = false
+    cancel()
+    if (wasUnavailable) options.onRecovered?.()
+  }
+
   return {
     recordOk() {
-      consecutive503 = 0
-      unavailable = false
-      cancel()
+      markRecovered()
     },
     recordStatus(status: number) {
       if (status >= 200 && status < 300) {
-        consecutive503 = 0
-        unavailable = false
-        cancel()
+        markRecovered()
         return
       }
       if (status === 404) {
@@ -88,14 +93,6 @@ export function createAvailabilityGuard<Timer = number>(options: AvailabilityGua
         cancel()
         unavailable = true
         options.onUnavailable('timeout')
-        if (options.isActive ? options.isActive() : true) {
-          retryTimer = schedule(() => {
-            retryTimer = undefined
-            unavailable = false
-            consecutive503 = 0
-            if (!options.isActive || options.isActive()) options.onRetry()
-          }, retryDelayMs)
-        }
         return
       }
       if (retryTimer === undefined && (options.isActive ? options.isActive() : true)) {

@@ -321,3 +321,64 @@ test('controlRequest aborts and drops an in-flight request after Connector ident
   for (const listener of listeners) listener()
   assert.equal((await pending).status, 409)
 })
+
+test('platformRequest returns structured delegated 409 for managed-only actions without leaking errors', async () => {
+  const state = {
+    settings: { enabled: true, serverUrl: '' }, ownership: 'delegated', pairings: [],
+    status: { pid: 42, serverUrl: 'https://control.example/api/control', loggedIn: true, user: { id: 'u-1' } },
+    dataDir: '/secret/path',
+  }
+  const supervisor = {
+    snapshot: () => state,
+    onStateChanged: () => () => {},
+    logout: async () => { throw new Error('Managed only: /secret/path') },
+    workbenchAccess: async () => { throw new Error('Not logged in: /secret/path') },
+  } as unknown as ConnectorSupervisor
+  const local = localTransport(supervisor)
+  const post = (body: object) => platformRequest(supervisor, new Request('http://localhost', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }), local)
+  try {
+    const logoutRes = await post({ action: 'logout' })
+    assert.equal(logoutRes.status, 409)
+    const logoutBody = await logoutRes.text()
+    assert.deepEqual(JSON.parse(logoutBody), { code: 'delegated' })
+    assert.equal(logoutBody.includes('/secret/path'), false)
+
+    const accessRes = await post({ action: 'access' })
+    assert.equal(accessRes.status, 409)
+    assert.deepEqual(await accessRes.json(), { code: 'conflict' })
+  } finally {
+    await local.dispose()
+  }
+})
+
+test('controlRequest cancels upstream response body when Connector identity changes after headers resolve', async t => {
+  let bodyCancelled = false
+  let resolveFetch!: (res: Response) => void
+  t.mock.method(globalThis, 'fetch', () => new Promise<Response>(resolve => { resolveFetch = resolve }))
+  const state = {
+    ownership: 'managed',
+    defaultServerUrl: 'https://v3.agents-anywhere.com/api/control',
+    settings: { enabled: true, serverUrl: '' },
+    status: { pid: 9, startedAt: 't1', serverUrl: 'https://v3.agents-anywhere.com/api/control', deviceId: 'dev-1', user: { id: 'u-1' } },
+  }
+  const supervisor = {
+    snapshot: () => state,
+    onStateChanged: () => () => {},
+  } as unknown as ConnectorSupervisor
+  const pending = controlRequest(supervisor, new Request('http://localhost/control', {
+    method: 'POST', headers: {
+      'x-aa-target': 'https://v3.agents-anywhere.com/api/control/account',
+      'x-aa-method': 'GET',
+    },
+  }))
+  await new Promise(resolve => setTimeout(resolve, 10))
+  state.status = { ...state.status, startedAt: 't2', user: { id: 'u-2' } }
+  resolveFetch(new Response(new ReadableStream({
+    cancel() { bodyCancelled = true },
+  }), { status: 200, headers: { 'content-type': 'application/json' } }))
+  assert.equal((await pending).status, 409)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(bodyCancelled, true)
+})

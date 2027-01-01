@@ -119,6 +119,8 @@ async function dispatch(c: ConnectorSupervisor, input: z.infer<typeof action>, l
   }
 }
 
+const managedOnlyActions = new Set(['login', 'poll', 'cancel', 'online', 'offline', 'logout', 'pair'])
+
 export async function platformRequest(c: ConnectorSupervisor, request: Request, local: ReturnType<typeof localTransport>): Promise<Response> {
   const headers = privateHeaders
   if (request.headers.get('content-type') !== 'application/json') return new Response(null, { status: 415 })
@@ -128,7 +130,10 @@ export async function platformRequest(c: ConnectorSupervisor, request: Request, 
   try {
     return Response.json(await dispatch(c, input.data, local), { headers })
   } catch {
-    return new Response(null, { status: 409, headers })
+    const code = c.snapshot().ownership === 'delegated' && managedOnlyActions.has(input.data.action)
+      ? 'delegated'
+      : 'conflict'
+    return Response.json({ code }, { status: 409, headers })
   }
 }
 
@@ -183,6 +188,7 @@ export async function controlRequest(c: ConnectorSupervisor, request: Request, c
       ...(method !== 'GET' ? { body: await request.arrayBuffer() } : {}),
     })
     if (changed || connectorIdentity(c.snapshot()) !== requestIdentity) {
+      void upstream.body?.cancel().catch(() => {})
       return new Response(null, { status: 409, headers: privateHeaders })
     }
     if (cloud && isControl && upstream.ok && method === 'POST' && target.href === base!.href + 'auth/router-token') {

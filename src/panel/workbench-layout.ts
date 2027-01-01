@@ -160,6 +160,7 @@ html body [data-aa-mode] [data-slot="sidebar"] [data-slot="sidebar.footer.action
 [data-aa-mode=collapsed] [data-aa-workbench]::after,
 [data-aa-mode=collapsed] [data-aa-workbench] [role=alert],
 [data-aa-mode=collapsed] [data-aa-workbench] [data-aa-loading] { left:0 }
+[data-aa-mode=collapsed] [data-aa-workbench] [data-aa-reconnecting] { left:50% }
 /* On native-titlebar layouts (Linux/Windows without data-windows-titlebar), DSH floats
    [data-desktop-topbar-restart] inside the top-right content area where it collides with AA's
    toolbar; DSH's own main header is hidden in AA mode, so its right padding never affects AA.
@@ -209,4 +210,16 @@ html:not([data-windows-titlebar]) [data-aa-mode]:has([data-aa-modal]) [data-desk
 [data-aa-workbench] [role=alert] button { margin:0; padding:7px 14px; border:1px solid var(--dsw-alias-border-l2,transparent);
   border-radius:8px; cursor:pointer; font:inherit; color:inherit; background:var(--dsw-alias-interactive-bg-hover) }
 [data-aa-workbench] [role=alert] button:hover { filter:brightness(0.96) }
+[data-aa-workbench] [data-aa-reconnecting] {
+  position:absolute; top:10px; left:calc(var(--aa-width) + (100% - var(--aa-width)) / 2); transform:translateX(-50%);
+  z-index:30; display:inline-flex; align-items:center; gap:8px; padding:6px 10px 6px 12px; border-radius:999px;
+  font-size:12px; line-height:1.2; white-space:nowrap; pointer-events:auto;
+  color:var(--dsw-alias-label-primary,CanvasText); background:var(--dsw-alias-bg-base,Canvas);
+  border:1px solid var(--dsw-alias-border-l2,currentColor); box-shadow:0 4px 16px rgba(0,0,0,0.14)
+}
+[data-aa-workbench] [data-aa-reconnecting] button {
+  margin:0; padding:3px 9px; border:1px solid var(--dsw-alias-border-l2,transparent); border-radius:999px;
+  cursor:pointer; font:inherit; color:inherit; background:var(--dsw-alias-interactive-bg-hover)
+}
+[data-aa-workbench] [data-aa-reconnecting] button:hover { filter:brightness(0.96) }
 `
