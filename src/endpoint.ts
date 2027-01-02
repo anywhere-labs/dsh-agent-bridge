@@ -6,6 +6,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { readFileSync, rmSync } from 'node:fs'
 import { chmod, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { parseApplication, type Application } from './application-record.js'
@@ -144,5 +145,44 @@ export function processAlive(pid: number): boolean {
     return true
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+function recordMatchesOwner(text: string, expectedInstanceId: string, expectedPid: number): boolean {
+  const record = parseRecord(text)
+  return record !== undefined && record.instance_id === expectedInstanceId && record.pid === expectedPid
+}
+
+/** Remove an endpoint record only if it still belongs to the given instance ID and PID. */
+export async function removeRecordIfOwned(path: string, expectedInstanceId: string, expectedPid: number): Promise<boolean> {
+  let text: string
+  try {
+    text = await readFile(path, 'utf8')
+  } catch {
+    return false
+  }
+  if (!recordMatchesOwner(text, expectedInstanceId, expectedPid)) return false
+  try {
+    await rm(path, { force: true })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Synchronous ownership-checked removal for `process.once('exit', ...)` handlers. */
+export function removeRecordIfOwnedSync(path: string, expectedInstanceId: string, expectedPid: number): boolean {
+  let text: string
+  try {
+    text = readFileSync(path, 'utf8')
+  } catch {
+    return false
+  }
+  if (!recordMatchesOwner(text, expectedInstanceId, expectedPid)) return false
+  try {
+    rmSync(path, { force: true })
+    return true
+  } catch {
+    return false
   }
 }
