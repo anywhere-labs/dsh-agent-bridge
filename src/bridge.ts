@@ -11,6 +11,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import { type LogContext, type LogLevel, type RpcLogger } from 'meshcall'
 import { randomUUID } from 'node:crypto'
+import { rmSync } from 'node:fs'
 import { chmod, lstat, mkdir, readdir, realpath, rm, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { basename, join } from 'node:path'
@@ -21,7 +22,7 @@ import { startBridgeLocalRouter, type BridgeLocalRouterHandle } from './aap/loca
 import { AcpConnection } from './acp/connection.js'
 import { applications, identifyApplication, registerApplication, unregisterApplication, type Application, type ProfileRuntimeInfo } from './applications.js'
 import { CONTRACT_VERSION, PROTOCOL, RPC_SERVICE, type AapEndpointInfo, type BridgeInfo } from './contract.js'
-import { processAlive, readRecords, writeRecord, type EndpointRecord } from './endpoint.js'
+import { processAlive, readRecords, removeRecordIfOwned, removeRecordIfOwnedSync, writeRecord, type EndpointRecord } from './endpoint.js'
 import { DshHost } from './host/dsh-host.js'
 import { InteractionHub } from './host/interactions.js'
 import type { Log } from './host/log.js'
@@ -119,7 +120,8 @@ export class AcpBridge implements AcpServer {
   private readonly statusInstanceId = randomUUID()
   private readonly listeners = new Set<() => void>()
   private router: BridgeLocalRouterHandle | undefined
-  private published: { path: string } | undefined
+  private published: { path: string, instanceId: string, pid: number, authPath: string } | undefined
+  private exitCleanup: (() => void) | undefined
   /** The app this instance runs in, once it was identified. */
   private applicationId: string | undefined
   /** What the launcher written by this instance runs, once it was written. */
@@ -346,11 +348,54 @@ export class AcpBridge implements AcpServer {
       ...(application ? { application } : {}),
       launcher,
     }
-    this.published = { path: await writeRecord(home, record) }
-    const path = await writeLauncher(home, launcher)
+    const published = {
+      path: await writeRecord(home, record),
+      instanceId,
+      pid: process.pid,
+      authPath: routerAuthPath(home, instanceId),
+    }
+    if (this.closed) {
+      await removeRecordIfOwned(published.path, published.instanceId, published.pid).catch(() => undefined)
+      await rm(published.authPath, { force: true }).catch(() => undefined)
+      await router.close().catch(() => undefined)
+      return
+    }
+    this.published = published
+    this.registerExitCleanup(published)
+    let path: string
+    try {
+      path = await writeLauncher(home, launcher)
+    } catch (error) {
+      this.unregisterExitCleanup()
+      this.published = undefined
+      await removeRecordIfOwned(published.path, published.instanceId, published.pid).catch(() => undefined)
+      await rm(published.authPath, { force: true }).catch(() => undefined)
+      this.router = undefined
+      await router.close().catch(() => undefined)
+      throw error
+    }
     this.launcher = { instanceId, target: launcher }
     this.changed()
     this.log.info(`agent-bridge: ACP/AAP clients can start ${path}`)
+  }
+
+  private registerExitCleanup(published: { path: string, instanceId: string, pid: number, authPath: string }): void {
+    this.unregisterExitCleanup()
+    const onExit = () => {
+      this.exitCleanup = undefined
+      const removed = removeRecordIfOwnedSync(published.path, published.instanceId, published.pid)
+      if (removed) {
+        try { rmSync(published.authPath, { force: true }) } catch { /* Best-effort during process exit. */ }
+      }
+    }
+    this.exitCleanup = onExit
+    process.once('exit', onExit)
+  }
+
+  private unregisterExitCleanup(): void {
+    if (!this.exitCleanup) return
+    process.removeListener('exit', this.exitCleanup)
+    this.exitCleanup = undefined
   }
 
   /**
@@ -423,9 +468,13 @@ export class AcpBridge implements AcpServer {
     this.closed = true
     this.changed()
     await this.starting?.catch(() => undefined)
+    this.unregisterExitCleanup()
     const published = this.published
     this.published = undefined
-    if (published) await rm(published.path, { force: true }).catch(() => undefined)
+    if (published) {
+      await removeRecordIfOwned(published.path, published.instanceId, published.pid).catch(() => undefined)
+      await rm(published.authPath, { force: true }).catch(() => undefined)
+    }
     await Promise.allSettled([...this.connections].map(connection => connection.close()))
     this.aap.close()
     const router = this.router
